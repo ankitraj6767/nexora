@@ -22,23 +22,65 @@ void main() {
   TestHarness harness() {
     final h = TestHarness();
     h.backend
-      ..on('GET', '/api/v1/feed', (_) => {'items': <Object>[], 'nextCursor': null})
-      ..on('GET', '/api/v1/account-status', (_) => {'inGoodStanding': true, 'activeStrikes': 0, 'activeStrikeWeight':0, 'restrictions':<Object>[], 'notices':<Object>[]})
+      ..on(
+        'GET',
+        '/api/v1/feed',
+        (_) => {'items': <Object>[], 'nextCursor': null},
+      )
+      ..on(
+        'GET',
+        '/api/v1/account-status',
+        (_) => {
+          'inGoodStanding': true,
+          'activeStrikes': 0,
+          'activeStrikeWeight': 0,
+          'restrictions': <Object>[],
+          'notices': <Object>[],
+        },
+      )
       ..on('GET', '/api/v1/appeals', (_) => <Object>[])
       ..on('GET', '/api/v1/conversations', (_) => <Object>[])
-      ..on('GET', '/api/v1/conversations/c1', (_) => {'id': 'c1', 'type': 'DIRECT', 'participants': <Object>[]})
-      ..on('GET', '/api/v1/conversations/c1/messages', (_) => {
-            'items': [
-              {'id': 'm1', 'senderId': 'u-me', 'body': 'مرحبا', 'sentAt': '2026-01-01T00:00:00Z'},
-              {'id': 'm2', 'senderId': 'u-x', 'body': 'أهلًا', 'sentAt': '2026-01-01T00:01:00Z'},
-            ],
-          })
-      ..on('GET', '/api/v1/posts/by/u-me', (_) => {'items': <Object>[]});
+      ..on(
+        'GET',
+        '/api/v1/conversations/c1',
+        (_) => {'id': 'c1', 'type': 'DIRECT', 'participants': <Object>[]},
+      )
+      ..on(
+        'GET',
+        '/api/v1/conversations/c1/messages',
+        (_) => {
+          'items': [
+            {
+              'id': 'm1',
+              'senderId': 'u-me',
+              'body': 'مرحبا',
+              'sentAt': '2026-01-01T00:00:00Z',
+            },
+            {
+              'id': 'm2',
+              'senderId': 'u-x',
+              'body': 'أهلًا',
+              'sentAt': '2026-01-01T00:01:00Z',
+            },
+          ],
+        },
+      )
+      ..on('GET', '/api/v1/posts/by/u-me', (_) => <Object>[]);
     return h;
   }
 
-  Future<void> pumpRtl(WidgetTester tester, TestHarness h, Widget screen) async {
-    await pumpScreen(tester, h, screen, locale: const Locale('ar'), textDirection: TextDirection.rtl);
+  Future<void> pumpRtl(
+    WidgetTester tester,
+    TestHarness h,
+    Widget screen,
+  ) async {
+    await pumpScreen(
+      tester,
+      h,
+      screen,
+      locale: const Locale('ar'),
+      textDirection: TextDirection.rtl,
+    );
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     final direction = Directionality.of(tester.element(find.byWidget(screen)));
@@ -52,23 +94,40 @@ void main() {
     expect(find.text(ar.welcomeSignIn), findsOneWidget);
   });
 
-  testWidgets('the signed-in shell uses Arabic navigation labels, right to left', (tester) async {
-    final h = harness();
-    await h.services.settings.load();
-    await h.services.settings.setLocale(const Locale('ar'));
-    await bootApp(tester, h);
-    await tester.pumpAndSettle();
-    expect(tester.takeException(), isNull);
-    final bar = find.byType(NavigationBar);
-    for (final label in [ar.navHome, ar.navDiscover, ar.navCreate, ar.navMessages, ar.navProfile]) {
-      expect(find.descendant(of: bar, matching: find.text(label)), findsOneWidget, reason: label);
-    }
-    expect(Directionality.of(tester.element(bar)), TextDirection.rtl);
-    // Home is the first destination, so in RTL it sits at the right-hand end.
-    final home = tester.getCenter(find.descendant(of: bar, matching: find.text(ar.navHome)));
-    final profile = tester.getCenter(find.descendant(of: bar, matching: find.text(ar.navProfile)));
-    expect(home.dx, greaterThan(profile.dx));
-  });
+  testWidgets(
+    'the signed-in shell uses Arabic navigation labels, right to left',
+    (tester) async {
+      final h = harness();
+      await h.services.settings.load();
+      await h.services.settings.setLocale(const Locale('ar'));
+      await bootApp(tester, h);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      final bar = find.byType(NavigationBar);
+      for (final label in [
+        ar.navHome,
+        ar.navDiscover,
+        ar.navCreate,
+        ar.navMessages,
+        ar.navProfile,
+      ]) {
+        expect(
+          find.descendant(of: bar, matching: find.text(label)),
+          findsOneWidget,
+          reason: label,
+        );
+      }
+      expect(Directionality.of(tester.element(bar)), TextDirection.rtl);
+      // Home is the first destination, so in RTL it sits at the right-hand end.
+      final home = tester.getCenter(
+        find.descendant(of: bar, matching: find.text(ar.navHome)),
+      );
+      final profile = tester.getCenter(
+        find.descendant(of: bar, matching: find.text(ar.navProfile)),
+      );
+      expect(home.dx, greaterThan(profile.dx));
+    },
+  );
 
   testWidgets('composer, in Arabic', (tester) async {
     final h = harness();
@@ -83,11 +142,18 @@ void main() {
       'id': 'p1',
       'authorId': 'u-x',
       'authorDisplayName': 'سارة',
-      'body': 'منشور تجريبي طويل بما يكفي ليلتف على أكثر من سطر واحد في البطاقة',
+      'body':
+          'منشور تجريبي طويل بما يكفي ليلتف على أكثر من سطر واحد في البطاقة',
       'createdAt': DateTime.now().toUtc().toIso8601String(),
       'reactionCount': 4,
     });
-    await pumpRtl(tester, h, Scaffold(body: SingleChildScrollView(child: PostCard(post: post))));
+    await pumpRtl(
+      tester,
+      h,
+      Scaffold(
+        body: SingleChildScrollView(child: PostCard(post: post)),
+      ),
+    );
     expect(find.text(ar.countReactions(4)), findsOneWidget);
   });
 

@@ -860,11 +860,30 @@ class PostService {
     String authorId, {
     DateTime? before,
     int limit = 20,
-  }) => _list(
-    '/api/v1/posts/by/${Uri.encodeComponent(authorId)}',
-    before: before,
-    limit: limit,
-  );
+  }) async {
+    // This native endpoint is a bare array. A failed or malformed ordinary
+    // read is unavailable, never a fabricated empty posts tab.
+    final raw = await _api.get(
+      '/api/v1/posts/by/${Uri.encodeComponent(authorId)}',
+      query: {
+        'limit': limit,
+        if (before != null) 'before': before.toUtc().toIso8601String(),
+      },
+    );
+    if (raw is! List ||
+        raw.length > limit ||
+        raw.any(
+          (row) =>
+              row is! Map<String, dynamic> ||
+              row['id'] is! String ||
+              (row['id'] as String).isEmpty,
+        )) {
+      throw const FormatException('Unconfirmed profile posts');
+    }
+    return List.unmodifiable(
+      raw.cast<Map<String, dynamic>>().map(Post.fromJson),
+    );
+  }
 
   /// Posts inside a community.
   Future<CursorPage<Post>> inCommunity(

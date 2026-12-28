@@ -50,7 +50,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   Profile? _profile;
   Relationship? _relationship;
   List<Post> _posts = const [];
-  Object? _error;
+  Object? _error, _postsError;
   bool _loading = true;
   bool _actionBusy = false;
 
@@ -65,29 +65,61 @@ class _ProfileScreenState extends State<ProfileScreen> {
   bool get _isOwnRoute => widget.handle == null;
 
   late final Services _services;
-  late int _scopeSession;
+  late int _scopeSession, _scopeEpoch;
+  String? _scopeRoute;
+  int _scopeRevision = 0;
+  ValueNotifier<bool> _scopeRetired = ValueNotifier(false);
+  final _retiredSignals = <ValueNotifier<bool>>[];
+  Route<dynamic>? _dialog;
+  NavigatorState? _dialogNavigator;
   String? _scopeOwner;
   int _loadSequence = 0;
   StreamSubscription<void>? _credentialChanges;
 
-  bool get _ownsScope => _scopeOwner != null &&
+  bool get _ownsScope =>
+      _scopeOwner != null &&
       _scopeOwner == _services.session.profileCacheOwner &&
-      _scopeSession == _services.api.sessionGeneration;
+      _scopeSession == _services.api.sessionGeneration &&
+      _scopeEpoch == _services.api.credentialEpoch &&
+      _scopeRoute == widget.handle;
 
-  bool _ownsAction(String? owner, int session) =>
-      mounted && _ownsScope && owner == _scopeOwner && session == _scopeSession;
+  bool _ownsAction(String? owner, int session, int revision) =>
+      mounted &&
+      _ownsScope &&
+      owner == _scopeOwner &&
+      session == _scopeSession &&
+      revision == _scopeRevision;
 
   void _syncScope() {
     final owner = _services.session.profileCacheOwner;
-    final session = _services.api.sessionGeneration;
-    if (!mounted || (_scopeOwner == owner && _scopeSession == session)) return;
+    final session = _services.api.sessionGeneration,
+        epoch = _services.api.credentialEpoch;
+    final route = widget.handle;
+    if (!mounted ||
+        (_scopeOwner == owner &&
+            _scopeSession == session &&
+            _scopeEpoch == epoch &&
+            _scopeRoute == route)) {
+      return;
+    }
+    _retireDialog();
+    _scopeRetired.value = true;
+    _retiredSignals.add(_scopeRetired);
+    _scopeRetired = ValueNotifier(false);
     _scopeOwner = owner;
     _scopeSession = session;
+    _scopeEpoch = epoch;
+    _scopeRoute = route;
+    _scopeRevision++;
     _loadSequence++;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
+    });
     setState(() {
       _profile = null;
       _relationship = null;
       _posts = const [];
+      _postsError = null;
       _error = null;
       _loading = true;
       _actionBusy = false;
@@ -97,22 +129,37 @@ class _ProfileScreenState extends State<ProfileScreen> {
     if (owner != null) _load();
   }
 
-
   @override
   void initState() {
     super.initState();
     _services = NexoraScope.of(context);
     _scopeOwner = _services.session.profileCacheOwner;
     _scopeSession = _services.api.sessionGeneration;
+    _scopeEpoch = _services.api.credentialEpoch;
+    _scopeRoute = widget.handle;
     _services.session.addListener(_syncScope);
-    _credentialChanges = _services.api.credentialEpochChanges.listen((_) => _syncScope());
+    _credentialChanges = _services.api.credentialEpochChanges.listen(
+      (_) => _syncScope(),
+    );
     _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant ProfileScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncScope();
   }
 
   @override
   void dispose() {
     _services.session.removeListener(_syncScope);
     _credentialChanges?.cancel();
+    _retireDialog();
+    _scopeRetired.value = true;
+    _scopeRetired.dispose();
+    for (final signal in _retiredSignals) {
+      signal.dispose();
+    }
     super.dispose();
   }
 
@@ -141,7 +188,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
       }
 
       if (!current()) return;
-      final posts = await services.posts.byAuthor(profile.userId, limit: 20).catchError((_) => <Post>[]);
+      List<Post> posts = const [];
+      Object? postsError;
+      try {
+        posts = await services.posts.byAuthor(profile.userId, limit: 20);
+      } catch (error) {
+        postsError = error;
+      }
 
       if (!current()) return;
       Relationship? relationship;
@@ -158,20 +211,26 @@ class _ProfileScreenState extends State<ProfileScreen> {
         _profile = profile;
         _relationship = relationship;
         _posts = posts;
+        _postsError = postsError;
         _fromCache = fromCache;
         _loading = false;
       });
-      services.analytics.record('profile_viewed', properties: {
-        'targetUserId': profile.userId,
-        'isOwn': profile.isSelf,
-        'relationship': relationship == null
-            ? null
-            : relationship.friends
-                ? 'FRIEND'
-                : relationship.following
-                    ? 'FOLLOWING'
-                    : relationship.followPending == false ? 'NONE' : null,
-      });
+      services.analytics.record(
+        'profile_viewed',
+        properties: {
+          'targetUserId': profile.userId,
+          'isOwn': profile.isSelf,
+          'relationship': relationship == null
+              ? null
+              : relationship.friends
+              ? 'FRIEND'
+              : relationship.following
+              ? 'FOLLOWING'
+              : relationship.followPending == false
+              ? 'NONE'
+              : null,
+        },
+      );
     } catch (error) {
       if (!current()) return;
       setState(() {
@@ -181,20 +240,83 @@ class _ProfileScreenState extends State<ProfileScreen> {
     }
   }
 
-  Future<void> _runAction(Future<void> Function() action, {String? success}) async {
+  void _retireDialog() {
+    final route = _dialog, navigator = _dialogNavigator;
+    _dialog = null;
+    _dialogNavigator = null;
+    if (route == null || navigator == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (navigator.mounted && route.isActive) navigator.removeRoute(route);
+    });
+  }
+
+  Future<bool> _confirmCurrent({
+    required String title,
+    required String message,
+    required String confirmLabel,
+  }) async {
+    if (!_ownsScope || _dialog != null) return false;
+    final owner = _scopeOwner,
+        session = _scopeSession,
+        revision = _scopeRevision;
+    bool current() => _ownsAction(owner, session, revision);
+    final l10n = L10n.of(context), colors = context.colors;
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final route = DialogRoute<bool>(
+      context: context,
+      themes: InheritedTheme.capture(from: context, to: navigator.context),
+      builder: (ctx) => current()
+          ? AlertDialog(
+              title: Text(title),
+              content: Text(message),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(false),
+                  child: Text(l10n.actionCancel),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(current()),
+                  style: TextButton.styleFrom(foregroundColor: colors.danger),
+                  child: Text(confirmLabel),
+                ),
+              ],
+            )
+          : const SizedBox.shrink(),
+    );
+    _dialog = route;
+    _dialogNavigator = navigator;
+    final result = await navigator.push(route);
+    if (_dialog == route) {
+      _dialog = null;
+      _dialogNavigator = null;
+    }
+    return current() && result == true;
+  }
+
+  Future<void> _runAction(
+    Future<void> Function() action, {
+    String? success,
+  }) async {
     if (!_ownsScope || _actionBusy) return;
     final owner = _scopeOwner;
     final session = _scopeSession;
+    final revision = _scopeRevision;
     setState(() => _actionBusy = true);
     try {
       await action();
-      if (!_ownsAction(owner, session)) return;
+      if (!_ownsAction(owner, session, revision)) return;
       await _load();
-      if (mounted && _ownsAction(owner, session) && success != null) showMessage(context, success);
+      if (mounted && _ownsAction(owner, session, revision) && success != null) {
+        showMessage(context, success);
+      }
     } catch (error) {
-      if (mounted && _ownsAction(owner, session)) showMessage(context, describeError(error), isError: true);
+      if (mounted && _ownsAction(owner, session, revision)) {
+        showMessage(context, describeError(error), isError: true);
+      }
     } finally {
-      if (_ownsAction(owner, session)) setState(() => _actionBusy = false);
+      if (_ownsAction(owner, session, revision)) {
+        setState(() => _actionBusy = false);
+      }
     }
   }
 
@@ -202,15 +324,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
     if (!_ownsScope || !identical(_profile, profile)) return;
     final owner = _scopeOwner;
     final session = _scopeSession;
+    final revision = _scopeRevision;
     final words = L10n.of(context);
     await _runAction(() async {
       final outcome = await _services.social.follow(profile.userId);
-      if (!mounted || !_ownsAction(owner, session)) return;
+      if (!mounted || !_ownsAction(owner, session, revision)) return;
       if (outcome == FollowOutcome.following) {
-        _services.analytics.record('follow_created', properties: {
-          'targetUserId': profile.userId,
-          'source': 'profile',
-        });
+        _services.analytics.record(
+          'follow_created',
+          properties: {'targetUserId': profile.userId, 'source': 'profile'},
+        );
       } else {
         showMessage(context, words.profileRequestSent);
       }
@@ -218,43 +341,56 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   Future<void> _cancelFollowRequest(Profile profile) async {
-    if (!_ownsScope || !identical(_profile, profile) || _relationship?.followPending != true) return;
-    final owner = _scopeOwner;
-    final session = _scopeSession;
-    final words = L10n.of(context);
-    final confirmed = await confirmDestructive(
-      context,
-      title: words.profileCancelFollowRequestTitle(profile.title),
-      message: words.profileCancelFollowRequestBody,
-      confirmLabel: words.profileCancelFollowRequest,
-    );
-    if (!confirmed || !_ownsAction(owner, session) || _relationship?.followPending != true) return;
-    await _runAction(() => _services.social.unfollow(profile.userId),
-        success: words.followRequestsCancelled);
-  }
-
-  Future<void> _requestFriend(Profile profile) async {
-    if (!_ownsScope || !identical(_profile, profile) ||
-        _relationship?.friendRequestPending != false || _relationship?.friends != false) {
+    if (!_ownsScope ||
+        !identical(_profile, profile) ||
+        _relationship?.followPending != true) {
       return;
     }
     final owner = _scopeOwner;
     final session = _scopeSession;
+    final revision = _scopeRevision;
+    final words = L10n.of(context);
+    final confirmed = await _confirmCurrent(
+      title: words.profileCancelFollowRequestTitle(profile.title),
+      message: words.profileCancelFollowRequestBody,
+      confirmLabel: words.profileCancelFollowRequest,
+    );
+    if (!confirmed ||
+        !_ownsAction(owner, session, revision) ||
+        _relationship?.followPending != true) {
+      return;
+    }
+    await _runAction(
+      () => _services.social.unfollow(profile.userId),
+      success: words.followRequestsCancelled,
+    );
+  }
+
+  Future<void> _requestFriend(Profile profile) async {
+    if (!_ownsScope ||
+        !identical(_profile, profile) ||
+        _relationship?.friendRequestPending != false ||
+        _relationship?.friends != false) {
+      return;
+    }
+    final owner = _scopeOwner;
+    final session = _scopeSession;
+    final revision = _scopeRevision;
     final words = L10n.of(context);
     await _runAction(() async {
       final outcome = await _services.social.sendFriendRequest(profile.userId);
-      if (!mounted || !_ownsAction(owner, session)) return;
+      if (!mounted || !_ownsAction(owner, session, revision)) return;
       if (outcome == FriendRequestOutcome.pending) {
-        _services.analytics.record('friend_request_sent', properties: {
-          'targetUserId': profile.userId,
-          'source': 'profile',
-        });
+        _services.analytics.record(
+          'friend_request_sent',
+          properties: {'targetUserId': profile.userId, 'source': 'profile'},
+        );
         showMessage(context, words.profileRequestSent);
       } else {
-        _services.analytics.record('friend_request_accepted', properties: {
-          'targetUserId': profile.userId,
-          'source': 'profile',
-        });
+        _services.analytics.record(
+          'friend_request_accepted',
+          properties: {'targetUserId': profile.userId, 'source': 'profile'},
+        );
         showMessage(context, words.followRequestsNowFriends);
       }
     });
@@ -262,31 +398,37 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   Future<void> _cancelFriend(Profile profile) async {
     final request = _relationship?.outgoingFriendRequestId;
-    if (!_ownsScope || !identical(_profile, profile) ||
-        _relationship?.friendRequestPending != true || request == null) {
+    if (!_ownsScope ||
+        !identical(_profile, profile) ||
+        _relationship?.friendRequestPending != true ||
+        request == null) {
       return;
     }
     final owner = _scopeOwner;
     final session = _scopeSession;
+    final revision = _scopeRevision;
     final words = L10n.of(context);
-    final confirmed = await confirmDestructive(
-      context,
+    final confirmed = await _confirmCurrent(
       title: words.profileCancelFriendRequestTitle(profile.title),
       message: words.profileCancelFriendRequestBody,
       confirmLabel: words.profileCancelFollowRequest,
     );
-    if (!confirmed || !_ownsAction(owner, session) ||
+    if (!confirmed ||
+        !_ownsAction(owner, session, revision) ||
         _relationship?.outgoingFriendRequestId != request ||
         _relationship?.friendRequestPending != true) {
       return;
     }
-    await _runAction(() => _services.social.cancelFriendRequest(request),
-        success: words.followRequestsCancelled);
+    await _runAction(
+      () => _services.social.cancelFriendRequest(request),
+      success: words.followRequestsCancelled,
+    );
   }
 
   Future<void> _openOverflow() async {
     final owner = _scopeOwner;
     final session = _scopeSession;
+    final revision = _scopeRevision;
     if (!_ownsScope) return;
     final profile = _profile;
     final relationship = _relationship;
@@ -294,81 +436,112 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final services = NexoraScope.of(context);
     final l10n = L10n.of(context);
 
+    if (_dialog != null) return;
+    Route<dynamic>? opened;
     final action = await showModalBottomSheet<String>(
       context: context,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (profile.isSelf) ...[
-              ListTile(
-                leading: const Icon(Icons.edit_outlined),
-                title: Text(l10n.profileEdit),
-                onTap: () => Navigator.of(context).pop('edit'),
-              ),
-              ListTile(
-                key: const Key('profile-menu-archive'),
-                leading: const Icon(Icons.archive_outlined),
-                title: Text(l10n.archivedPostsTitle),
-                onTap: () => Navigator.of(context).pop('archive'),
-              ),
-              ListTile(
-                leading: const Icon(Icons.settings_outlined),
-                title: Text(l10n.settingsTitle),
-                onTap: () => Navigator.of(context).pop('settings'),
-              ),
-              ListTile(
-                leading: const Icon(Icons.logout),
-                title: Text(l10n.actionSignOut),
-                onTap: () => Navigator.of(context).pop('signOut'),
-              ),
-            ] else ...[
-              if (relationship?.friends == true)
-                ListTile(
-                  leading: Icon(relationship!.closeFriend ? Icons.star : Icons.star_border),
-                  title: Text(relationship.closeFriend
-                      ? l10n.profileRemoveCloseFriend
-                      : l10n.profileAddCloseFriend),
-                  onTap: () => Navigator.of(context).pop('closeFriend'),
-                ),
-              ListTile(
-                leading: Icon(
-                  relationship?.muted == true ? Icons.volume_up_outlined : Icons.volume_off_outlined,
-                ),
-                title: Text(relationship?.muted == true ? l10n.actionUnmute : l10n.actionMute),
-                subtitle: Text(l10n.postMenuMuteBody),
-                onTap: () => Navigator.of(context).pop('mute'),
-              ),
-              if (_restricted != true)
-                ListTile(
-                  leading: const Icon(Icons.speaker_notes_off_outlined),
-                  title: Text(l10n.profileRestrict),
-                  subtitle: Text(l10n.profileRestrictBody),
-                  onTap: () => Navigator.of(context).pop('restrict'),
-                ),
-              if (_restricted != false)
-                ListTile(
-                  leading: const Icon(Icons.speaker_notes_outlined),
-                  title: Text(l10n.profileUnrestrict),
-                  subtitle: Text(l10n.profileUnrestrictSubtitle),
-                  onTap: () => Navigator.of(context).pop('unrestrict'),
-                ),
-              ListTile(
-                leading: const Icon(Icons.block),
-                title: Text(l10n.actionBlock),
-                onTap: () => Navigator.of(context).pop('block'),
-              ),
-              ListTile(
-                leading: const Icon(Icons.flag_outlined),
-                title: Text(l10n.actionReport),
-                onTap: () => Navigator.of(context).pop('report'),
-              ),
-            ],
-          ],
-        ),
-      ),
+      isScrollControlled: true,
+      builder: (context) {
+        if (!_ownsAction(owner, session, revision)) {
+          return const SizedBox.shrink();
+        }
+        opened = ModalRoute.of(context);
+        _dialog = opened;
+        _dialogNavigator = Navigator.of(context);
+        return SafeArea(
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (profile.isSelf) ...[
+                  ListTile(
+                    leading: const Icon(Icons.edit_outlined),
+                    title: Text(l10n.profileEdit),
+                    onTap: () => Navigator.of(context).pop('edit'),
+                  ),
+                  ListTile(
+                    key: const Key('profile-menu-archive'),
+                    leading: const Icon(Icons.archive_outlined),
+                    title: Text(l10n.archivedPostsTitle),
+                    onTap: () => Navigator.of(context).pop('archive'),
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.settings_outlined),
+                    title: Text(l10n.settingsTitle),
+                    onTap: () => Navigator.of(context).pop('settings'),
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.logout),
+                    title: Text(l10n.actionSignOut),
+                    onTap: () => Navigator.of(context).pop('signOut'),
+                  ),
+                ] else ...[
+                  if (relationship?.friends == true)
+                    ListTile(
+                      leading: Icon(
+                        relationship!.closeFriend
+                            ? Icons.star
+                            : Icons.star_border,
+                      ),
+                      title: Text(
+                        relationship.closeFriend
+                            ? l10n.profileRemoveCloseFriend
+                            : l10n.profileAddCloseFriend,
+                      ),
+                      onTap: () => Navigator.of(context).pop('closeFriend'),
+                    ),
+                  ListTile(
+                    leading: Icon(
+                      relationship?.muted == true
+                          ? Icons.volume_up_outlined
+                          : Icons.volume_off_outlined,
+                    ),
+                    title: Text(
+                      relationship?.muted == true
+                          ? l10n.actionUnmute
+                          : l10n.actionMute,
+                    ),
+                    subtitle: Text(l10n.postMenuMuteBody),
+                    onTap: () => Navigator.of(context).pop('mute'),
+                  ),
+                  if (_restricted != true)
+                    ListTile(
+                      leading: const Icon(Icons.speaker_notes_off_outlined),
+                      title: Text(l10n.profileRestrict),
+                      subtitle: Text(l10n.profileRestrictBody),
+                      onTap: () => Navigator.of(context).pop('restrict'),
+                    ),
+                  if (_restricted != false)
+                    ListTile(
+                      leading: const Icon(Icons.speaker_notes_outlined),
+                      title: Text(l10n.profileUnrestrict),
+                      subtitle: Text(l10n.profileUnrestrictSubtitle),
+                      onTap: () => Navigator.of(context).pop('unrestrict'),
+                    ),
+                  ListTile(
+                    leading: const Icon(Icons.block),
+                    title: Text(l10n.actionBlock),
+                    onTap: () => Navigator.of(context).pop('block'),
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.flag_outlined),
+                    title: Text(l10n.actionReport),
+                    onTap: () => Navigator.of(context).pop('report'),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        );
+      },
     );
-    if (action == null || !mounted || !_ownsAction(owner, session)) return;
+    if (_dialog == opened) {
+      _dialog = null;
+      _dialogNavigator = null;
+    }
+    if (action == null || !mounted || !_ownsAction(owner, session, revision)) {
+      return;
+    }
 
     switch (action) {
       case 'edit':
@@ -378,59 +551,61 @@ class _ProfileScreenState extends State<ProfileScreen> {
       case 'archive':
         context.push('/posts/archived');
       case 'signOut':
-        final ok = await confirmDestructive(
-          context,
+        final ok = await _confirmCurrent(
           title: l10n.settingsHubSignOutTitle,
           message: l10n.settingsHubSignOutBody,
           confirmLabel: l10n.actionSignOut,
         );
-        if (ok && _ownsAction(owner, session)) await services.session.signOut();
+        if (ok && _ownsAction(owner, session, revision)) {
+          await services.session.signOut();
+        }
       case 'closeFriend':
-        await _runAction(() => relationship?.closeFriend == true
-            ? services.social.removeCloseFriend(profile.userId)
-            : services.social.addCloseFriend(profile.userId));
+        await _runAction(
+          () => relationship?.closeFriend == true
+              ? services.social.removeCloseFriend(profile.userId)
+              : services.social.addCloseFriend(profile.userId),
+        );
       case 'mute':
         await _runAction(
           () => relationship?.muted == true
               ? services.social.unmute(profile.userId)
               : services.social.mute(profile.userId),
-          success: relationship?.muted == true ? l10n.profileUnmuted : l10n.profileMuted,
+          success: relationship?.muted == true
+              ? l10n.profileUnmuted
+              : l10n.profileMuted,
         );
       case 'restrict':
-        final ok = await confirmDestructive(
-          context,
+        final ok = await _confirmCurrent(
           title: l10n.profileRestrictTitle(profile.title),
           message: l10n.profileRestrictConfirm,
           confirmLabel: l10n.profileRestrict,
         );
-        if (!ok || !_ownsAction(owner, session)) return;
+        if (!ok || !_ownsAction(owner, session, revision)) return;
         await _runAction(() async {
           await services.social.restrict(profile.userId);
-          if (_ownsAction(owner, session)) _restricted = true;
+          if (_ownsAction(owner, session, revision)) _restricted = true;
         }, success: l10n.profileRestricted);
       case 'unrestrict':
-        final ok = await confirmDestructive(
-          context,
+        final ok = await _confirmCurrent(
           title: l10n.profileUnrestrictTitle(profile.title),
           message: l10n.profileUnrestrictConfirm,
           confirmLabel: l10n.profileUnrestrict,
         );
-        if (!ok || !_ownsAction(owner, session)) return;
+        if (!ok || !_ownsAction(owner, session, revision)) return;
         await _runAction(() async {
           await services.social.unrestrict(profile.userId);
-          if (_ownsAction(owner, session)) _restricted = false;
+          if (_ownsAction(owner, session, revision)) _restricted = false;
         }, success: l10n.profileUnrestricted);
       case 'block':
-        final ok = await confirmDestructive(
-          context,
+        final ok = await _confirmCurrent(
           title: l10n.postBlockTitle(profile.title),
           message: l10n.postBlockBody(Brand.name),
           confirmLabel: l10n.actionBlock,
         );
-        if (!ok || !_ownsAction(owner, session)) return;
+        if (!ok || !_ownsAction(owner, session, revision)) return;
         try {
           await services.social.block(profile.userId);
-          if (!mounted || !_ownsAction(owner, session)) return;
+          if (!mounted || !_ownsAction(owner, session, revision)) return;
           showMessage(context, l10n.postBlocked);
           // The profile becomes a 404 for both parties, so staying on it would show an error screen.
           if (context.canPop()) {
@@ -439,7 +614,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
             context.go('/feed');
           }
         } catch (error) {
-          if (mounted && _ownsAction(owner, session)) showMessage(context, describeError(error), isError: true);
+          if (mounted && _ownsAction(owner, session, revision)) {
+            showMessage(context, describeError(error), isError: true);
+          }
         }
       case 'report':
         await showReportSheet(
@@ -447,6 +624,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
           targetType: 'USER',
           targetId: profile.userId,
           sourceSurface: 'PROFILE',
+          targetScopeCurrent: () => _ownsAction(owner, session, revision),
+          targetScopeRetired: _scopeRetired,
         );
     }
   }
@@ -477,80 +656,114 @@ class _ProfileScreenState extends State<ProfileScreen> {
       body: !_ownsScope || _loading
           ? const SkeletonFeed(rows: 3)
           : _error != null
-              ? ErrorStateView(error: _error!, onRetry: _load)
-              : profile == null
-                  ? EmptyStateView(
-                      title: l10n.profileUnavailableTitle,
-                      message: l10n.profileUnavailableBody,
-                      icon: Icons.person_off_outlined,
-                    )
-                  : DefaultTabController(
-                      length: profileTabs.length,
-                      child: NestedScrollView(
-                        headerSliverBuilder: (context, _) => [
-                          if (_fromCache)
-                            SliverToBoxAdapter(
-                              child: NoticeBanner(
-                                message: l10n.profileSavedCopy,
-                                icon: Icons.cloud_off_outlined,
-                                actionLabel: l10n.actionRetry,
-                                onAction: _load,
-                              ),
-                            ),
-                          SliverToBoxAdapter(child: _header(context, profile)),
-                          // Story highlights, gated server-side; draws nothing for an empty stranger's row.
-                          SliverToBoxAdapter(
-                            child: HighlightsRow(
-                              key: ValueKey('highlights-${profile.userId}'),
-                              userId: profile.userId,
-                              isSelf: profile.isSelf,
-                            ),
-                          ),
-                          SliverPersistentHeader(
-                            pinned: true,
-                            delegate: _TabBarHeader(
-                              TabBar(
-                                key: const Key('profile-tabs'),
-                                isScrollable: profileTabs.length > 3,
-                                tabs: [
-                                  for (final tab in profileTabs)
-                                    Tab(icon: Icon(tab.icon, size: 20), text: tab.label(l10n)),
-                                ],
-                              ),
-                              context.colors.surface,
-                            ),
-                          ),
-                        ],
-                        body: TabBarView(
-                          children: [
-                            for (final tab in profileTabs)
-                              switch (tab) {
-                                ProfileTab.posts => _postsTab(context, profile),
-                                ProfileTab.media => _ProfileMediaTab(key: ValueKey('media-${profile.userId}'), profile: profile),
-                                ProfileTab.tagged => _ProfileTaggedTab(key: ValueKey('tagged-${profile.userId}'), profile: profile),
-                                ProfileTab.reels => ProfileReelsTab(key: ValueKey('reels-${profile.userId}'), profile: profile),
-                                ProfileTab.communities => ProfileCommunitiesTab(key: ValueKey('communities-${profile.userId}'), profile: profile),
-                              },
-                          ],
-                        ),
+          ? ErrorStateView(error: _error!, onRetry: _load)
+          : profile == null
+          ? EmptyStateView(
+              title: l10n.profileUnavailableTitle,
+              message: l10n.profileUnavailableBody,
+              icon: Icons.person_off_outlined,
+            )
+          : DefaultTabController(
+              length: profileTabs.length,
+              child: NestedScrollView(
+                headerSliverBuilder: (context, _) => [
+                  if (_fromCache)
+                    SliverToBoxAdapter(
+                      child: NoticeBanner(
+                        message: l10n.profileSavedCopy,
+                        icon: Icons.cloud_off_outlined,
+                        actionLabel: l10n.actionRetry,
+                        onAction: _load,
                       ),
                     ),
+                  SliverToBoxAdapter(child: _header(context, profile)),
+                  // Story highlights, gated server-side; draws nothing for an empty stranger's row.
+                  SliverToBoxAdapter(
+                    child: HighlightsRow(
+                      key: ValueKey('highlights-${profile.userId}'),
+                      userId: profile.userId,
+                      isSelf: profile.isSelf,
+                    ),
+                  ),
+                  SliverPersistentHeader(
+                    pinned: true,
+                    delegate: _TabBarHeader(
+                      TabBar(
+                        key: const Key('profile-tabs'),
+                        isScrollable: profileTabs.length > 3,
+                        tabs: [
+                          for (final tab in profileTabs)
+                            Tab(
+                              icon: Icon(tab.icon, size: 20),
+                              text: tab.label(l10n),
+                            ),
+                        ],
+                      ),
+                      context.colors.surface,
+                    ),
+                  ),
+                ],
+                body: TabBarView(
+                  children: [
+                    for (final tab in profileTabs)
+                      switch (tab) {
+                        ProfileTab.posts => _postsTab(context, profile),
+                        ProfileTab.media => _ProfileMediaTab(
+                          key: ValueKey('media-${profile.userId}'),
+                          profile: profile,
+                        ),
+                        ProfileTab.tagged => _ProfileTaggedTab(
+                          key: ValueKey('tagged-${profile.userId}'),
+                          profile: profile,
+                        ),
+                        ProfileTab.reels => ProfileReelsTab(
+                          key: ValueKey('reels-${profile.userId}'),
+                          profile: profile,
+                        ),
+                        ProfileTab.communities => ProfileCommunitiesTab(
+                          key: ValueKey('communities-${profile.userId}'),
+                          profile: profile,
+                        ),
+                      },
+                  ],
+                ),
+              ),
+            ),
     );
   }
 
   Widget _postsTab(BuildContext context, Profile profile) {
     final l10n = L10n.of(context);
+    final owner = _scopeOwner,
+        session = _scopeSession,
+        revision = _scopeRevision;
+    final signal = _scopeRetired;
+    bool current() =>
+        _ownsAction(owner, session, revision) && identical(_profile, profile);
     return RefreshIndicator(
       onRefresh: _load,
       child: ListView(
         padding: EdgeInsets.zero,
         children: [
-          if (_posts.isEmpty)
+          if (_postsError != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: Space.x40),
+              child: ErrorStateView(
+                key: const Key('profile-posts-error'),
+                error: _postsError!,
+                onRetry: () {
+                  if (current()) _load();
+                },
+              ),
+            )
+          else if (_posts.isEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: Space.x40),
               child: EmptyStateView(
                 title: l10n.profileNothingToShow,
-                message: profile.isSelf ? l10n.profileOwnPostsEmpty : l10n.profileNothingToShowBody,
+                message: profile.isSelf
+                    ? l10n.profileOwnPostsEmpty
+                    : l10n.profileNothingToShowBody,
                 icon: Icons.article_outlined,
               ),
             )
@@ -558,11 +771,30 @@ class _ProfileScreenState extends State<ProfileScreen> {
             for (final post in _posts)
               PostCard(
                 post: post,
-                onChanged: () => setState(() {}),
-                onRemoved: () => setState(() => _posts = _posts.where((p) => p.id != post.id).toList()),
-                onEdited: (updated) => setState(() {
-                  _posts = [for (final p in _posts) p.id == updated.id ? updated : p];
-                }),
+                privateScopeCurrent: current,
+                privateScopeRetired: signal,
+                onChanged: () {
+                  if (current()) setState(() {});
+                },
+                onRemoved: () {
+                  if (current()) {
+                    setState(
+                      () => _posts = _posts
+                          .where((p) => p.id != post.id)
+                          .toList(),
+                    );
+                  }
+                },
+                onEdited: (updated) {
+                  if (current()) {
+                    setState(() {
+                      _posts = [
+                        for (final p in _posts)
+                          p.id == updated.id ? updated : p,
+                      ];
+                    });
+                  }
+                },
               ),
           const SizedBox(height: Space.x24),
         ],
@@ -575,6 +807,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final colors = context.colors;
     final relationship = _relationship;
     final handle = profile.handle ?? profile.userId;
+    final owner = _scopeOwner,
+        session = _scopeSession,
+        revision = _scopeRevision;
+    bool current() =>
+        _ownsAction(owner, session, revision) && identical(_profile, profile);
 
     return Container(
       padding: const EdgeInsets.all(Space.x16),
@@ -599,7 +836,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         Flexible(
                           child: Text(
                             profile.title,
-                            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+                            style: const TextStyle(
+                              fontSize: 20,
+                              fontWeight: FontWeight.w700,
+                            ),
                             overflow: TextOverflow.ellipsis,
                           ),
                         ),
@@ -616,7 +856,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       ),
                     if (profile.relationshipLabel != null)
                       Padding(
-                        padding: const EdgeInsetsDirectional.only(top: Space.x6),
+                        padding: const EdgeInsetsDirectional.only(
+                          top: Space.x6,
+                        ),
                         child: Pill(label: profile.relationshipLabel!),
                       ),
                   ],
@@ -626,7 +868,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
           ),
           if (profile.bio != null && profile.bio!.isNotEmpty) ...[
             const SizedBox(height: Space.x12),
-            Text(profile.bio!, style: const TextStyle(fontSize: 14, height: 1.45)),
+            Text(
+              profile.bio!,
+              style: const TextStyle(fontSize: 14, height: 1.45),
+            ),
           ],
           const SizedBox(height: Space.x12),
           Wrap(
@@ -635,8 +880,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
             children: [
               if (profile.pronouns != null && profile.pronouns!.isNotEmpty)
                 _MetaChip(icon: Icons.badge_outlined, label: profile.pronouns!),
-              if (profile.locationText != null && profile.locationText!.isNotEmpty)
-                _MetaChip(icon: Icons.place_outlined, label: profile.locationText!),
+              if (profile.locationText != null &&
+                  profile.locationText!.isNotEmpty)
+                _MetaChip(
+                  icon: Icons.place_outlined,
+                  label: profile.locationText!,
+                ),
               // V1074: the links list, in the owner's order; a server that predates it sends the website only.
               if (profile.links.isNotEmpty)
                 for (var i = 0; i < profile.links.length; i++)
@@ -645,20 +894,31 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     url: profile.links[i].url,
                     label: profile.links[i].label,
                   )
-              else if (profile.websiteUrl != null && profile.websiteUrl!.isNotEmpty)
-                _WebsiteChip(key: const Key('profile-website'), url: profile.websiteUrl!),
+              else if (profile.websiteUrl != null &&
+                  profile.websiteUrl!.isNotEmpty)
+                _WebsiteChip(
+                  key: const Key('profile-website'),
+                  url: profile.websiteUrl!,
+                ),
               if (_visibleBirthday(profile) case final birthday?)
                 _MetaChip(
                   key: const Key('profile-birthday'),
                   icon: Icons.cake_outlined,
                   label: l10n.profileBirthday(
-                      formatBirthday(birthday, Localizations.localeOf(context).toLanguageTag())),
+                    formatBirthday(
+                      birthday,
+                      Localizations.localeOf(context).toLanguageTag(),
+                    ),
+                  ),
                 ),
               if (profile.joinedAt != null)
                 _MetaChip(
                   icon: Icons.calendar_today_outlined,
-                  label: l10n.profileJoined(DateFormat.yMMMM(Localizations.localeOf(context).toLanguageTag())
-                      .format(profile.joinedAt!.toLocal())),
+                  label: l10n.profileJoined(
+                    DateFormat.yMMMM(
+                      Localizations.localeOf(context).toLanguageTag(),
+                    ).format(profile.joinedAt!.toLocal()),
+                  ),
                 ),
             ],
           ),
@@ -668,17 +928,23 @@ class _ProfileScreenState extends State<ProfileScreen> {
               _CountStat(
                 label: l10n.profileFollowers,
                 value: profile.followerCount,
-                onTap: () => context.push('/u/$handle/followers'),
+                onTap: () {
+                  if (current()) context.push('/u/$handle/followers');
+                },
               ),
               _CountStat(
                 label: l10n.profileFollowing,
                 value: profile.followingCount,
-                onTap: () => context.push('/u/$handle/following'),
+                onTap: () {
+                  if (current()) context.push('/u/$handle/following');
+                },
               ),
               _CountStat(
                 label: l10n.profileFriends,
                 value: profile.friendCount,
-                onTap: () => context.push('/u/$handle/friends'),
+                onTap: () {
+                  if (current()) context.push('/u/$handle/friends');
+                },
               ),
             ],
           ),
@@ -688,7 +954,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
               children: [
                 Expanded(
                   child: OutlinedButton.icon(
-                    onPressed: () => context.push('/profile/edit'),
+                    onPressed: () {
+                      if (current()) context.push('/profile/edit');
+                    },
                     icon: const Icon(Icons.edit_outlined, size: 16),
                     label: Text(l10n.profileEdit),
                   ),
@@ -696,7 +964,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 const SizedBox(width: Space.x8),
                 Expanded(
                   child: OutlinedButton.icon(
-                    onPressed: () => context.push('/requests'),
+                    onPressed: () {
+                      if (current()) context.push('/requests');
+                    },
                     icon: const Icon(Icons.person_add_alt_outlined, size: 16),
                     label: Text(l10n.requestsTitle),
                   ),
@@ -710,13 +980,18 @@ class _ProfileScreenState extends State<ProfileScreen> {
     );
   }
 
-  Widget _relationshipActions(BuildContext context, Profile profile, Relationship? relationship) {
+  Widget _relationshipActions(
+    BuildContext context,
+    Profile profile,
+    Relationship? relationship,
+  ) {
     final l10n = L10n.of(context);
     final services = NexoraScope.of(context);
     final following = relationship?.following ?? false;
     final pending = relationship?.followPending;
     final owner = _scopeOwner;
     final session = _scopeSession;
+    final revision = _scopeRevision;
     final friends = relationship?.friends ?? false;
     final friendPending = relationship?.friendRequestPending;
 
@@ -725,32 +1000,45 @@ class _ProfileScreenState extends State<ProfileScreen> {
         Expanded(
           child: following
               ? OutlinedButton(
-                  onPressed: _actionBusy ? null : () {
-                    if (_ownsAction(owner, session) && identical(_profile, profile)) {
-                      _runAction(() => services.social.unfollow(profile.userId));
-                    }
-                  },
+                  onPressed: _actionBusy
+                      ? null
+                      : () {
+                          if (_ownsAction(owner, session, revision) &&
+                              identical(_profile, profile)) {
+                            _runAction(
+                              () => services.social.unfollow(profile.userId),
+                            );
+                          }
+                        },
                   child: Text(l10n.actionFollowing),
                 )
               : pending == true
-                  ? OutlinedButton(
-                      key: const Key('profile-follow-requested'),
-                      onPressed: _actionBusy ? null : () {
-                        if (_ownsAction(owner, session)) _cancelFollowRequest(profile);
-                      },
-                      child: Text(l10n.actionRequested),
-                    )
-                  : pending == false
-                      ? FilledButton(
-                          onPressed: _actionBusy ? null : () {
-                            if (_ownsAction(owner, session)) _follow(profile);
-                          },
-                          child: Text(l10n.actionFollow),
-                        )
-                      : OutlinedButton(
-                          onPressed: _actionBusy ? null : _load,
-                          child: Text(l10n.actionRetry),
-                        ),
+              ? OutlinedButton(
+                  key: const Key('profile-follow-requested'),
+                  onPressed: _actionBusy
+                      ? null
+                      : () {
+                          if (_ownsAction(owner, session, revision)) {
+                            _cancelFollowRequest(profile);
+                          }
+                        },
+                  child: Text(l10n.actionRequested),
+                )
+              : pending == false
+              ? FilledButton(
+                  onPressed: _actionBusy
+                      ? null
+                      : () {
+                          if (_ownsAction(owner, session, revision)) {
+                            _follow(profile);
+                          }
+                        },
+                  child: Text(l10n.actionFollow),
+                )
+              : OutlinedButton(
+                  onPressed: _actionBusy ? null : _load,
+                  child: Text(l10n.actionRetry),
+                ),
         ),
         const SizedBox(width: Space.x8),
         Expanded(
@@ -758,29 +1046,42 @@ class _ProfileScreenState extends State<ProfileScreen> {
             onPressed: _actionBusy || relationship == null
                 ? null
                 : friends
-                    ? () async {
-                        if (!_ownsAction(owner, session)) return;
-                        final ok = await confirmDestructive(
-                          context,
-                          title: l10n.profileRemoveFriendTitle,
-                          message: l10n.profileRemoveFriendBody,
-                          confirmLabel: l10n.actionRemove,
-                        );
-                        if (ok && _ownsAction(owner, session)) await _runAction(() => services.social.unfriend(profile.userId));
-                      }
-                    : friendPending == true
-                        ? () {
-                            if (_ownsAction(owner, session)) _cancelFriend(profile);
-                          }
-                        : friendPending == false
-                            ? () {
-                                if (_ownsAction(owner, session)) _requestFriend(profile);
-                              }
-                            : _load,
+                ? () async {
+                    if (!_ownsAction(owner, session, revision)) return;
+                    final ok = await _confirmCurrent(
+                      title: l10n.profileRemoveFriendTitle,
+                      message: l10n.profileRemoveFriendBody,
+                      confirmLabel: l10n.actionRemove,
+                    );
+                    if (ok && _ownsAction(owner, session, revision)) {
+                      await _runAction(
+                        () => services.social.unfriend(profile.userId),
+                      );
+                    }
+                  }
+                : friendPending == true
+                ? () {
+                    if (_ownsAction(owner, session, revision)) {
+                      _cancelFriend(profile);
+                    }
+                  }
+                : friendPending == false
+                ? () {
+                    if (_ownsAction(owner, session, revision)) {
+                      _requestFriend(profile);
+                    }
+                  }
+                : _load,
             key: const Key('profile-friend-action'),
-            child: Text(friends ? l10n.profileFriends
-                : friendPending == true ? l10n.actionRequested
-                : friendPending == false ? l10n.actionAddFriend : l10n.actionRetry),
+            child: Text(
+              friends
+                  ? l10n.profileFriends
+                  : friendPending == true
+                  ? l10n.actionRequested
+                  : friendPending == false
+                  ? l10n.actionAddFriend
+                  : l10n.actionRetry,
+            ),
           ),
         ),
         const SizedBox(width: Space.x8),
@@ -791,18 +1092,30 @@ class _ProfileScreenState extends State<ProfileScreen> {
             onPressed: _actionBusy
                 ? null
                 : () async {
-                    if (!_ownsAction(owner, session)) return;
+                    if (!_ownsAction(owner, session, revision)) return;
                     try {
-                      final conversation = await services.messages.openDirect(profile.userId);
-                      if (!context.mounted || !_ownsAction(owner, session)) return;
+                      final conversation = await services.messages.openDirect(
+                        profile.userId,
+                      );
+                      if (!context.mounted ||
+                          !_ownsAction(owner, session, revision)) {
+                        return;
+                      }
                       context.push('/messages/${conversation.id}');
                     } catch (error) {
-                      if (context.mounted && _ownsAction(owner, session)) {
-                        showMessage(context, describeError(error), isError: true);
+                      if (context.mounted &&
+                          _ownsAction(owner, session, revision)) {
+                        showMessage(
+                          context,
+                          describeError(error),
+                          isError: true,
+                        );
                       }
                     }
                   },
-            style: OutlinedButton.styleFrom(minimumSize: const Size(kTapTarget, kTapTarget)),
+            style: OutlinedButton.styleFrom(
+              minimumSize: const Size(kTapTarget, kTapTarget),
+            ),
             child: const Icon(Icons.mail_outline, size: 18),
           ),
       ],
@@ -817,7 +1130,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
 ProfileBirthday? _visibleBirthday(Profile profile) {
   final birthday = profile.birthday;
   if (birthday == null) return null;
-  return profile.isSelf && profile.showBirthYear != true ? birthday.withoutYear() : birthday;
+  return profile.isSelf && profile.showBirthYear != true
+      ? birthday.withoutYear()
+      : birthday;
 }
 
 /// One profile link (or the legacy website). Opened through the external-link sheet, which shows the real
@@ -839,11 +1154,14 @@ class _WebsiteChip extends StatelessWidget {
     final hasLabel = label != null && label!.trim().isNotEmpty;
     return Semantics(
       link: true,
-      label: hasLabel ? l10n.profileLinkSemantics(label!.trim(), url.trim()) : l10n.pageContactWebsiteLabel(url),
+      label: hasLabel
+          ? l10n.profileLinkSemantics(label!.trim(), url.trim())
+          : l10n.pageContactWebsiteLabel(url),
       hint: l10n.externalLinkOpenHint,
       excludeSemantics: true,
       child: InkWell(
-        onTap: () => showExternalLinkSheet(context, target: target, shown: url.trim()),
+        onTap: () =>
+            showExternalLinkSheet(context, target: target, shown: url.trim()),
         child: ConstrainedBox(
           constraints: const BoxConstraints(minHeight: 48),
           child: Row(
@@ -851,7 +1169,13 @@ class _WebsiteChip extends StatelessWidget {
             children: [
               Icon(Icons.link, size: 13, color: context.colors.accentText),
               const SizedBox(width: Space.x4),
-              Text(shown, style: TextStyle(color: context.colors.accentText, fontSize: 12)),
+              Text(
+                shown,
+                style: TextStyle(
+                  color: context.colors.accentText,
+                  fontSize: 12,
+                ),
+              ),
             ],
           ),
         ),
@@ -881,7 +1205,11 @@ class _MetaChip extends StatelessWidget {
 }
 
 class _CountStat extends StatelessWidget {
-  const _CountStat({required this.label, required this.value, required this.onTap});
+  const _CountStat({
+    required this.label,
+    required this.value,
+    required this.onTap,
+  });
 
   final String label;
   final int? value;
@@ -895,7 +1223,9 @@ class _CountStat extends StatelessWidget {
     return Expanded(
       child: Semantics(
         button: !hidden,
-        label: hidden ? L10n.of(context).profileCountHidden(label) : '${compactCount(value)} $label',
+        label: hidden
+            ? L10n.of(context).profileCountHidden(label)
+            : '${compactCount(value)} $label',
         child: InkWell(
           // Not tappable when hidden: the list behind it would be refused too, so offering the tap would
           // route to a 403 the user cannot do anything about.
@@ -908,7 +1238,10 @@ class _CountStat extends StatelessWidget {
               children: [
                 Text(
                   hidden ? '—' : compactCount(value),
-                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
                 Text(
                   hidden ? '$label · ${L10n.of(context).profileHidden}' : label,
@@ -937,12 +1270,12 @@ enum ProfileTab {
   final IconData icon;
 
   String label(L10n l10n) => switch (this) {
-        ProfileTab.posts => l10n.profilePosts,
-        ProfileTab.media => l10n.profileTabMedia,
-        ProfileTab.tagged => l10n.profileTabTagged,
-        ProfileTab.reels => l10n.profileTabReels,
-        ProfileTab.communities => l10n.profileTabCommunities,
-      };
+    ProfileTab.posts => l10n.profilePosts,
+    ProfileTab.media => l10n.profileTabMedia,
+    ProfileTab.tagged => l10n.profileTabTagged,
+    ProfileTab.reels => l10n.profileTabReels,
+    ProfileTab.communities => l10n.profileTabCommunities,
+  };
 }
 
 /// The tabs this build offers.
@@ -962,8 +1295,11 @@ class _TabBarHeader extends SliverPersistentHeaderDelegate {
   double get maxExtent => tabBar.preferredSize.height;
 
   @override
-  Widget build(BuildContext context, double shrinkOffset, bool overlapsContent) =>
-      ColoredBox(color: background, child: tabBar);
+  Widget build(
+    BuildContext context,
+    double shrinkOffset,
+    bool overlapsContent,
+  ) => ColoredBox(color: background, child: tabBar);
 
   @override
   bool shouldRebuild(covariant _TabBarHeader oldDelegate) =>
@@ -985,11 +1321,19 @@ class _ProfileMediaTab extends StatelessWidget {
       key: const PageStorageKey('profile-media'),
       pageSize: 24,
       loader: (cursor) async {
-        final page = await posts.mediaByAuthor(profile.userId, cursor: cursor as String?);
-        return PageResult(page.items.where((post) => post.hasMedia).toList(), nextCursor: page.nextCursor);
+        final page = await posts.mediaByAuthor(
+          profile.userId,
+          cursor: cursor as String?,
+        );
+        return PageResult(
+          page.items.where((post) => post.hasMedia).toList(),
+          nextCursor: page.nextCursor,
+        );
       },
       emptyTitle: l10n.profileMediaEmptyTitle,
-      emptyMessage: profile.isSelf ? l10n.profileMediaEmptyOwn : l10n.profileMediaEmptyOther,
+      emptyMessage: profile.isSelf
+          ? l10n.profileMediaEmptyOwn
+          : l10n.profileMediaEmptyOther,
       emptyIcon: Icons.photo_library_outlined,
       itemBuilder: (context, post, index) => _MediaRow(post: post),
     );
@@ -1005,13 +1349,22 @@ class _MediaRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final prefix = 'profile-media-${post.id}';
     return Padding(
-      padding: const EdgeInsetsDirectional.fromSTEB(Space.x12, Space.x6, Space.x12, Space.x6),
+      padding: const EdgeInsetsDirectional.fromSTEB(
+        Space.x12,
+        Space.x6,
+        Space.x12,
+        Space.x6,
+      ),
       child: PostMediaGrid(
         media: post.media,
         heroTagPrefix: prefix,
         onTap: (index) => context.push(
           '/media-viewer',
-          extra: MediaViewerArgs(media: post.media, initialIndex: index, heroTagPrefix: prefix),
+          extra: MediaViewerArgs(
+            media: post.media,
+            initialIndex: index,
+            heroTagPrefix: prefix,
+          ),
         ),
       ),
     );
@@ -1041,15 +1394,21 @@ class _ProfileTaggedTabState extends State<_ProfileTaggedTab> {
     return PagedListView<Post>(
       key: list,
       loader: (cursor) async {
-        final page = await posts.taggedIn(profile.userId, cursor: cursor as String?);
+        final page = await posts.taggedIn(
+          profile.userId,
+          cursor: cursor as String?,
+        );
         return PageResult(page.items, nextCursor: page.nextCursor);
       },
       emptyTitle: l10n.profileTaggedEmptyTitle,
-      emptyMessage: profile.isSelf ? l10n.profileTaggedEmptyOwn : l10n.profileTaggedEmptyOther,
+      emptyMessage: profile.isSelf
+          ? l10n.profileTaggedEmptyOwn
+          : l10n.profileTaggedEmptyOther,
       emptyIcon: Icons.local_offer_outlined,
       itemBuilder: (context, post, index) => PostCard(
         post: post,
-        onRemoved: () => list.currentState?.removeWhere((item) => item.id == post.id),
+        onRemoved: () =>
+            list.currentState?.removeWhere((item) => item.id == post.id),
       ),
     );
   }
