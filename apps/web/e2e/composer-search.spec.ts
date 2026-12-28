@@ -36,22 +36,28 @@ test.describe('composer and search suggestions', () => {
     test.slow();
     const account = await createVerifiedAccount('e2etag');
     const token = await tokenFor(account);
-    const tag = `pwtag${Date.now().toString(36)}`;
+    // Each disposable account carries its own 12-hex suffix. Keep a genuinely partial
+    // query, but never share the time prefix of an earlier attempt's fixture tag.
+    const tagPrefix = `pwtag${account.handle.slice(-12)}`;
+    const tag = `${tagPrefix}topic`;
     const body = `Tagged post #${tag}`;
-    await apiAs(token, 'POST', '/api/v1/posts', { body, audience: 'PUBLIC' });
+    const post = await apiAs<{ id: string }>(token, 'POST', '/api/v1/posts', {
+      body,
+      audience: 'PUBLIC',
+    });
     await eventually(async () => {
-      const results = await apiAs<{ results: unknown[] }>(
+      const results = await apiAs<{ results: { type: string; title: string }[] }>(
         token,
         'GET',
-        `/api/v1/search/hashtags?q=${tag.slice(0, 8)}`,
+        `/api/v1/search/hashtags?q=${tagPrefix}`,
       );
-      return results.results.length > 0;
+      return results.results.some((row) => row.type === 'HASHTAG' && row.title === tag);
     });
 
     await signIn(page, account);
     const composer = page.getByPlaceholder("What's happening?");
     await composer.click();
-    await page.keyboard.type(`More about #${tag.slice(0, 8)}`);
+    await page.keyboard.type(`More about #${tagPrefix}`);
     const option = page.getByRole('option', { name: new RegExp(`#${tag}`) });
     await expect(option).toBeVisible({ timeout: 10_000 });
     await option.click();
@@ -59,30 +65,52 @@ test.describe('composer and search suggestions', () => {
 
     // The tag page, reached from the search box's own suggestions.
     await page.goto('/search');
-    const box = page.locator('main#main').getByRole('combobox', { name: /search/i });
+    const main = page.locator('main#main');
+    const box = main.getByRole('combobox', { name: /search/i });
     await expect(box).toBeEnabled();
-    const prefix = `#${tag.slice(0, 8)}`;
+    const prefix = `#${tagPrefix}`;
     const recent = () =>
       apiAs<{ query: string; searchedAt: string }[]>(token, 'GET', '/api/v1/search/recent');
     const originalHistory = await recent();
     expect(originalHistory.some((row) => row.query === prefix || row.query === tag)).toBe(false);
-    await box.fill(prefix);
+    await expect(box).toHaveValue('');
+    await box.pressSequentially(prefix);
+    await expect(box).toHaveValue(prefix);
     await expect(box).toHaveAttribute('aria-expanded', 'true', { timeout: 10_000 });
-    await expect(
-      page.locator('main#main').getByRole('option', { name: new RegExp(`#${tag}`) }),
-    ).toBeVisible();
-    await page.keyboard.press('ArrowDown');
+    const options = main.getByRole('listbox', { name: 'Search suggestions', exact: true });
+    const intended = options.getByRole('option', { name: new RegExp(`#${tag}(?:\\s|$)`) });
+    await expect(intended).toHaveCount(1);
+    await expect(intended).toBeVisible();
+    const intendedId = await intended.getAttribute('id');
+    if (!intendedId) throw Error('The fixture suggestion has no option id');
+    await expect(box).toBeFocused();
+    // Navigate the actual list with the keyboard, not an assumed rank or pointer selection.
+    const optionCount = await options.getByRole('option').count();
+    for (let step = 0; step < optionCount; step++) {
+      await page.keyboard.press('ArrowDown');
+      if ((await box.getAttribute('aria-activedescendant')) === intendedId) break;
+    }
+    await expect(box).toHaveAttribute('aria-activedescendant', intendedId);
+    await expect(intended).toHaveAttribute('aria-selected', 'true');
     await page.keyboard.press('Enter');
     await expect(page).toHaveURL(new RegExp(`/tags/${tag}$`));
-    await expect(page.getByRole('heading', { level: 1, name: `#${tag}` })).toBeVisible();
+    await expect(
+      main.getByRole('heading', { level: 1, name: `#${tag}`, exact: true }),
+    ).toBeVisible();
     // A selected type-ahead suggestion opens its known tag route, not a results search.
     expect(await recent()).toEqual(originalHistory);
+    // A streamed copy outside committed main is not a second visible timeline post.
+    const taggedPost = main.getByRole('article').filter({ hasText: body });
     await expect(async () => {
       await page.reload();
-      await expect(page.getByText(body)).toBeVisible({ timeout: 2_000 });
+      await expect(taggedPost).toHaveCount(1, { timeout: 2_000 });
+      const renderedBody = taggedPost.getByText(new RegExp(`^${body}$`));
+      await expect(renderedBody).toHaveCount(1, { timeout: 2_000 });
+      await expect(renderedBody).toBeVisible({ timeout: 2_000 });
+      await expect(renderedBody).toHaveText(body);
     }).toPass({ timeout: 30_000 });
+    await expect(taggedPost.locator(`a[href="/p/${post.id}"]`)).toBeVisible();
     // And the hashtag in the post body links back to the same page.
-    const taggedPost = page.getByRole('main').getByRole('article').filter({ hasText: body });
     await expect(taggedPost.getByRole('link', { name: `#${tag}`, exact: true })).toHaveAttribute(
       'href',
       `/tags/${tag}`,
