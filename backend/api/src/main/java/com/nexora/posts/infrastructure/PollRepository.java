@@ -20,6 +20,24 @@ public interface PollRepository extends JpaRepository<PollEntity, UUID> {
     @Query("SELECT p FROM PollEntity p WHERE p.postId = :postId")
     Optional<PollEntity> findByPostId(@Param("postId") UUID postId);
 
+    /**
+     * One scalar snapshot of each requested poll, its ordered options and the current viewer's ballot.
+     * A concurrent committed vote cannot split headcount, option counts and selection across statements.
+     * The option and ballot joins preserve zero-option rows and anonymous readers.
+     */
+    @Query("""
+            SELECT new com.nexora.posts.infrastructure.PollReadRow(
+                p.postId, p.id, p.question, p.multipleChoice, p.closesAt, p.totalVotes,
+                o.id, o.label, o.voteCount, CASE WHEN v.voterId IS NULL THEN false ELSE true END)
+            FROM PollEntity p
+            LEFT JOIN PollOptionEntity o ON o.pollId = p.id
+            LEFT JOIN PollVoteEntity v ON v.pollId = p.id AND v.optionId = o.id AND v.voterId = :viewerId
+            WHERE p.postId IN :postIds
+            ORDER BY p.postId, o.sortOrder, o.id
+            """)
+    List<PollReadRow> readSnapshots(@Param("postIds") Collection<UUID> postIds,
+                                    @Param("viewerId") UUID viewerId);
+
     /** Polls for a page of posts, so the feed hydrates in one query rather than one per post. */
     @Query("SELECT p FROM PollEntity p WHERE p.postId IN :postIds")
     List<PollEntity> findByPostIdIn(@Param("postIds") Collection<UUID> postIds);

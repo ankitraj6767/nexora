@@ -115,6 +115,7 @@ REQUIRED = {
     "com.nexora.posts.domain.EventDiscussionRemovalDbTest": 5,
     "com.nexora.posts.domain.OrdinaryPostWriteDbTest": 2,
     "com.nexora.posts.domain.PageTimelineCursorDbTest": 4,
+    "com.nexora.posts.domain.PollLifecycleDbTest": 8,
     "com.nexora.posts.domain.PostReceiptPrecisionDbTest": 7,
     "com.nexora.posts.domain.ScheduledCaptionReceiptDbTest": 1,
     "com.nexora.posts.domain.TextPostCreateOnceDbTest": 3,

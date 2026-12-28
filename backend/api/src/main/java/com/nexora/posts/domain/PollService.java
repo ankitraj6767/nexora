@@ -8,6 +8,7 @@ import com.nexora.platform.security.NexoraPrincipal;
 import com.nexora.posts.api.PollView;
 import com.nexora.posts.infrastructure.PollOptionRepository;
 import com.nexora.posts.infrastructure.PollRepository;
+import com.nexora.posts.infrastructure.PollReadRow;
 import com.nexora.posts.infrastructure.PollVoteRepository;
 import com.nexora.posts.infrastructure.PostRepository;
 import org.slf4j.Logger;
@@ -20,7 +21,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -305,50 +305,45 @@ public class PollService {
     /** One poll for one viewer, or empty when the post has none. */
     @Transactional(readOnly = true)
     public Optional<PollView> forPost(UUID postId, UUID viewerId) {
-        return polls.findByPostId(postId)
-                .map(poll -> viewOf(poll, viewerId, clock.instant(), null));
+        if (postId == null) {
+            return Optional.empty();
+        }
+        return Optional.ofNullable(readSnapshots(List.of(postId), viewerId).get(postId));
     }
 
-    /**
-     * Polls for a page of posts, in three queries regardless of page size.
-     *
-     * <p>One for the polls, one for every option across them, one for the viewer's selections. The obvious
-     * per-post implementation is a 3N+1 on the feed's hottest path.
-     */
+    /** Polls for a page of posts, in one statement regardless of page size. */
     @Transactional(readOnly = true)
     public Map<UUID, PollView> forPosts(Collection<UUID> postIds, UUID viewerId) {
         if (postIds == null || postIds.isEmpty()) {
             return Map.of();
         }
-        List<PollEntity> found = polls.findByPostIdIn(postIds);
-        if (found.isEmpty()) {
-            return Map.of();
-        }
+        return readSnapshots(postIds, viewerId);
+    }
 
-        List<UUID> pollIds = found.stream().map(PollEntity::getId).toList();
-        Map<UUID, List<PollOptionEntity>> optionsByPoll = new LinkedHashMap<>();
-        for (PollOptionEntity option : options.findByPollIdInOrdered(pollIds)) {
-            optionsByPoll.computeIfAbsent(option.getPollId(), key -> new ArrayList<>()).add(option);
+    private Map<UUID, PollView> readSnapshots(Collection<UUID> postIds, UUID viewerId) {
+        Map<UUID, List<PollReadRow>> byPost = new LinkedHashMap<>();
+        for (PollReadRow row : polls.readSnapshots(postIds, viewerId)) {
+            byPost.computeIfAbsent(row.postId(), ignored -> new ArrayList<>()).add(row);
         }
-
-        Map<UUID, List<UUID>> selectionsByPoll = new HashMap<>();
-        if (viewerId != null) {
-            for (Object[] row : votes.findSelectionsAmong(pollIds, viewerId)) {
-                selectionsByPoll
-                        .computeIfAbsent((UUID) row[0], key -> new ArrayList<>())
-                        .add((UUID) row[1]);
-            }
-        }
-
         Instant now = clock.instant();
-        Map<UUID, PollView> byPost = new LinkedHashMap<>();
-        for (PollEntity poll : found) {
-            byPost.put(poll.getPostId(), assemble(poll,
-                    optionsByPoll.getOrDefault(poll.getId(), List.of()),
-                    selectionsByPoll.getOrDefault(poll.getId(), List.of()),
-                    now));
+        Map<UUID, PollView> views = new LinkedHashMap<>();
+        for (var entry : byPost.entrySet()) {
+            List<PollReadRow> rows = entry.getValue();
+            PollReadRow head = rows.getFirst();
+            List<PollView.Option> optionRows = new ArrayList<>();
+            List<UUID> selections = new ArrayList<>();
+            for (PollReadRow row : rows) {
+                if (row.optionId() != null) {
+                    optionRows.add(new PollView.Option(row.optionId(), row.optionLabel(), row.voteCount()));
+                    if (row.selected()) {
+                        selections.add(row.optionId());
+                    }
+                }
+            }
+            views.put(entry.getKey(), assemble(head.pollId(), head.question(), head.multipleChoice(),
+                    head.closesAt(), head.totalVotes(), optionRows, selections, now));
         }
-        return Map.copyOf(byPost);
+        return Map.copyOf(views);
     }
 
     /**
@@ -384,36 +379,33 @@ public class PollService {
 
     private PollView assemble(PollEntity poll, List<PollOptionEntity> optionRows,
                               List<UUID> viewerSelections, Instant now) {
-        boolean open = poll.isOpenAt(now);
+        List<PollView.Option> counts = optionRows.stream()
+                .map(option -> new PollView.Option(option.getId(), option.getLabel(), option.getVoteCount()))
+                .toList();
+        return assemble(poll.getId(), poll.getQuestion(), poll.isMultipleChoice(), poll.getClosesAt(),
+                poll.getTotalVotes(), counts, viewerSelections, now);
+    }
+
+    private PollView assemble(UUID pollId, String question, boolean multipleChoice, Instant closesAt,
+                              int totalVotes, List<PollView.Option> counts,
+                              List<UUID> viewerSelections, Instant now) {
+        boolean open = closesAt.isAfter(now);
         boolean voted = !viewerSelections.isEmpty();
 
         // The disclosure rule, in one place. See PollView's javadoc for why it is not "always visible".
         boolean resultsVisible = voted || !open;
 
-        List<PollView.Option> views = optionRows.stream()
-                .map(option -> new PollView.Option(
-                        option.getId(),
-                        option.getLabel(),
-                        // Null, never zero, when withheld. A client cannot mistake one for the other.
-                        resultsVisible ? option.getVoteCount() : null))
+        List<PollView.Option> views = resultsVisible ? List.copyOf(counts) : counts.stream()
+                // Null, never zero, when withheld. A client cannot mistake one for the other.
+                .map(option -> new PollView.Option(option.id(), option.label(), null))
                 .toList();
 
-        // An anonymous viewer can never vote, and a closed poll can never be voted in. Note that a voter who
-        // has already voted CAN still vote again while it is open — that is changing their mind, which is
-        // permitted and is why this is not `!voted`.
+        // A voter can change their mind while the poll is open; keep the existing canVote contract.
         boolean canVote = open;
 
         return new PollView(
-                poll.getId(),
-                poll.getQuestion(),
-                poll.isMultipleChoice(),
-                poll.getClosesAt(),
-                !open,
-                poll.getTotalVotes(),
-                views,
-                List.copyOf(viewerSelections),
-                resultsVisible,
-                canVote);
+                pollId, question, multipleChoice, closesAt, !open, totalVotes, views,
+                List.copyOf(viewerSelections), resultsVisible, canVote);
     }
 
     /**
