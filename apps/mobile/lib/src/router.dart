@@ -73,6 +73,7 @@ import 'features/settings/privacy_settings_screen.dart';
 import 'features/settings/security_screen.dart';
 import 'features/settings/sessions_screen.dart';
 import 'features/settings/standing_screen.dart';
+import 'features/settings/report_history_screen.dart';
 import 'features/settings/settings_screen.dart';
 import 'features/stories/story_archive_screen.dart';
 import 'features/stories/story_create_screen.dart';
@@ -576,6 +577,10 @@ GoRouter buildRouter(Services services) {
           GoRoute(
             path: 'standing',
             builder: (context, state) => const StandingScreen(),
+          ),
+          GoRoute(
+            path: 'reports',
+            builder: (context, state) => const ReportHistoryScreen(),
           ),
           GoRoute(
             path: 'notifications',

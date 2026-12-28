@@ -7,6 +7,7 @@ import '../models/appeal.dart';
 import '../models/app_config.dart';
 import '../models/auth.dart';
 import '../models/settings.dart';
+import '../models/own_report_summary.dart';
 import '../models/export_download_receipt.dart';
 
 /// Everything under Settings: sessions, security, privacy, notifications, data and deletion.
@@ -1318,14 +1319,36 @@ class ModerationService {
   );
 
   /// Reports the caller has filed.
-  Future<List<Map<String, dynamic>>> myReports({int limit = 30}) async {
-    final json = await _api.get('/api/v1/reports', query: {'limit': limit});
-    final items = json is List
-        ? json
-        : (json is Map<String, dynamic>
-              ? (json['items'] as List<dynamic>? ?? const [])
-              : const []);
-    return items.whereType<Map<String, dynamic>>().toList(growable: false);
+  Future<List<OwnReportSummary>> myReports({int limit = 30}) async {
+    if (limit < 1 || limit > 50) {
+      throw const FormatException('Invalid report history window');
+    }
+    var completeJson = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/reports?limit=$limit',
+      fresh: true,
+      onHeaders: (headers) {
+        final type = headers['content-type'];
+        completeJson =
+            !headers.containsKey('content-range') &&
+            !headers.containsKey('x-next-cursor') &&
+            type != null &&
+            !type.contains(',') &&
+            type.split(';').first.trim().toLowerCase() == 'application/json';
+      },
+    );
+    if (!completeJson || raw is! List || raw.length > limit) {
+      throw const FormatException('Unconfirmed report history');
+    }
+    final seen = <String>{}, reports = <OwnReportSummary>[];
+    for (final row in raw) {
+      final report = OwnReportSummary.fromExact(row);
+      if (!seen.add(report.id)) {
+        throw const FormatException('Duplicate report history row');
+      }
+      reports.add(report);
+    }
+    return List.unmodifiable(reports);
   }
 
   /// Withdraws a report. Note this does **not** close the case: other reports may exist against the same
