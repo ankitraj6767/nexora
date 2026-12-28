@@ -9,7 +9,6 @@ import { hydratePeople, personName } from '@/lib/people';
 import { conversationTitle, isIncomingRequest } from '@/lib/conversations';
 import { absoluteUrl } from '@/lib/seo';
 import type {
-  Audience,
   ConversationView,
   EditPostRequest,
   Page,
@@ -28,6 +27,15 @@ import {
 } from '../(app)/messages/messaging-actions';
 import { getT } from '@/i18n/server';
 import { exactPoll, pollDefinition, validBallot } from './poll-receipt';
+import {
+  canonicalQuote,
+  exactReshareReceipt,
+  requestedShareAudience,
+  shareId,
+  shareProfileHandle,
+  shareTargetOriginal,
+  type ReshareReceipt,
+} from './post-reshare-receipt';
 
 /**
  * Post interactions shared by the feed card and the post page: reactions, who reacted, reposts, quotes and
@@ -187,35 +195,79 @@ export async function reactionActors(
   }
 }
 
-const AUDIENCES: Audience[] = ['PUBLIC', 'FOLLOWERS', 'FRIENDS', 'CLOSE_FRIENDS', 'PRIVATE'];
+/** Exact own profile review destination, not a guessed handle or an anonymous fallback. */
+export async function readOwnReshareProfile(
+  expectedViewerId: string,
+): Promise<{ viewerId: string; handle: string } | null> {
+  if (!shareId(expectedViewerId)) return null;
+  try {
+    const me = await api<ProfileView>('/api/v1/users/me', {
+      expectedStatus: 200,
+      noRetry: true,
+      rejectRedirect: true,
+    });
+    return me?.userId === expectedViewerId && shareProfileHandle(me.handle)
+      ? { viewerId: me.userId, handle: me.handle }
+      : null;
+  } catch {
+    return null;
+  }
+}
 
-/**
- * Reposts (no body) or quotes (with a body) a post — `POST /posts/{id}/share`.
- *
- * The server enforces `allowReshare` and the original's audience; the client hides the controls when
- * `allowReshare` is false, but this still reports the server's refusal verbatim if it comes.
+/** Repost/quote exact current owner, selected post, requested body, native201 association.
+ *  A plain repost may return an existing row; a quote is a new post. Never repeat an uncertain write.
  */
 export async function sharePost(
   postId: string,
-  options: { body?: string; audience?: string },
-): Promise<ActionResult & { post?: PostView }> {
-  if (!UUID.test(postId)) {
-    return { ok: false, error: (await getT())('post.errors.shareFailed') };
-  }
-  const body = options.body?.trim();
-  if (body !== undefined && Array.from(body).length > 5000) {
-    return { ok: false, error: (await getT())('post.errors.tooLong') };
-  }
-  const audience = AUDIENCES.find((candidate) => candidate === options.audience) ?? 'FOLLOWERS';
+  options: { body?: string; audience?: string; originalId?: string },
+  expectedViewerId: string,
+): Promise<ActionResult & { share?: ReshareReceipt }> {
+  if (
+    !shareId(postId) ||
+    !shareId(expectedViewerId) ||
+    !options ||
+    !shareId(options.originalId) ||
+    !requestedShareAudience(options.audience) ||
+    (options.body !== undefined && typeof options.body !== 'string')
+  )
+    return { ok: false, code: 'RESHARE_SCOPE_CHANGED' };
+  const body = options.body === undefined ? undefined : canonicalQuote(options.body);
+  if (body !== undefined && (!body || Array.from(body).length > 5000))
+    return { ok: false, code: 'RESHARE_SCOPE_CHANGED' };
+  const audience = options.audience,
+    kind = body === undefined ? 'REPOST' : 'QUOTE',
+    originalId = options.originalId;
+  const scope = { expectedStatus: 200, noRetry: true, rejectRedirect: true };
   try {
-    const post = await api<PostView>(`/api/v1/posts/${postId}/share`, {
+    const me = await api<ProfileView>('/api/v1/users/me', scope);
+    if (me?.userId !== expectedViewerId) return { ok: false, code: 'RESHARE_SCOPE_CHANGED' };
+    const target = await api<PostView>(`/api/v1/posts/${postId}`, scope);
+    if (shareTargetOriginal(target, postId, kind) !== originalId)
+      return { ok: false, code: 'RESHARE_SCOPE_CHANGED' };
+  } catch {
+    return { ok: false, code: 'RESHARE_SCOPE_CHANGED' };
+  }
+  try {
+    const value = await api<unknown>(`/api/v1/posts/${postId}/share`, {
       method: 'POST',
-      body: { audience, ...(body ? { body } : {}) },
+      body: { audience, ...(body === undefined ? {} : { body }) },
+      ...scope,
+      expectedStatus: 201,
     });
-    revalidatePath('/feed');
-    return { ok: true, post };
-  } catch (error) {
-    return failure(error, (await getT())('post.errors.shareFailed'));
+    const share = exactReshareReceipt(value, {
+      viewerId: expectedViewerId,
+      postId,
+      originalId,
+      audience,
+      body,
+    });
+    if (!share) return { ok: false, code: 'RESHARE_UNCONFIRMED' };
+    const me = await api<ProfileView>('/api/v1/users/me', scope);
+    return me?.userId === expectedViewerId
+      ? { ok: true, share }
+      : { ok: false, code: 'RESHARE_UNCONFIRMED' };
+  } catch {
+    return { ok: false, code: 'RESHARE_UNCONFIRMED' };
   }
 }
 

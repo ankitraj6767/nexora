@@ -223,15 +223,32 @@ test.describe('post interactions', () => {
     await expect(dialog.getByRole('button', { name: 'Copy link' })).toBeVisible();
     await dialog.getByLabel('Who can see your repost').selectOption('PUBLIC');
     await dialog.getByRole('button', { name: 'Repost', exact: true }).click();
-    await expect(dialog.getByText('Reposted.')).toBeVisible({ timeout: 15_000 });
+    await expect(
+      dialog.getByText('Your repost is confirmed. It may already have existed.', { exact: true }),
+    ).toBeVisible({ timeout: 15_000 });
 
     const readerToken = await tokenFor(reader);
     const me = await apiAs<{ userId: string }>(readerToken, 'GET', '/api/v1/users/me');
-    const mine = await apiAs<{ originalPost?: { id?: string } }[]>(
-      readerToken,
-      'GET',
-      `/api/v1/posts/by/${me.userId}?limit=5`,
-    );
-    expect(mine.some((item) => item.originalPost?.id === post.id)).toBe(true);
+    const mine = await apiAs<
+      {
+        id: string;
+        authorId: string;
+        kind: string;
+        isOwn: boolean;
+        audience: string;
+        originalPost?: { id?: string; unavailable: boolean };
+      }[]
+    >(readerToken, 'GET', `/api/v1/posts/by/${me.userId}?limit=5`);
+    const exact = mine.filter((item) => item.originalPost?.id === post.id);
+    expect(exact).toHaveLength(1);
+    expect(exact[0]).toMatchObject({
+      authorId: me.userId,
+      isOwn: true,
+      kind: 'REPOST',
+      originalPost: { id: post.id, unavailable: false },
+    });
+    await expect(
+      dialog.getByRole('link', { name: 'Review your post', exact: true }),
+    ).toHaveAttribute('href', `/p/${exact[0]?.id}`);
   });
 });

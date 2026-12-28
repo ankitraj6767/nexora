@@ -420,6 +420,15 @@
     "conversationsLoadError": "We could not load your conversations.",
     "reshareOff": "The author has turned off reposts for this post.",
     "shareAudience": "Who can see your repost",
+    "reshareExistingAudience": "An existing repost is returned unchanged, including its stored audience. A quote creates a separate post.",
+    "reshareScopeUnavailable": "Your current account could not be checked. Close and reopen this dialog to review the account.",
+    "reshareUnconfirmed": "We couldn’t confirm this repost or quote. Review your profile before making another attempt.",
+    "reshareCurrent": "Your repost is confirmed. It may already have existed.",
+    "reshareArchived": "Your existing repost is archived. It was not republished.",
+    "reshareStoredAudience": "Stored audience: {audience}. Current privacy settings and the original post’s visibility may restrict who can see it.",
+    "reshareRequestedAudience": "Requested audience: {audience}",
+    "reshareReviewPost": "Review your post",
+    "reshareReviewProfile": "Review your profile (opens in a new tab)",
     "shares": {
       "one": "{count} share",
       "other": "{count} shares"

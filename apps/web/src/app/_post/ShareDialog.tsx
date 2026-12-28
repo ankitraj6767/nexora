@@ -10,11 +10,21 @@ import {
   checkPostToConversation,
   retryPostToConversation,
   sharePost,
+  readOwnReshareProfile,
   shareTargets,
   type ShareTarget,
 } from './post-actions';
 import { useAnalytics } from '../_analytics/AnalyticsProvider';
-import type { ShareChannel } from '@/lib/analytics/catalogue';
+import { useReactionViewer } from './reactions';
+import {
+  canonicalQuote,
+  matchesReshareSummary,
+  requestedShareAudience,
+  RESHARE_AUDIENCES,
+  shareTargetOriginal,
+  type ReshareAudience,
+  type ReshareReceipt,
+} from './post-reshare-receipt';
 import { readKeyedMessageReplay } from '../(app)/messages/messaging-actions';
 
 /**
@@ -41,7 +51,19 @@ type ShareAttempt = {
   replayRetired?: boolean;
 };
 
-const REPOST_AUDIENCES = ['PUBLIC', 'FOLLOWERS', 'FRIENDS', 'CLOSE_FRIENDS', 'PRIVATE'] as const;
+type ReshareAttempt = {
+  postId: string;
+  originalId: string;
+  viewerId: string;
+  handle: string;
+  audience: ReshareAudience;
+  body?: string;
+  draft?: string;
+};
+type ReshareState =
+  | { kind: 'pending'; attempt: ReshareAttempt }
+  | { kind: 'review'; attempt: ReshareAttempt }
+  | { kind: 'confirmed'; attempt: ReshareAttempt; receipt: ReshareReceipt };
 
 export function ShareDialog({
   post,
@@ -56,6 +78,41 @@ export function ShareDialog({
   url: string;
 }) {
   const t = useT();
+  const currentViewer = useReactionViewer();
+  const [profileScope, setProfileScope] = useState<
+    { viewerId: string; handle: string } | null | 'unavailable'
+  >(null);
+  const [reshare, setReshare] = useState<ReshareState | null>(null);
+  const reshareLock = useRef<ReshareAttempt | null>(null);
+  const reshareEpoch = useRef(0);
+  const currentReshareScope = useRef({ viewerId: currentViewer, postId: post.id });
+  useLayoutEffect(() => {
+    currentReshareScope.current = { viewerId: currentViewer, postId: post.id };
+    return () => {
+      reshareEpoch.current += 1;
+    };
+  }, [currentViewer, post.id]);
+  const reshareBlocked = reshare?.kind === 'pending' || reshare?.kind === 'review';
+  const profileReady =
+    !!profileScope && profileScope !== 'unavailable' && profileScope.viewerId === currentViewer;
+  const canReshare = open && profileReady && !!currentViewer && !reshareBlocked;
+  useEffect(() => {
+    if (!open || !currentViewer || !post.allowReshare) return;
+    let cancelled = false;
+    setProfileScope(null);
+    void readOwnReshareProfile(currentViewer).then(
+      (profile) => {
+        if (!cancelled)
+          setProfileScope(profile?.viewerId === currentViewer ? profile : 'unavailable');
+      },
+      () => {
+        if (!cancelled) setProfileScope('unavailable');
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [open, currentViewer, post.id, post.allowReshare]);
   const [mode, setMode] = useState<Mode>('menu');
   const [audience, setAudience] = useState<string>('FOLLOWERS');
   const [quote, setQuote] = useState('');
@@ -82,9 +139,10 @@ export function ShareDialog({
 
   useEffect(() => {
     if (!open) {
-      setMode('menu');
+      setProfileScope(null);
+      setMode(reshareLock.current?.body !== undefined ? 'quote' : 'menu');
       setStatus(null);
-      setQuote('');
+      if (!reshareLock.current) setQuote('');
       setTargets(null);
       setTargetViewer(null);
       setTargetLink(null);
@@ -120,24 +178,69 @@ export function ShareDialog({
   // its refusal is shown verbatim.
   const reshareAllowed = post.allowReshare;
 
-  const run = (
-    action: () => Promise<{ ok: boolean; error?: string }>,
-    success: string,
-    channel: ShareChannel,
-  ) => {
+  async function runReshare(kind: 'REPOST' | 'QUOTE') {
+    const profile = profileScope;
+    const originalId = shareTargetOriginal(post, post.id, kind);
+    if (
+      !canReshare ||
+      pending ||
+      !currentViewer ||
+      !profile ||
+      profile === 'unavailable' ||
+      profile.viewerId !== currentViewer ||
+      !originalId ||
+      reshareLock.current ||
+      !requestedShareAudience(audience)
+    )
+      return;
+    const body = kind === 'QUOTE' ? canonicalQuote(quote) : undefined;
+    if (kind === 'QUOTE' && (!body || Array.from(body).length > 5000)) return;
+    const attempt: ReshareAttempt = {
+      postId: post.id,
+      originalId,
+      viewerId: currentViewer,
+      handle: profile.handle,
+      audience,
+      ...(body === undefined ? {} : { body, draft: quote }),
+    };
+    const epoch = reshareEpoch.current;
+    const current = () =>
+      epoch === reshareEpoch.current &&
+      currentReshareScope.current.viewerId === attempt.viewerId &&
+      currentReshareScope.current.postId === attempt.postId;
+    reshareLock.current = attempt;
     setStatus(null);
-    startTransition(async () => {
-      const result = await action();
-      if (result.ok) {
-        track('share_created', { postId: post.id, channel });
-        setStatus({ tone: 'ok', text: success });
+    setReshare({ kind: 'pending', attempt });
+    try {
+      const result = await sharePost(
+        attempt.postId,
+        {
+          audience: attempt.audience,
+          originalId: attempt.originalId,
+          ...(attempt.body === undefined ? {} : { body: attempt.body }),
+        },
+        attempt.viewerId,
+      );
+      if (!current()) return;
+      if (result.ok === true && matchesReshareSummary(result.share, attempt)) {
+        setReshare({ kind: 'confirmed', attempt, receipt: result.share });
+        reshareLock.current = null;
         setMode('menu');
         setQuote('');
-      } else {
-        setStatus({ tone: 'error', text: result.error ?? t('common.genericError') });
-      }
-    });
-  };
+        // Only a quote guarantees creation. Native plain reposts may be pre-existing.
+        // A local analytics outage must not turn an exact mutation receipt into uncertainty.
+        if (result.share.kind === 'QUOTE') {
+          try {
+            track('share_created', { postId: attempt.postId, channel: 'quote' });
+          } catch {
+            // Confirmation is independent of optional telemetry.
+          }
+        }
+      } else setReshare({ kind: 'review', attempt });
+    } catch {
+      if (current()) setReshare({ kind: 'review', attempt });
+    }
+  }
 
   function sameScope(attempt: ShareAttempt | undefined) {
     return (
@@ -315,28 +418,41 @@ export function ShareDialog({
                   value={audience}
                   onChange={(event) => setAudience(event.target.value)}
                   className="nx-input"
+                  disabled={!canReshare || pending}
                 >
-                  {REPOST_AUDIENCES.map((value) => (
+                  {RESHARE_AUDIENCES.map((value) => (
                     <option key={value} value={value}>
                       {t(`composer.audiences.${value}` as MessageKey)}
                     </option>
                   ))}
                 </select>
+                <p className="text-xs text-text-muted">{t('post.reshareExistingAudience')}</p>
+                {!profileReady && !reshareBlocked ? (
+                  <p role="status" className="text-xs text-text-muted">
+                    {t(
+                      profileScope === 'unavailable'
+                        ? 'post.reshareScopeUnavailable'
+                        : 'common.loading',
+                    )}
+                  </p>
+                ) : null}
                 <div className="flex flex-wrap gap-8">
                   <button
                     type="button"
                     className="nx-btn-primary"
-                    disabled={pending}
-                    onClick={() =>
-                      run(() => sharePost(post.id, { audience }), t('post.reposted'), 'repost')
+                    disabled={
+                      !canReshare || pending || !shareTargetOriginal(post, post.id, 'REPOST')
                     }
+                    onClick={() => void runReshare('REPOST')}
                   >
                     {t('post.repost')}
                   </button>
                   <button
                     type="button"
                     className="nx-btn-secondary"
-                    disabled={pending}
+                    disabled={
+                      !canReshare || pending || !shareTargetOriginal(post, post.id, 'QUOTE')
+                    }
                     onClick={() => setMode('quote')}
                   >
                     {t('post.quote')}
@@ -375,7 +491,7 @@ export function ShareDialog({
             className="space-y-8"
             onSubmit={(event) => {
               event.preventDefault();
-              run(() => sharePost(post.id, { body: quote, audience }), t('post.quoted'), 'quote');
+              void runReshare('QUOTE');
             }}
           >
             <label htmlFor={`quote-${post.id}`} className="nx-label">
@@ -384,7 +500,10 @@ export function ShareDialog({
             <textarea
               id={`quote-${post.id}`}
               value={quote}
-              onChange={(event) => setQuote(event.target.value)}
+              readOnly={reshareBlocked}
+              onChange={(event) => {
+                if (!reshareLock.current) setQuote(event.target.value);
+              }}
               placeholder={t('post.quotePlaceholder')}
               rows={3}
               className="nx-input resize-y"
@@ -396,10 +515,16 @@ export function ShareDialog({
               <button
                 type="submit"
                 className="nx-btn-primary"
-                disabled={pending || quote.trim() === '' || Array.from(quote).length > 5000}
+                disabled={
+                  !canReshare ||
+                  pending ||
+                  !shareTargetOriginal(post, post.id, 'QUOTE') ||
+                  canonicalQuote(quote) === '' ||
+                  Array.from(canonicalQuote(quote)).length > 5000
+                }
               >
                 <span aria-live="polite">
-                  {pending ? t('composer.posting') : t('post.quoteSubmit')}
+                  {reshare?.kind === 'pending' ? t('composer.posting') : t('post.quoteSubmit')}
                 </span>
               </button>
             </div>
@@ -484,6 +609,59 @@ export function ShareDialog({
           </div>
         ) : null}
 
+        {reshare &&
+        reshare.attempt.viewerId === currentViewer &&
+        reshare.attempt.postId === post.id ? (
+          <section
+            role={reshare.kind === 'review' ? 'alert' : 'status'}
+            className="space-y-8 text-sm"
+          >
+            <p className={reshare.kind === 'review' ? 'text-danger' : 'text-text'}>
+              {t(
+                reshare.kind === 'pending'
+                  ? 'composer.posting'
+                  : reshare.kind === 'review'
+                    ? 'post.reshareUnconfirmed'
+                    : reshare.receipt.kind === 'QUOTE'
+                      ? 'post.quoted'
+                      : reshare.receipt.archived
+                        ? 'post.reshareArchived'
+                        : 'post.reshareCurrent',
+              )}
+            </p>
+            {reshare.kind === 'confirmed' ? (
+              <>
+                <p>
+                  {t('post.reshareStoredAudience', {
+                    audience: t(`composer.audiences.${reshare.receipt.audience}` as MessageKey),
+                  })}
+                </p>
+                <a href={`/p/${reshare.receipt.postId}`} className="nx-btn-secondary text-xs">
+                  {t('post.reshareReviewPost')}
+                </a>
+              </>
+            ) : reshare.kind === 'review' ? (
+              <>
+                <p>
+                  {t('post.reshareRequestedAudience', {
+                    audience: t(`composer.audiences.${reshare.attempt.audience}` as MessageKey),
+                  })}
+                </p>
+                {reshare.attempt.draft !== undefined && mode !== 'quote' ? (
+                  <p className="whitespace-pre-wrap break-words">{reshare.attempt.draft}</p>
+                ) : null}
+                <a
+                  href={`/u/${encodeURIComponent(reshare.attempt.handle)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="nx-btn-secondary text-xs"
+                >
+                  {t('post.reshareReviewProfile')}
+                </a>
+              </>
+            ) : null}
+          </section>
+        ) : null}
         <div aria-live="polite">
           {status ? (
             <p
