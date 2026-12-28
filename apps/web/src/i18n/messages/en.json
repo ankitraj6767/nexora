@@ -1162,7 +1162,25 @@
     "showOlder": "Show older posts",
     "newest": "Back to newest",
     "end": "No more visible posts were returned for #{tag}.",
-    "metaTitle": "Tag"
+    "metaTitle": "Tag",
+    "followed": {
+      "title": "Followed hashtags",
+      "lead": "Tags you follow, newest first. An unavailable tag can still be unfollowed.",
+      "open": "Open #{tag}",
+      "unfollowing": "Unfollowing…",
+      "unfollow": "Unfollow #{tag}",
+      "followedAt": "Followed {time}",
+      "removed": "Unfollowed #{tag}.",
+      "openUnavailable": "This tag cannot be opened right now. You can still review or unfollow your own current row.",
+      "unconfirmed": "We couldn’t confirm this unfollow. Review your current followed tags before another attempt.",
+      "unavailable": "We couldn’t load your current followed tags.",
+      "invalidCursor": "This older followed-tags link is no longer available. Review the newest list.",
+      "empty": "No followed tags were returned.",
+      "emptyPage": "No followed tags were returned on this page. You can continue.",
+      "end": "No more followed tags were returned.",
+      "older": "Show older followed tags",
+      "newest": "Review newest followed tags"
+    }
   },
   "onboarding": {
     "progress": "Step {step} of {total}",

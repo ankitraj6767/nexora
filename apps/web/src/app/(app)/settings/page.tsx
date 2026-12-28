@@ -23,6 +23,11 @@ const SECTIONS: { href: string; label: MessageKey; description: MessageKey }[] =
     label: 'settings.interests',
     description: 'settings.interestsDesc',
   },
+  {
+    href: '/settings/followed-hashtags',
+    label: 'tags.followed.title',
+    description: 'tags.followed.lead',
+  },
   { href: '/scheduled', label: 'settings.scheduled', description: 'settings.scheduledDesc' },
   { href: '/archive', label: 'settings.archive', description: 'settings.archiveDesc' },
   { href: '/settings/privacy', label: 'settings.privacy', description: 'settings.privacyDesc' },

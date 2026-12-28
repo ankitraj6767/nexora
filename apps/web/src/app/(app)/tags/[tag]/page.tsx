@@ -94,6 +94,14 @@ export default async function TagPage({
                 {t('tags.searchAll', { tag })}
               </Link>
             </p>
+            <p className="mt-8">
+              <a
+                href="/settings/followed-hashtags"
+                className="nx-focusable rounded-sm text-xs text-accent-text hover:underline"
+              >
+                {t('tags.followed.title')}
+              </a>
+            </p>
           </div>
           <HashtagFollowButton
             key={JSON.stringify([read.viewerId, tag])}
