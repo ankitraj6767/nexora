@@ -27,6 +27,7 @@ import {
   readKeyedMessageReplay,
 } from '../(app)/messages/messaging-actions';
 import { getT } from '@/i18n/server';
+import { exactPoll, pollDefinition, validBallot } from './poll-receipt';
 
 /**
  * Post interactions shared by the feed card and the post page: reactions, who reacted, reposts, quotes and
@@ -323,55 +324,76 @@ export async function retryPostToConversation(
 
 // ------------------------------------------------------------------ polls
 
-/**
- * Casts or replaces the viewer's ballot — `PUT /posts/{postId}/polls/{pollId}/vote`.
- *
- * `optionIds` is the *whole* ballot (one id for a single-choice poll), and the server replaces any previous one,
- * so a retry after a lost response is safe. The returned `PollView` is the poll as this viewer now sees it —
- * results included, since voting is what reveals them — and replaces the client's copy rather than being merged.
- *
- * `POLL_CLOSED` (410) is passed through by code so the card can say "closed" rather than "try again".
- */
+/** The full ballot is explicit. Never replay an ambiguous write, even a desired-set PUT. */
 export async function votePoll(
   postId: string,
   pollId: string,
   optionIds: string[],
+  expectedViewerId: string,
 ): Promise<ActionResult & { poll?: PollView }> {
-  const ids = [...new Set(optionIds)].filter((id) => UUID.test(id)).slice(0, 12);
-  if (!UUID.test(postId) || !UUID.test(pollId)) {
-    return { ok: false, error: (await getT())('post.errors.voteFailed') };
-  }
-  if (ids.length === 0) {
-    return { ok: false, error: (await getT())('post.errors.pickOption'), code: 'REQUIRED' };
-  }
-  try {
-    const poll = await api<PollView>(`/api/v1/posts/${postId}/polls/${pollId}/vote`, {
-      method: 'PUT',
-      body: { optionIds: ids },
-    });
-    // The mutation returns this viewer's authoritative poll. Do not replay the
-    // active post route as part of the ballot; post reads already bypass the data cache.
-    return { ok: true, poll };
-  } catch (error) {
-    return failure(error, (await getT())('post.errors.voteFailed'));
-  }
+  return mutatePoll(postId, pollId, optionIds, expectedViewerId, false);
 }
 
-/** Withdraws the viewer's ballot. Idempotent, and refused with `POLL_CLOSED` once the poll has closed. */
 export async function withdrawPollVote(
   postId: string,
   pollId: string,
+  expectedViewerId: string,
 ): Promise<ActionResult & { poll?: PollView }> {
-  if (!UUID.test(postId) || !UUID.test(pollId)) {
-    return { ok: false, error: (await getT())('post.errors.withdrawFailed') };
+  return mutatePoll(postId, pollId, [], expectedViewerId, true);
+}
+
+async function mutatePoll(
+  postId: string,
+  pollId: string,
+  ids: string[],
+  expectedViewerId: string,
+  withdraw: boolean,
+): Promise<ActionResult & { poll?: PollView }> {
+  if (
+    !UUID.test(postId) ||
+    !UUID.test(pollId) ||
+    !UUID.test(expectedViewerId) ||
+    !validBallot(ids, withdraw) ||
+    (withdraw && ids.length !== 0)
+  ) {
+    return { ok: false, code: 'VALIDATION_FAILED' };
+  }
+  const readScope = { expectedStatus: 200, rejectRedirect: true, noRetry: true };
+  let definition: string;
+  try {
+    const me = await api<ProfileView>('/api/v1/users/me', readScope);
+    if (me?.userId !== expectedViewerId) return { ok: false, code: 'POLL_SCOPE_CHANGED' };
+    const post = await api<PostView>(`/api/v1/posts/${postId}`, readScope);
+    const poll = exactPoll(post?.poll, pollId);
+    if (post?.id !== postId || !poll) return { ok: false, code: 'POLL_SCOPE_CHANGED' };
+    if (poll.closed) return { ok: false, code: 'POLL_CLOSED' };
+    definition = pollDefinition(poll);
+    if (
+      !poll.canVote ||
+      ids.some((id) => !poll.options.some((o) => o.id === id)) ||
+      (!poll.multipleChoice && ids.length > 1)
+    )
+      return { ok: false, code: 'POLL_SCOPE_CHANGED' };
+  } catch {
+    return { ok: false, code: 'POLL_SCOPE_CHANGED' };
   }
   try {
-    const poll = await api<PollView>(`/api/v1/posts/${postId}/polls/${pollId}/vote`, {
-      method: 'DELETE',
+    const value = await api<unknown>(`/api/v1/posts/${postId}/polls/${pollId}/vote`, {
+      method: withdraw ? 'DELETE' : 'PUT',
+      ...(!withdraw ? { body: { optionIds: ids } } : {}),
+      ...readScope,
     });
-    return { ok: true, poll };
+    const poll = exactPoll(value, pollId, ids);
+    if (!poll || pollDefinition(poll) !== definition)
+      return { ok: false, code: 'POLL_UNCONFIRMED' };
+    const me = await api<ProfileView>('/api/v1/users/me', readScope);
+    return me?.userId === expectedViewerId
+      ? { ok: true, poll }
+      : { ok: false, code: 'POLL_UNCONFIRMED' };
   } catch (error) {
-    return failure(error, (await getT())('post.errors.withdrawFailed'));
+    if (error instanceof ApiError && error.status === 410 && error.code === 'POLL_CLOSED')
+      return { ok: false, code: 'POLL_CLOSED' };
+    return { ok: false, code: 'POLL_UNCONFIRMED' };
   }
 }
 

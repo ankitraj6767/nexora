@@ -1,11 +1,13 @@
 'use client';
 
-import { useId, useRef, useState, useTransition } from 'react';
-import { unstable_rethrow, useRouter } from 'next/navigation';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { unstable_rethrow } from 'next/navigation';
 import type { PollView } from '@/lib/types';
 import { absoluteTime } from '@/lib/format';
 import { useLocale } from '@/i18n/client';
 import { votePoll, withdrawPollVote } from './post-actions';
+import { useReactionViewer } from './reactions';
+import { exactPoll, pollSourceMatchesBaseline } from './poll-receipt';
 
 /**
  * A poll: a ballot while it is open, results once the viewer has voted or it has closed.
@@ -36,37 +38,84 @@ type PollCardProps = {
 };
 
 export function PollCard({ poll, postId, interactive = true }: PollCardProps) {
+  const viewerId = useReactionViewer();
+  const { t } = useLocale();
+  const [rendered, setRendered] = useState({ poll, viewerId });
+  if (rendered.poll !== poll) setRendered({ poll, viewerId });
+  const parsed = exactPoll(poll, poll.id);
+  // A signed-in projection without current viewer context must not render its private ballot.
+  if (
+    !parsed ||
+    (interactive && !viewerId) ||
+    (!interactive && (parsed.viewerOptionIds?.length ?? 0) > 0) ||
+    (rendered.poll === poll && rendered.viewerId !== viewerId)
+  )
+    return (
+      <p role="status" className="text-sm text-text-muted">
+        {t('rail.unavailable')}
+      </p>
+    );
   return (
     <PollBallot
-      key={`${postId}:${poll.id}:${interactive}`}
-      poll={poll}
+      key={`${viewerId ?? 'anonymous'}:${postId}:${poll.id}:${interactive}`}
+      poll={parsed}
       postId={postId}
-      interactive={interactive}
+      interactive={interactive && !!viewerId}
+      viewerId={viewerId}
     />
   );
 }
 
-function PollBallot({ poll: initial, postId, interactive = true }: PollCardProps) {
+function PollBallot({
+  poll: initial,
+  postId,
+  interactive = true,
+  viewerId,
+}: PollCardProps & { viewerId?: string }) {
   const { t, formatLocale: locale } = useLocale();
-  const router = useRouter();
   const groupId = useId();
   const card = useRef<HTMLElement | null>(null);
   const inFlight = useRef(false);
   const unresolved = useRef(false);
+  const visit = useRef(0);
+  const [mounted, setMounted] = useState(false);
+  useLayoutEffect(() => {
+    setMounted(true);
+    return () => {
+      visit.current += 1;
+    };
+  }, []);
   const [unconfirmed, setUnconfirmed] = useState(false);
   const [source, setSource] = useState(initial);
-  const [poll, setPoll] = useState(initial);
+  const latestSource = useRef(initial);
+  useLayoutEffect(() => {
+    latestSource.current = initial;
+  }, [initial]);
+  const [confirmed, setConfirmed] = useState<{ baseline: PollView; receipt: PollView } | null>(
+    null,
+  );
+  const poll =
+    confirmed && pollSourceMatchesBaseline(initial, confirmed.baseline)
+      ? confirmed.receipt
+      : initial;
   const [selection, setSelection] = useState<string[]>(initial.viewerOptionIds ?? []);
   const [changing, setChanging] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [isPending, startTransition] = useTransition();
+  const [isPending, setPending] = useState(false);
 
-  // A fresh server render (after a refresh) replaces local state, without an effect.
+  // Equivalent incoming Flight data cannot replace a confirmed ballot or reset a current draft.
+  // A genuinely different own ballot or closure retires the local projection.
   if (source !== initial) {
     setSource(initial);
-    setPoll(initial);
-    setSelection(initial.viewerOptionIds ?? []);
-    setChanging(false);
+    if (confirmed && !pollSourceMatchesBaseline(initial, confirmed.baseline)) setConfirmed(null);
+    if (
+      !pollSourceMatchesBaseline(initial, confirmed?.receipt ?? source) &&
+      !(confirmed && pollSourceMatchesBaseline(initial, confirmed.baseline)) &&
+      !unconfirmed
+    ) {
+      setSelection(initial.viewerOptionIds ?? []);
+      setChanging(false);
+    }
   }
 
   const percent = new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 0 });
@@ -75,55 +124,54 @@ function PollBallot({ poll: initial, postId, interactive = true }: PollCardProps
   const open = !poll.closed && poll.canVote;
   const showBallot = interactive && open && (!voted || changing);
 
-  function settle(result: { ok: boolean; error?: string; code?: string; poll?: PollView }) {
-    if (result.ok && result.poll) {
-      setPoll(result.poll);
-      setSelection(result.poll.viewerOptionIds ?? []);
-      setChanging(false);
-      return;
-    }
-    if (result.code === 'POLL_CLOSED') {
-      // Closed between render and click. Say so, and fetch the final results the server now shows.
-      setPoll({ ...poll, closed: true, canVote: false });
-      setChanging(false);
-      setError(t('post.pollClosedNow'));
-      router.refresh();
-      return;
-    }
-    setError(result.error ?? t('post.pollVoteFailed'));
+  function lockReview(closed = false) {
+    unresolved.current = true;
+    setUnconfirmed(true);
+    if (closed) setError(t('post.pollClosedNow'));
   }
 
-  function submit(readReceipt: () => ReturnType<typeof votePoll>) {
-    if (inFlight.current || unresolved.current) return;
+  async function submit(desired: string[], withdraw: boolean) {
+    if (!mounted || !viewerId || inFlight.current || unresolved.current) return;
     inFlight.current = true;
+    const epoch = visit.current;
+    const baseline = initial;
+    const current = () => card.current?.isConnected && visit.current === epoch;
+    setPending(true);
     setError(null);
-    startTransition(async () => {
-      try {
-        const receipt = await readReceipt().catch((caught: unknown) => {
-          if (card.current?.isConnected) unstable_rethrow(caught);
-          return null;
-        });
-        if (!card.current?.isConnected) return;
-        if (receipt === null) {
-          // The request may have landed; do not replay it or claim the previous ballot is current.
-          unresolved.current = true;
-          setUnconfirmed(true);
-          return;
-        }
-        settle(receipt);
-      } finally {
-        inFlight.current = false;
+    try {
+      const receipt = withdraw
+        ? await withdrawPollVote(postId, poll.id, viewerId)
+        : await votePoll(postId, poll.id, desired, viewerId);
+      if (!current()) return;
+      const exact = receipt.ok ? exactPoll(receipt.poll, poll.id, desired) : null;
+      if (
+        !exact ||
+        (!pollSourceMatchesBaseline(latestSource.current, baseline) &&
+          !pollSourceMatchesBaseline(latestSource.current, exact))
+      ) {
+        lockReview(receipt.code === 'POLL_CLOSED');
+        return;
       }
-    });
+      setConfirmed({ baseline, receipt: exact });
+      setSelection(exact.viewerOptionIds ?? []);
+      setChanging(false);
+    } catch (caught) {
+      if (!current()) return;
+      unstable_rethrow(caught);
+      lockReview();
+    } finally {
+      inFlight.current = false;
+      if (current()) setPending(false);
+    }
   }
 
   function vote() {
     if (selection.length === 0) return;
-    submit(() => votePoll(postId, poll.id, selection));
+    void submit([...selection], false);
   }
 
   function withdraw() {
-    submit(() => withdrawPollVote(postId, poll.id));
+    void submit([], true);
   }
 
   function toggle(optionId: string, checked: boolean) {
@@ -160,7 +208,10 @@ function PollBallot({ poll: initial, postId, interactive = true }: PollCardProps
             vote();
           }}
         >
-          <fieldset aria-describedby={`${groupId}-hint`} disabled={unconfirmed}>
+          <fieldset
+            aria-describedby={`${groupId}-hint`}
+            disabled={!mounted || isPending || unconfirmed}
+          >
             <legend className="mb-8 text-sm font-semibold text-text">
               {poll.question ?? t('composer.pollLegend')}
             </legend>
@@ -200,7 +251,7 @@ function PollBallot({ poll: initial, postId, interactive = true }: PollCardProps
           <div className="mt-8 flex flex-wrap items-center gap-8">
             <button
               type="submit"
-              disabled={isPending || unconfirmed || selection.length === 0}
+              disabled={!mounted || isPending || unconfirmed || selection.length === 0}
               className="nx-btn-primary px-16 text-xs"
             >
               <span aria-live="polite">
@@ -215,7 +266,7 @@ function PollBallot({ poll: initial, postId, interactive = true }: PollCardProps
                   setSelection(poll.viewerOptionIds ?? []);
                   setError(null);
                 }}
-                disabled={isPending || unconfirmed}
+                disabled={!mounted || isPending || unconfirmed}
                 className="nx-btn-ghost px-12 text-xs"
               >
                 {t('post.pollKeepVote')}
@@ -274,7 +325,7 @@ function PollBallot({ poll: initial, postId, interactive = true }: PollCardProps
                   setChanging(true);
                   setError(null);
                 }}
-                disabled={isPending || unconfirmed}
+                disabled={!mounted || isPending || unconfirmed}
                 className="nx-btn-ghost px-12 text-xs"
               >
                 {t('post.pollChangeVote')}
@@ -282,7 +333,7 @@ function PollBallot({ poll: initial, postId, interactive = true }: PollCardProps
               <button
                 type="button"
                 onClick={withdraw}
-                disabled={isPending || unconfirmed}
+                disabled={!mounted || isPending || unconfirmed}
                 className="nx-btn-ghost px-12 text-xs"
               >
                 <span aria-live="polite">
