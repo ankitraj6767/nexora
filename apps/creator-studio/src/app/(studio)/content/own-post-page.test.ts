@@ -23,6 +23,7 @@ const row: OwnContentRow = {
   audience: 'PRIVATE',
   edited: false,
   body: 'Synthetic published',
+  privacyLabel: 'Reply setting: No other people. Reshare setting: Not allowed.',
   reactionCount: 2,
   commentCount: 1,
   shareCount: 0,
@@ -86,7 +87,11 @@ async function render(published: OwnContentRead, pending: OwnContentRead) {
     },
     './PostRow': {
       CreatorPostRow: ({ post, pending }: { post: PostRowData; pending: boolean }) =>
-        createElement('p', null, `${post.body} ${pending ? 'pending' : 'published'}`),
+        createElement(
+          'p',
+          null,
+          `${post.body} ${pending ? 'pending' : 'published'} ${post.privacyLabel}`,
+        ),
     },
     '@/components/ui': {
       PageHeader: ({ title, action }: { title: string; action?: ReactNode }) =>
@@ -121,6 +126,7 @@ it('exact published and pending rows remain independent', async () => {
     { status: 'ready', rows: [{ ...row, body: 'Synthetic held', canDelete: false }] },
   );
   expect(result.html).toContain('Synthetic published published');
+  expect(result.html).toContain(row.privacyLabel);
   expect(result.html).toContain('Awaiting approval');
   expect(result.html).toContain('Synthetic held pending');
 });
@@ -152,6 +158,10 @@ it('unavailable page byline is explicitly withheld and cannot offer deletion; va
   };
   const withheld = renderToStaticMarkup(Row({ post: data }));
   expect(withheld).toContain('Publishing page unavailable');
+  expect(withheld).toContain('Reply and reshare settings unavailable.');
+  expect(
+    renderToStaticMarkup(Row({ post: { ...data, privacyLabel: row.privacyLabel } })),
+  ).toContain(row.privacyLabel);
   expect(withheld).not.toContain('Synthetic delete control');
   expect(withheld).not.toContain('Synthetic archive control');
   const known = renderToStaticMarkup(

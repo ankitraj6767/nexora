@@ -161,6 +161,7 @@ function PostRow({ post, pending = false }: { post: OwnContentRow; pending?: boo
         body: post.body,
         poll: post.poll,
         placeLabel: post.placeLabel,
+        privacyLabel: post.privacyLabel,
         reactionCount: post.reactionCount,
         commentCount: post.commentCount,
         shareCount: post.shareCount,

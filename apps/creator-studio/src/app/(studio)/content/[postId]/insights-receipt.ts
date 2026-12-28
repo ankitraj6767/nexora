@@ -1,5 +1,6 @@
 import { checkedCommentGif } from '@/lib/comment-gif-preview';
 import type { Audience, CommentView, PostInsights, ReactionState } from '@/lib/types';
+import { readPostPrivacyLabel } from '../post-privacy-read';
 import { readPlaceLabel } from '../place-read';
 import { readPollSummary, type PollRead } from '../poll-read';
 import { checkedPostMedia, type PostMediaRead } from '@/lib/post-media-preview';
@@ -48,6 +49,7 @@ export function checkedPost(
   attachments: PostMediaRead;
   poll?: PollRead;
   placeLabel?: string;
+  privacyLabel: string;
 } | null {
   const p = object(raw);
   if (
@@ -71,6 +73,7 @@ export function checkedPost(
     attachments: checkedPostMedia(p.media),
     ...(poll ? { poll } : {}),
     ...(placeLabel ? { placeLabel } : {}),
+    privacyLabel: readPostPrivacyLabel(p),
   };
 }
 export function checkedInsights(raw: unknown, postId: string): PostInsights | null {

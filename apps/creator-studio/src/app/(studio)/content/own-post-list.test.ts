@@ -127,3 +127,20 @@ it('archive control requires exact personal published snapshot and never page/co
   ).toBeUndefined();
   expect(checkedOwnContent([published], owner, false)?.[0]?.archiveTarget).toBeUndefined();
 });
+
+it('own list projects exact stored privacy setting without operator identity or default inference', () => {
+  const personal = { ...published, replySettings: 'FRIENDS', allowReshare: false };
+  expect(checkedOwnContent([personal], owner, false)?.[0]?.privacyLabel).toBe(
+    'Reply setting: Friends. Reshare setting: Not allowed.',
+  );
+  const pageRow = checkedOwnContent(
+    [{ ...personal, authorId: null, authorPage: { pageId: page, name: 'Synthetic page' } }],
+    owner,
+    false,
+  )?.[0];
+  expect(pageRow?.privacyLabel).toContain('Legacy account-relationship setting');
+  expect(pageRow).not.toHaveProperty('authorId');
+  expect(checkedOwnContent([published], owner, false)?.[0]?.privacyLabel).toBe(
+    'Reply and reshare settings unavailable.',
+  );
+});

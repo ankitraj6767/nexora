@@ -127,6 +127,7 @@ export default async function PostInsightsPage({
         {post.placeLabel ? (
           <p className="mt-8 break-words text-sm text-text-muted">{post.placeLabel}</p>
         ) : null}
+        <p className="mt-8 text-sm text-text-muted">{post.privacyLabel}</p>
         <PostMediaPreview media={post.attachments} />
       </article>
 

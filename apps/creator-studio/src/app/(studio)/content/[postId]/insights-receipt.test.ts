@@ -46,7 +46,11 @@ const comment = {
   replies: [],
 };
 it('exact post identity and legitimate media-only body, no public default', () => {
-  expect(checkedPost(post, postId)).toEqual({ ...post, attachments: { status: 'unavailable' } });
+  expect(checkedPost(post, postId)).toEqual({
+    ...post,
+    attachments: { status: 'unavailable' },
+    privacyLabel: 'Reply and reshare settings unavailable.',
+  });
   expect(checkedPost({ ...post, media: [] }, postId)?.attachments).toEqual({
     status: 'ready',
     items: [],

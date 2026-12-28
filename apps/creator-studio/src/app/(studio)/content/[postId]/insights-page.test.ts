@@ -329,3 +329,22 @@ it('authorized current place shows only the exact textual name, never attached c
   expect(html).not.toContain('12.345');
   expect(html).not.toContain('98.765');
 });
+
+it('selected native post read renders stored privacy with exact page-legacy and unavailable wording, no new reads', async () => {
+  const legacy = {
+    ...post,
+    authorId: null,
+    authorPage: { pageId: other, name: 'Synthetic page' },
+    replySettings: 'FOLLOWERS',
+    allowReshare: false,
+  };
+  const page = await renderPost([legacy, insights, { total: 0, breakdown: {} }]);
+  expect(page.html).toContain(
+    'Legacy account-relationship setting (not page followers or friends)',
+  );
+  expect(page.html).toContain('Reshare setting: Not allowed.');
+  expect(page.api).toHaveBeenCalledTimes(3);
+  const malformed = await renderPost([post, insights, { total: 0, breakdown: {} }]);
+  expect(malformed.html).toContain('Reply and reshare settings unavailable.');
+  expect(malformed.api).toHaveBeenCalledTimes(3);
+});

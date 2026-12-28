@@ -32,6 +32,7 @@ export type PostRowData = {
   body: string;
   poll?: PollRead;
   placeLabel?: string;
+  privacyLabel?: string;
   reactionCount: number;
   commentCount: number;
   shareCount: number;
@@ -118,6 +119,9 @@ export function CreatorPostRow({
         <p className="mt-8 break-words text-sm text-text-muted">{post.placeLabel}</p>
       ) : null}
 
+      <p className="mt-8 text-sm text-text-muted">
+        {post.privacyLabel ?? 'Reply and reshare settings unavailable.'}
+      </p>
       <div className="mt-12 flex items-center gap-16 text-sm text-text-muted">
         <span title="Reactions">
           <span className="nx-num font-medium text-text">{compactCount(post.reactionCount)}</span>{' '}

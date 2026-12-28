@@ -1,4 +1,5 @@
 import { api, ApiError, redirectUnauthenticated } from '@/lib/api';
+import { readPostPrivacyLabel } from './post-privacy-read';
 import { readPlaceLabel } from './place-read';
 import { readPollSummary, type PollRead } from './poll-read';
 import type { Audience } from '@/lib/types';
@@ -24,6 +25,7 @@ export interface OwnContentRow {
   body: string;
   poll?: PollRead;
   placeLabel?: string;
+  privacyLabel: string;
   reactionCount: number;
   commentCount: number;
   shareCount: number;
@@ -107,6 +109,7 @@ export function checkedOwnContent(
       body: typeof p.body === 'string' ? p.body : '',
       ...(poll ? { poll } : {}),
       ...(placeLabel ? { placeLabel } : {}),
+      privacyLabel: readPostPrivacyLabel(p),
       reactionCount: p.reactionCount,
       commentCount: p.commentCount,
       shareCount: p.shareCount,
