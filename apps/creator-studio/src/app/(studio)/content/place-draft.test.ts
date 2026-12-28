@@ -24,6 +24,7 @@ const wire = {
 function form(name?: string, overrides: Record<string, string> = {}) {
   const f = new FormData();
   for (const [key, value] of Object.entries({
+    draftOwner: owner,
     publicationIdentity: 'personal',
     publicationIntent: 'now',
     audience: 'PRIVATE',
@@ -53,16 +54,18 @@ it('personal native201 contains exactly typed name and no coordinates/device loo
   });
 });
 it('current page byline and scheduled personal native exact place receipt', async () => {
-  vi.mocked(api).mockResolvedValueOnce({
-    ...wire,
-    authorId: null,
-    authorPage: { pageId: page },
-    audience: 'PUBLIC',
-  });
+  vi.mocked(api)
+    .mockResolvedValueOnce(profile)
+    .mockResolvedValueOnce({
+      ...wire,
+      authorId: null,
+      authorPage: { pageId: page },
+      audience: 'PUBLIC',
+    });
   expect(
     await createPost({}, form(place, { publicationIdentity: 'page', authorPageId: page })),
   ).toEqual({ createdId: post });
-  expect(api).toHaveBeenCalledExactlyOnceWith('/api/v1/posts', {
+  expect(api).toHaveBeenNthCalledWith(2, '/api/v1/posts', {
     method: 'POST',
     expectedStatus: 201,
     body: { authorPageId: page, body: 'Synthetic post', location: { name: place } },
@@ -114,6 +117,7 @@ it('omitted/blank name keeps native absence; unexpected returned location not ac
   expect(await createPost({}, form(' '))).toEqual({ createdId: post });
   expect(api).toHaveBeenNthCalledWith(2, '/api/v1/posts', {
     method: 'POST',
+    expectedStatus: 201,
     body: { body: 'Synthetic post', audience: 'PRIVATE' },
   });
   expect(matchingPlaceReceipt(wire.location, undefined)).toBe(false);

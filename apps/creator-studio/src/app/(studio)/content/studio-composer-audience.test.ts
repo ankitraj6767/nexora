@@ -94,7 +94,7 @@ function elements(node: ReactNode): ReactElement<Props>[] {
   return [node, ...Children.toArray(node.props.children).flatMap(elements)];
 }
 
-function fixture(owner?: string, storage?: Storage) {
+function fixture(owner: string | null = ACCOUNT_ID, storage: Storage = tabStorage()) {
   const native = new NativeForm();
   const hooks: unknown[] = [];
   const effects: (() => void)[] = [];
@@ -171,7 +171,7 @@ function fixture(owner?: string, storage?: Storage) {
     const nodes = elements(
       compiled.Composer({
         maxChars: 500,
-        draftOwner: owner,
+        draftOwner: owner ?? undefined,
         maxMedia: 10,
         maxPollOptions: 6,
         canSchedule,
@@ -287,8 +287,8 @@ function fixture(owner?: string, storage?: Storage) {
         audience.onChange?.({ target: { value } });
       },
       author: (value: string) => author?.onChange?.({ target: { value } }),
-      submit: async () => {
-        if (owner && !beginSubmit()) return;
+      submit: async (force = false) => {
+        if (!force && !beginSubmit()) return;
         const payload = new FormData();
         if (body?.value !== undefined) payload.set('body', body.value);
         if (author?.value) payload.set('authorPageId', author.value);
@@ -345,8 +345,16 @@ describe('Studio contributor explicit personal post audience', () => {
         .mock.calls.filter((call) => call[0] === '/api/v1/posts')
         .map((call) => call[1]),
     ).toEqual([
-      { method: 'POST', body: { body: 'Local private draft', audience: 'PRIVATE' } },
-      { method: 'POST', body: { body: 'Local private draft', audience: 'PRIVATE' } },
+      {
+        method: 'POST',
+        expectedStatus: 201,
+        body: { body: 'Local private draft', audience: 'PRIVATE' },
+      },
+      {
+        method: 'POST',
+        expectedStatus: 201,
+        body: { body: 'Local private draft', audience: 'PRIVATE' },
+      },
     ]);
 
     const acknowledged = form.render();
@@ -357,15 +365,18 @@ describe('Studio contributor explicit personal post audience', () => {
 
   it('never sends the personal audience for an explicitly selected page author', async () => {
     const form = fixture();
-    vi.mocked(api).mockResolvedValueOnce(pageReceipt('Local page draft'));
+    vi.mocked(api)
+      .mockResolvedValueOnce(PROFILE)
+      .mockResolvedValueOnce(pageReceipt('Local page draft'));
     form.render().enter('Local page draft');
     form.render().choose('FRIENDS');
     form.render().author(PAGE_ID);
     const page = form.render();
     expect(page.selectedAudience).toBeUndefined();
     await page.submit();
-    expect(api).toHaveBeenCalledExactlyOnceWith('/api/v1/posts', {
+    expect(api).toHaveBeenNthCalledWith(2, '/api/v1/posts', {
       method: 'POST',
+      expectedStatus: 201,
       body: { body: 'Local page draft', authorPageId: PAGE_ID },
     });
   });
@@ -395,7 +406,7 @@ describe('Studio contributor explicit personal post audience', () => {
     expect(uncertain.selectedAudience).toBe('PRIVATE');
     expect(uncertain.submitDisabled).toBe(true);
     // Even an event that bypasses the disabled submit is blocked in the action.
-    await uncertain.submit();
+    await uncertain.submit(true);
     expect(api).toHaveBeenCalledTimes(2);
 
     form.render().acknowledgeReadback();
@@ -430,6 +441,7 @@ describe('Studio contributor explicit personal post audience', () => {
     await form.render().submit();
     expect(api).toHaveBeenNthCalledWith(2, '/api/v1/posts', {
       method: 'POST',
+      expectedStatus: 201,
       body: { body: 'Scheduled private draft', audience: 'PRIVATE', scheduledFor: instant },
     });
     expect(form.render().postBody).toBe('');
@@ -445,7 +457,7 @@ describe('Studio contributor explicit personal post audience', () => {
     form.setCanSchedule(false);
     expect(form.render().submitDisabled).toBe(true);
     // Bypassing the button does not turn the missing scheduled instant into an immediate write.
-    await form.render().submit();
+    await form.render().submit(true);
     expect(api).not.toHaveBeenCalled();
     expect(form.render().postBody).toBe('Scheduled private draft');
 
@@ -457,6 +469,7 @@ describe('Studio contributor explicit personal post audience', () => {
     await form.render().submit();
     expect(api).toHaveBeenNthCalledWith(2, '/api/v1/posts', {
       method: 'POST',
+      expectedStatus: 201,
       body: { body: 'Scheduled private draft', audience: 'PRIVATE' },
     });
     expect(form.render().postBody).toBe('');
@@ -491,29 +504,30 @@ describe('Studio contributor explicit personal post audience', () => {
     form.render().pickMedia([image, video]);
     expect(form.render().submitDisabled).toBe(false);
     vi.mocked(api)
+      .mockResolvedValueOnce(PROFILE)
       .mockResolvedValueOnce({ mediaPerPostMax: 10 })
       .mockResolvedValueOnce(firstPage)
       .mockResolvedValueOnce(olderPage)
-      .mockResolvedValueOnce(PROFILE)
       .mockResolvedValueOnce({ ...receiptBase, media: [{ id: image.assetId }] });
     await form.render().submit();
     expect(api).toHaveBeenNthCalledWith(5, '/api/v1/posts', {
       method: 'POST',
+      expectedStatus: 201,
       body: { audience: 'PRIVATE', mediaAssetIds: [image.assetId, video.assetId] },
     });
     expect(form.render().selectedMedia).toEqual([image, video]);
     expect(form.render().selectedAudience).toBe('PRIVATE');
     expect(form.render().submitDisabled).toBe(true);
     expect(form.render().error).toContain('could not confirm');
-    await form.render().submit();
+    await form.render().submit(true);
     expect(api).toHaveBeenCalledTimes(5);
 
     form.render().acknowledgeReadback();
     vi.mocked(api)
+      .mockResolvedValueOnce(PROFILE)
       .mockResolvedValueOnce({ mediaPerPostMax: 10 })
       .mockResolvedValueOnce(firstPage)
       .mockResolvedValueOnce(olderPage)
-      .mockResolvedValueOnce(PROFILE)
       .mockResolvedValueOnce({
         ...receiptBase,
         media: [{ id: image.assetId }, { id: video.assetId }],
@@ -799,4 +813,25 @@ it('explicit local preview shows current intent without submitting or fetching m
   f.render().previewToggle();
   expect(f.render().previewContent).toBeUndefined();
   expect(f.render().postBody).toBe('Synthetic private preview');
+});
+
+it('unconfirmed origin can keep drafting without any publication or implicit identity switch', async () => {
+  const f = fixture(null);
+  f.render().enter('Synthetic unbound draft');
+  expect(f.render().submitDisabled).toBe(true);
+  await f.render().submit(true);
+  expect(f.render().postBody).toBe('Synthetic unbound draft');
+  expect(api).not.toHaveBeenCalled();
+});
+it('stale originating owner keeps private tab draft with no write', async () => {
+  const storage = tabStorage();
+  const f = fixture(ACCOUNT_ID, storage);
+  f.render().enter('Synthetic private previous-owner draft');
+  f.render().choose('PRIVATE');
+  vi.mocked(api).mockResolvedValueOnce({ isSelf: true, userId: PAGE_ID });
+  await f.render().submit();
+  expect(f.render().postBody).toBe('Synthetic private previous-owner draft');
+  expect(f.render().selectedAudience).toBe('PRIVATE');
+  expect(f.render().error).toContain('publishing identity changed');
+  expect(api).toHaveBeenCalledTimes(1);
 });

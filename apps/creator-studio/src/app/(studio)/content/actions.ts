@@ -147,6 +147,13 @@ export async function createPost(
   const authorPageId = formString(formData, 'authorPageId');
   const identity = formString(formData, 'publicationIdentity');
   const intent = formString(formData, 'publicationIntent');
+  const owners = formData.getAll('draftOwner');
+  const draftOwner = owners[0];
+  if (owners.length !== 1 || !isUuid(draftOwner))
+    return {
+      error:
+        'Your publishing identity could not be confirmed. Your draft is still here; reload the composer.',
+    };
 
   // The UI declares which identity it displayed. Never turn a missing page selection into a personal
   // post, or turn a missing personal audience into public. The server still authorizes page publishing.
@@ -210,6 +217,31 @@ export async function createPost(
   const poll = requestedPoll.status === 'ready' ? requestedPoll.poll : undefined;
   if (poll && (scheduledFor || mediaIds.length > 0))
     return { error: 'A poll must be published now without media. No post was attempted.' };
+  if (!body && mediaIds.length === 0 && !poll) {
+    return { error: 'Write something or choose media to post.' };
+  }
+  // The originating browser draft and this action's authenticated principal must agree.
+  // An old tab cannot silently submit as a different person, even when publishing for a page.
+  let authorId: string | null;
+  try {
+    authorId = ownAuthorId(
+      await api<unknown>('/api/v1/users/me', {
+        method: 'GET',
+        cache: 'no-store',
+        expectedStatus: 200,
+      }),
+    );
+  } catch {
+    return {
+      error:
+        'We could not confirm your publishing identity. Your draft is still here; no post was attempted.',
+    };
+  }
+  if (authorId !== draftOwner)
+    return {
+      error:
+        'Your publishing identity changed or could not be confirmed. No post was attempted; your draft is still here.',
+    };
   if (poll) {
     try {
       const cap = pollOptionsLimit(
@@ -224,9 +256,6 @@ export async function createPost(
     } catch {
       return { error: 'We could not confirm this poll option limit. Your draft is still here.' };
     }
-  }
-  if (!body && mediaIds.length === 0 && !poll) {
-    return { error: 'Write something or choose media to post.' };
   }
   const mediaError = await verifyReadyMedia(media);
   if (mediaError) return { error: mediaError };
@@ -243,39 +272,23 @@ export async function createPost(
       ...(placeName ? { placeName } : {}),
     };
   } else {
-    // Use the authenticated profile rather than a client-controlled account identifier to check
-    // the create response. A failed identity read has not attempted a post.
-    try {
-      const authorId = ownAuthorId(await api<unknown>('/api/v1/users/me'));
-      if (!authorId)
-        return {
-          error: 'We could not confirm your publishing identity. Your draft is still here.',
-        };
-      expected = {
-        body,
-        audience,
-        authorId,
-        mediaIds,
-        ...(scheduledFor ? { scheduledFor } : {}),
-        ...(poll ? { poll } : {}),
-        ...(privacy ? { privacy } : {}),
-        ...(placeName ? { placeName } : {}),
-      };
-    } catch (error) {
-      return {
-        error:
-          error instanceof ApiError
-            ? error.readable
-            : 'We could not confirm your publishing identity. Try again.',
-      };
-    }
+    expected = {
+      body,
+      audience,
+      authorId,
+      mediaIds,
+      ...(scheduledFor ? { scheduledFor } : {}),
+      ...(poll ? { poll } : {}),
+      ...(privacy ? { privacy } : {}),
+      ...(placeName ? { placeName } : {}),
+    };
   }
 
   let created: unknown;
   try {
     created = await api<unknown>('/api/v1/posts', {
       method: 'POST',
-      ...(poll || privacy || placeName ? { expectedStatus: 201 } : {}),
+      expectedStatus: 201,
       body:
         identity === 'page'
           ? // A page post is always PUBLIC and the server refuses anything else rather than reconciling it,

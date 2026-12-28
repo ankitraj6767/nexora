@@ -29,6 +29,7 @@ const wire = {
 function form(p?: unknown, overrides: Record<string, string> = {}) {
   const f = new FormData();
   for (const [key, value] of Object.entries({
+    draftOwner: owner,
     publicationIdentity: 'personal',
     publicationIntent: 'now',
     audience: 'PRIVATE',
@@ -48,6 +49,7 @@ it('actual native defaults stay untouched for legacy absent fields; explicit cho
   expect(await createPost({}, form())).toEqual({ createdId: post });
   expect(api).toHaveBeenNthCalledWith(2, '/api/v1/posts', {
     method: 'POST',
+    expectedStatus: 201,
     body: { body: 'Synthetic post', audience: 'PRIVATE' },
   });
   vi.mocked(api).mockResolvedValueOnce(profile).mockResolvedValueOnce(wire);
@@ -65,15 +67,17 @@ it('page reply policy avoids operator graph; no auto-widening, valid explicit pa
   expect((await createPost({}, form(privacy, context))).error).toContain('page posts');
   expect(api).not.toHaveBeenCalled();
   const selected = { replySettings: 'MENTIONED', allowReshare: false } as const;
-  vi.mocked(api).mockResolvedValueOnce({
-    ...wire,
-    ...selected,
-    authorId: null,
-    authorPage: { pageId: page },
-    audience: 'PUBLIC',
-  });
+  vi.mocked(api)
+    .mockResolvedValueOnce(profile)
+    .mockResolvedValueOnce({
+      ...wire,
+      ...selected,
+      authorId: null,
+      authorPage: { pageId: page },
+      audience: 'PUBLIC',
+    });
   expect(await createPost({}, form(selected, context))).toEqual({ createdId: post });
-  expect(api).toHaveBeenCalledExactlyOnceWith('/api/v1/posts', {
+  expect(api).toHaveBeenNthCalledWith(2, '/api/v1/posts', {
     expectedStatus: 201,
     method: 'POST',
     body: { body: 'Synthetic post', authorPageId: page, ...selected },

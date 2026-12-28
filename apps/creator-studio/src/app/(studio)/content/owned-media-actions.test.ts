@@ -46,6 +46,7 @@ function form(
 ) {
   const data = new FormData();
   for (const [key, value] of Object.entries({
+    draftOwner: USER,
     publicationIdentity: 'personal',
     publicationIntent: 'now',
     audience: 'PRIVATE',
@@ -64,6 +65,7 @@ beforeEach(() => vi.resetAllMocks());
 
 function preparePages() {
   vi.mocked(api)
+    .mockResolvedValueOnce(profile)
     .mockResolvedValueOnce({ mediaPerPostMax: 10 })
     .mockResolvedValueOnce(firstPage)
     .mockResolvedValueOnce(olderPage);
@@ -142,14 +144,15 @@ describe('owner-only library selection', () => {
 describe('creator media post write and exact receipt', () => {
   it('publishes a media-only personal post with exact ordered ready assets from multiple owned pages', async () => {
     preparePages();
-    vi.mocked(api).mockResolvedValueOnce(profile).mockResolvedValueOnce(receipt);
+    vi.mocked(api).mockResolvedValueOnce(receipt);
     expect(await createPost({}, form())).toEqual({ createdId: POST });
-    expect(api).toHaveBeenNthCalledWith(1, '/api/v1/meta/config', { anonymous: true });
-    expect(api).toHaveBeenNthCalledWith(2, '/api/v1/media/mine?limit=48', read);
-    expect(api).toHaveBeenNthCalledWith(3, '/api/v1/media/mine?limit=48&cursor=older-page', read);
-    expect(api).toHaveBeenNthCalledWith(4, '/api/v1/users/me');
+    expect(api).toHaveBeenNthCalledWith(2, '/api/v1/meta/config', { anonymous: true });
+    expect(api).toHaveBeenNthCalledWith(3, '/api/v1/media/mine?limit=48', read);
+    expect(api).toHaveBeenNthCalledWith(4, '/api/v1/media/mine?limit=48&cursor=older-page', read);
+    expect(api).toHaveBeenNthCalledWith(1, '/api/v1/users/me', read);
     expect(api).toHaveBeenNthCalledWith(5, '/api/v1/posts', {
       method: 'POST',
+      expectedStatus: 201,
       body: { audience: 'PRIVATE', mediaAssetIds: [IMAGE, VIDEO] },
     });
     expect(revalidatePath).not.toHaveBeenCalled();
@@ -172,21 +175,20 @@ describe('creator media post write and exact receipt', () => {
         }),
       ),
     ).toEqual({ createdId: POST });
-    expect(api).toHaveBeenNthCalledWith(4, '/api/v1/posts', {
+    expect(api).toHaveBeenNthCalledWith(5, '/api/v1/posts', {
       method: 'POST',
+      expectedStatus: 201,
       body: { authorPageId: PAGE, mediaAssetIds: [IMAGE, VIDEO] },
     });
   });
 
   it('supports a private scheduled media-only creation with the exact instant', async () => {
     preparePages();
-    vi.mocked(api)
-      .mockResolvedValueOnce(profile)
-      .mockResolvedValueOnce({
-        ...receipt,
-        state: 'SCHEDULED',
-        scheduledFor: WHEN,
-      });
+    vi.mocked(api).mockResolvedValueOnce({
+      ...receipt,
+      state: 'SCHEDULED',
+      scheduledFor: WHEN,
+    });
     expect(
       await createPost(
         {},
@@ -198,6 +200,7 @@ describe('creator media post write and exact receipt', () => {
     ).toEqual({ createdId: POST, scheduledFor: WHEN });
     expect(api).toHaveBeenNthCalledWith(5, '/api/v1/posts', {
       method: 'POST',
+      expectedStatus: 201,
       body: { audience: 'PRIVATE', mediaAssetIds: [IMAGE, VIDEO], scheduledFor: WHEN },
     });
   });
@@ -221,9 +224,9 @@ describe('creator media post write and exact receipt', () => {
   );
 
   it('enforces the actual current configured count and rejects excess assets without a write', async () => {
-    vi.mocked(api).mockResolvedValueOnce({ mediaPerPostMax: 1 });
+    vi.mocked(api).mockResolvedValueOnce(profile).mockResolvedValueOnce({ mediaPerPostMax: 1 });
     expect((await createPost({}, form())).error).toContain('no more than 1');
-    expect(api).toHaveBeenCalledExactlyOnceWith('/api/v1/meta/config', { anonymous: true });
+    expect(api).toHaveBeenNthCalledWith(2, '/api/v1/meta/config', { anonymous: true });
   });
 
   it.each([
@@ -234,23 +237,27 @@ describe('creator media post write and exact receipt', () => {
   ])(
     'refuses a stale, processing, attached or non-owned selection before publishing (%s)',
     async (page) => {
-      vi.mocked(api).mockResolvedValueOnce({ mediaPerPostMax: 10 }).mockResolvedValueOnce(page);
+      vi.mocked(api)
+        .mockResolvedValueOnce(profile)
+        .mockResolvedValueOnce({ mediaPerPostMax: 10 })
+        .mockResolvedValueOnce(page);
       const result = await createPost({}, form([{ id: IMAGE, cursor: '' }]));
       expect(result.error).toContain('No post was attempted');
       expect(result.unconfirmed).toBeUndefined();
-      expect(api).toHaveBeenCalledTimes(2);
+      expect(api).toHaveBeenCalledTimes(3);
       expect(revalidatePath).not.toHaveBeenCalled();
     },
   );
 
   it('preserves draft when the selected signed page cannot be revalidated', async () => {
     vi.mocked(api)
+      .mockResolvedValueOnce(profile)
       .mockResolvedValueOnce({ mediaPerPostMax: 10 })
       .mockRejectedValueOnce(new ApiError(400, undefined, 'Invalid cursor'));
     expect((await createPost({}, form([{ id: VIDEO, cursor: 'stale-page' }]))).error).toContain(
       'no post was attempted',
     );
-    expect(api).toHaveBeenCalledTimes(2);
+    expect(api).toHaveBeenCalledTimes(3);
   });
 
   it.each([
@@ -260,7 +267,7 @@ describe('creator media post write and exact receipt', () => {
     { ...receipt, media: null },
   ])('does not acknowledge omitted, unexpected or reordered media (%s)', async (response) => {
     preparePages();
-    vi.mocked(api).mockResolvedValueOnce(profile).mockResolvedValueOnce(response);
+    vi.mocked(api).mockResolvedValueOnce(response);
     const result = await createPost({}, form());
     expect(result.unconfirmed).toBe(true);
     expect(result.createdId).toBeUndefined();
@@ -272,10 +279,10 @@ describe('creator media post write and exact receipt', () => {
 
 it('sends the deliberately reordered attachment sequence and confirms only the same ordered receipt', async () => {
   vi.mocked(api)
+    .mockResolvedValueOnce(profile)
     .mockResolvedValueOnce({ mediaPerPostMax: 10 })
     .mockResolvedValueOnce(olderPage)
     .mockResolvedValueOnce(firstPage)
-    .mockResolvedValueOnce(profile)
     .mockResolvedValueOnce({ ...receipt, media: [{ id: VIDEO }, { id: IMAGE }] });
   expect(
     await createPost(
@@ -288,6 +295,7 @@ it('sends the deliberately reordered attachment sequence and confirms only the s
   ).toEqual({ createdId: POST });
   expect(api).toHaveBeenNthCalledWith(5, '/api/v1/posts', {
     method: 'POST',
+    expectedStatus: 201,
     body: { audience: 'PRIVATE', mediaAssetIds: [VIDEO, IMAGE] },
   });
 });

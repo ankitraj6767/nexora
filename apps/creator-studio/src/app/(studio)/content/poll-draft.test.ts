@@ -39,6 +39,7 @@ const wire = {
 function form(p = poll, overrides: Record<string, string> = {}) {
   const data = new FormData();
   for (const [key, value] of Object.entries({
+    draftOwner: user,
     publicationIdentity: 'personal',
     publicationIntent: 'now',
     audience: 'PRIVATE',
@@ -64,8 +65,8 @@ it('bounded incomplete draft retains current options; finalized native content n
 });
 it('poll-only personal native201 and exact order, no media or schedule', async () => {
   vi.mocked(api)
-    .mockResolvedValueOnce(config)
     .mockResolvedValueOnce(profile)
+    .mockResolvedValueOnce(config)
     .mockResolvedValueOnce(wire);
   expect(await createPost({}, form())).toEqual({ createdId: post });
   expect(api).toHaveBeenNthCalledWith(3, '/api/v1/posts', {
@@ -76,6 +77,7 @@ it('poll-only personal native201 and exact order, no media or schedule', async (
 });
 it('page poll uses existing native page identity without personal audience', async () => {
   vi.mocked(api)
+    .mockResolvedValueOnce(profile)
     .mockResolvedValueOnce(config)
     .mockResolvedValueOnce({
       ...wire,
@@ -86,7 +88,7 @@ it('page poll uses existing native page identity without personal audience', asy
   expect(
     await createPost({}, form(poll, { publicationIdentity: 'page', authorPageId: page })),
   ).toEqual({ createdId: post });
-  expect(api).toHaveBeenNthCalledWith(2, '/api/v1/posts', {
+  expect(api).toHaveBeenNthCalledWith(3, '/api/v1/posts', {
     method: 'POST',
     expectedStatus: 201,
     body: { authorPageId: page, poll },
@@ -110,11 +112,11 @@ it('invalid, media, scheduling and duplicate hidden form fields refused before a
   expect(api).not.toHaveBeenCalled();
 });
 it('actual option cap confirmed before any write', async () => {
-  vi.mocked(api).mockResolvedValueOnce({ pollOptionsMax: 2 });
+  vi.mocked(api).mockResolvedValueOnce(profile).mockResolvedValueOnce({ pollOptionsMax: 2 });
   expect(
     (await createPost({}, form({ ...poll, options: ['One', 'Two', 'Three'] }))).error,
   ).toContain('option limit');
-  expect(api).toHaveBeenCalledTimes(1);
+  expect(api).toHaveBeenCalledTimes(2);
 });
 it.each([
   { ...wire, kind: 'TEXT' },
@@ -127,8 +129,8 @@ it.each([
 ])('malformed or changed poll receipt never acknowledges/replays', async (response) => {
   expect(exactPollReceipt(response, poll)).toBe(false);
   vi.mocked(api)
-    .mockResolvedValueOnce(config)
     .mockResolvedValueOnce(profile)
+    .mockResolvedValueOnce(config)
     .mockResolvedValueOnce(response);
   const result = await createPost({}, form());
   expect(result.unconfirmed).toBe(true);
@@ -163,8 +165,8 @@ it.each([
     const response = { ...wire, createdAt, poll: { ...wire.poll, closesAt } };
     expect(exactPollReceipt(response, poll)).toBe(true);
     vi.mocked(api)
-      .mockResolvedValueOnce(config)
       .mockResolvedValueOnce(profile)
+      .mockResolvedValueOnce(config)
       .mockResolvedValueOnce(response);
     expect(await createPost({}, form())).toEqual({ createdId: post });
     expect(api).toHaveBeenCalledTimes(3);
@@ -181,8 +183,8 @@ it.each([
     const response = { ...wire, createdAt, poll: { ...wire.poll, closesAt } };
     expect(exactPollReceipt(response, poll)).toBe(false);
     vi.mocked(api)
-      .mockResolvedValueOnce(config)
       .mockResolvedValueOnce(profile)
+      .mockResolvedValueOnce(config)
       .mockResolvedValueOnce(response);
     const state = await createPost({}, form());
     expect(state.unconfirmed).toBe(true);

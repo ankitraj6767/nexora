@@ -84,7 +84,7 @@ export function Composer({
   canSchedule?: boolean;
   maxMedia?: number;
   maxPollOptions?: number;
-  /** Exact current actor; absence means an in-memory draft only. */
+  /** Exact originating actor; an unverified identity can draft, but not publish. */
   draftOwner?: string;
 }) {
   const [state, action, pending] = useActionState<ComposerState, FormData>(createPost, {});
@@ -154,6 +154,7 @@ export function Composer({
   const remaining = maxChars - [...body].length;
   const over = remaining < 0;
   const blocked =
+    !storageKey ||
     pending ||
     !ready ||
     invalidDraft ||
@@ -372,6 +373,12 @@ export function Composer({
       }}
       className="nx-card mb-24 space-y-12 p-16"
     >
+      {!storageKey ? (
+        <p role="alert" className="text-sm text-text-muted">
+          Your publishing identity could not be confirmed. You can keep drafting; reload the
+          composer before publishing.
+        </p>
+      ) : null}
       {storageProblem ? (
         <p role="alert" className="text-sm text-text-muted">
           This tab could not save your draft. Keep it open while posting.
@@ -422,6 +429,9 @@ export function Composer({
             Remove restored media selections
           </button>
         </div>
+      ) : null}
+      {storageKey && draftOwner ? (
+        <input type="hidden" name="draftOwner" value={draftOwner} />
       ) : null}
       <input type="hidden" name="publicationIdentity" value={asPage ? 'page' : 'personal'} />
       <input

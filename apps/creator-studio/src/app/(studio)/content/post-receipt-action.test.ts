@@ -15,6 +15,7 @@ const PAGE = '00000000-0000-4000-8000-000000000003';
 const POST = '00000000-0000-4000-8000-000000000004';
 const WHEN = '2027-01-01T12:00:00.000Z';
 const profile = { userId: USER, isSelf: true };
+const read = { method: 'GET', cache: 'no-store', expectedStatus: 200 };
 const receipt = {
   id: POST,
   isOwn: true,
@@ -28,6 +29,7 @@ function form(overrides: Record<string, string | null> = {}) {
   const data = new FormData();
   const fields = {
     body: receipt.body,
+    draftOwner: USER,
     publicationIdentity: 'personal',
     publicationIntent: 'now',
     audience: 'PRIVATE',
@@ -72,32 +74,36 @@ describe('explicit creator identity, audience and publication intent', () => {
   it('requires an authenticated own-profile read before a personal write', async () => {
     vi.mocked(api).mockResolvedValueOnce({ userId: USER, isSelf: false });
     expect((await createPost({}, form())).error).toContain('publishing identity');
-    expect(api).toHaveBeenCalledExactlyOnceWith('/api/v1/users/me');
+    expect(api).toHaveBeenCalledExactlyOnceWith('/api/v1/users/me', read);
   });
 
   it('confirms one personal post only when the actual receipt matches the private audience and identity', async () => {
     vi.mocked(api).mockResolvedValueOnce(profile).mockResolvedValueOnce(receipt);
     expect(await createPost({}, form())).toEqual({ createdId: POST });
-    expect(api).toHaveBeenNthCalledWith(1, '/api/v1/users/me');
+    expect(api).toHaveBeenNthCalledWith(1, '/api/v1/users/me', read);
     expect(api).toHaveBeenNthCalledWith(2, '/api/v1/posts', {
       method: 'POST',
+      expectedStatus: 201,
       body: { body: receipt.body, audience: 'PRIVATE' },
     });
     expect(revalidatePath).not.toHaveBeenCalled();
   });
 
   it('keeps legitimate page publication public using the exact selected page, not a personal identity', async () => {
-    vi.mocked(api).mockResolvedValueOnce({
-      ...receipt,
-      authorId: null,
-      authorPage: { pageId: PAGE },
-      audience: 'PUBLIC',
-    });
+    vi.mocked(api)
+      .mockResolvedValueOnce(profile)
+      .mockResolvedValueOnce({
+        ...receipt,
+        authorId: null,
+        authorPage: { pageId: PAGE },
+        audience: 'PUBLIC',
+      });
     expect(await createPost({}, form({ publicationIdentity: 'page', authorPageId: PAGE }))).toEqual(
       { createdId: POST },
     );
-    expect(api).toHaveBeenCalledExactlyOnceWith('/api/v1/posts', {
+    expect(api).toHaveBeenNthCalledWith(2, '/api/v1/posts', {
       method: 'POST',
+      expectedStatus: 201,
       body: { body: receipt.body, authorPageId: PAGE },
     });
   });
@@ -116,6 +122,7 @@ describe('explicit creator identity, audience and publication intent', () => {
     });
     expect(api).toHaveBeenNthCalledWith(2, '/api/v1/posts', {
       method: 'POST',
+      expectedStatus: 201,
       body: { body: receipt.body, audience: 'PRIVATE', scheduledFor: WHEN },
     });
     expect(revalidatePath).not.toHaveBeenCalled();
@@ -151,7 +158,7 @@ describe('uncertain creator write receipts', () => {
     { ...receipt, authorPage: { pageId: PAGE }, audience: 'PUBLIC' },
     { ...receipt, authorId: null, authorPage: { pageId: PAGE }, audience: 'PRIVATE' },
   ])('does not acknowledge a mismatched page receipt (%s)', async (response) => {
-    vi.mocked(api).mockResolvedValueOnce(response);
+    vi.mocked(api).mockResolvedValueOnce(profile).mockResolvedValueOnce(response);
     const outcome = await createPost({}, form({ publicationIdentity: 'page', authorPageId: PAGE }));
     expect(outcome.unconfirmed).toBe(true);
     expect(outcome.createdId).toBeUndefined();
@@ -182,3 +189,33 @@ describe('uncertain creator write receipts', () => {
     expect(revalidatePath).not.toHaveBeenCalled();
   });
 });
+
+it.each([{ draftOwner: null }, { draftOwner: 'invalid' }])(
+  'unknown originating draft owner stops before any read or write',
+  async (change) => {
+    expect((await createPost({}, form(change))).error).toContain('publishing identity');
+    expect(api).not.toHaveBeenCalled();
+  },
+);
+it('duplicate originating draft owner refuses before any read or write', async () => {
+  const duplicate = form();
+  duplicate.append('draftOwner', USER);
+  expect((await createPost({}, duplicate)).error).toContain('publishing identity');
+  expect(api).not.toHaveBeenCalled();
+});
+it.each(['personal', 'page'])(
+  'stale originating owner cannot publish, including page and media draft',
+  async (identity) => {
+    vi.mocked(api).mockResolvedValueOnce({ userId: OTHER, isSelf: true });
+    const data = form({
+      publicationIdentity: identity,
+      authorPageId: identity === 'page' ? PAGE : null,
+    });
+    data.append('mediaAssetIds', POST);
+    data.append('mediaCursor:' + POST, '');
+    const outcome = await createPost({}, data);
+    expect(outcome.error).toContain('publishing identity changed');
+    expect(outcome.unconfirmed).toBeUndefined();
+    expect(api).toHaveBeenCalledExactlyOnceWith('/api/v1/users/me', read);
+  },
+);
