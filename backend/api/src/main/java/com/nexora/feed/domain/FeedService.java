@@ -997,9 +997,17 @@ public class FeedService {
                     "You can't hide your own posts from your feed.");
         }
 
-        // Idempotent: tapping twice is the same intent, and a duplicate row would double the penalty for one
-        // decision.
+        // A repeat tap on the same post is one decision while its existing signal still shades ranking.
+        // The transaction lock covers the committed existence check and insert, including simultaneous taps.
+        // An expired signal does not prevent a fresh decision; a different post remains a different intent.
+        if (signal == NegativeSignalEntity.Signal.NOT_INTERESTED && postId != null) {
+            negativeSignals.lockNotInterested(viewerId, postId);
+        }
+        Instant now = clock.instant();
         boolean already = switch (signal) {
+            case NOT_INTERESTED -> postId != null
+                    && negativeSignals.existsByUserIdAndSignalAndPostIdAndCreatedAtAfter(
+                            viewerId, signal, postId, now.minus(NEGATIVE_SIGNAL_WINDOW));
             case HIDE_POST -> postId != null
                     && negativeSignals.existsByUserIdAndSignalAndPostId(viewerId, signal, postId);
             case HIDE_AUTHOR -> negativeSignals
@@ -1012,7 +1020,7 @@ public class FeedService {
 
         negativeSignals.save(new NegativeSignalEntity(
                 Uuid7.generate(), viewerId, signal, postId, resolvedAuthor, null,
-                feedKind == null ? null : feedKind.name(), clock.instant()));
+                feedKind == null ? null : feedKind.name(), now));
         // Attributed to the viewer's variant, whatever surface it came from: the bucketing is per account, so the
         // dilution from non-home surfaces is the same in both arms and the comparison stays fair.
         if (variants.experimentEnabled()) {

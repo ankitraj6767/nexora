@@ -61,6 +61,16 @@ public interface NegativeSignalRepository extends JpaRepository<NegativeSignalEn
                                        @Param("authorIds") Collection<UUID> authorIds,
                                        @Param("since") Instant since);
 
+    /** Serialize repeat decisions for the same viewer and post within the current transaction. */
+    @Query(value = """
+            SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(
+                concat('nexora:feed:not-interested:v1:', CAST(:userId AS text), ':', CAST(:postId AS text)), 0))
+            """, nativeQuery = true)
+    Integer lockNotInterested(@Param("userId") UUID userId, @Param("postId") UUID postId);
+
+    boolean existsByUserIdAndSignalAndPostIdAndCreatedAtAfter(UUID userId, Signal signal,
+                                                             UUID postId, Instant since);
+
     boolean existsByUserIdAndSignalAndPostId(UUID userId, Signal signal, UUID postId);
 
     boolean existsByUserIdAndSignalAndAuthorId(UUID userId, Signal signal, UUID authorId);
