@@ -92,9 +92,10 @@ test('own selected current story viewers render exact permitted rows; foreign fr
   const dialog = page.getByRole('dialog', { name: 'Who viewed this story', exact: true });
   await expect(dialog.getByRole('listitem')).toHaveCount(2);
   for (const account of [first, second]) {
-    const link = dialog.getByRole('link').filter({ hasText: account.displayName });
+    const link = dialog.locator('a[href="/u/' + account.handle + '"]');
     await expect(link).toHaveCount(1);
     await expect(link).toBeVisible();
+    await expect(link.getByText(account.displayName, { exact: true })).toBeVisible();
     await expect(link).toHaveAttribute('href', '/u/' + account.handle);
   }
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
@@ -108,7 +109,9 @@ test('own selected current story viewers render exact permitted rows; foreign fr
   expect(updated.totalCount).toBeNull();
   await open.click();
   await expect(dialog.getByRole('listitem')).toHaveCount(1);
-  await expect(dialog.getByRole('link').filter({ hasText: first.displayName })).toBeVisible();
-  await expect(dialog.getByText(second.displayName, { exact: true })).toHaveCount(0);
+  const remaining = dialog.locator('a[href="/u/' + first.handle + '"]');
+  await expect(remaining).toHaveCount(1);
+  await expect(remaining).toBeVisible();
+  await expect(remaining.getByText(first.displayName, { exact: true })).toBeVisible();
   await expect(dialog.locator('a[href="/u/' + second.handle + '"]')).toHaveCount(0);
 });
