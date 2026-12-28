@@ -47,7 +47,7 @@ import {
 import { PostEditContent, PostEditProjection } from './PostEditProjection';
 import { postEditFields } from './post-edit-fields';
 import { PostInsightsPanel } from './PostInsightsPanel';
-import { CaptionsPanel } from './CaptionsPanel';
+import { CaptionsPanelBoundary } from './CaptionsPanelBoundary';
 import { SaveButton } from './SaveButton';
 import { TrackPostOpened } from '@/app/_analytics/TrackEvent';
 
@@ -453,7 +453,7 @@ export default async function PostPage({
       {insights ? <PostInsightsPanel insights={insights} /> : null}
 
       {manageableVideos.length > 0 ? (
-        <CaptionsPanel postId={post.id} videos={manageableVideos} />
+        <CaptionsPanelBoundary postId={post.id} videos={manageableVideos} />
       ) : null}
 
       {held === null ? (

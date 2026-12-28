@@ -1,4 +1,4 @@
-import { createElement, useRef, useState } from 'react';
+import { createElement, useEffect, useRef, useState } from 'react';
 import * as jsxRuntime from 'react/jsx-runtime';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { readFileSync } from 'node:fs';
@@ -21,7 +21,7 @@ const production = ts.transpileModule(
   },
 ).outputText;
 const actualDependencies: Record<string, unknown> = {
-  react: { useRef, useState },
+  react: { useEffect, useRef, useState },
   'react/jsx-runtime': jsxRuntime,
   '@/i18n/client': { useT: () => (key: string) => key },
   '@/lib/comment-receipt': { exactCommentGif },

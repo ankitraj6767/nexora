@@ -1,10 +1,10 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useT } from '@/i18n/client';
 import type { MediaView, CommentGifConfig, MediaRendition } from '@/lib/types';
 import { exactCommentGif } from '@/lib/comment-receipt';
-import { GifPicker } from '@/app/(app)/composer/GifPicker';
+import type { GifPicker } from '@/app/(app)/composer/GifPicker';
 import type { useCommentSubmission } from './useCommentSubmission';
 
 /** GIFs never autoplay. The authorized static rendition is the default; an explicit Play/Pause control
@@ -76,12 +76,50 @@ export function CommentGifAttachment({
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
+  const [Picker, setPicker] = useState<typeof GifPicker | null>(null);
+  const [pickerState, setPickerState] = useState<'mounting' | 'idle' | 'loading' | 'failed'>(
+    'mounting',
+  );
+  const loading = useRef(false),
+    mounted = useRef(false),
+    allowed = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    setPickerState('idle');
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const file = useRef<HTMLInputElement>(null);
   const scope = useRef({ postId, viewerId });
   const ownerMatches =
     submission.ownerMatches &&
     scope.current.postId === postId &&
     scope.current.viewerId === viewerId;
+  allowed.current = ownerMatches && !!capabilities && !submission.frozen;
+  async function openPicker() {
+    if (!mounted.current || !allowed.current || loading.current) return;
+    if (Picker) {
+      setOpen(true);
+      return;
+    }
+    loading.current = true;
+    setPickerState('loading');
+    try {
+      // This provider/search dialog is never part of the initial post/comment page.
+      // Once opened it stays mounted so closing/reopening keeps its existing query state.
+      const loaded = await import('@/app/(app)/composer/GifPicker');
+      if (mounted.current && allowed.current) {
+        setPicker(() => loaded.GifPicker);
+        setOpen(true);
+      }
+      if (mounted.current) setPickerState('idle');
+    } catch {
+      if (mounted.current) setPickerState('failed');
+    } finally {
+      loading.current = false;
+    }
+  }
   if (!ownerMatches || (!capabilities && !submission.gifAssetId && !submission.gifError))
     return null;
   const hasAttempt = !!submission.gifAssetId || submission.gifError;
@@ -119,13 +157,20 @@ export function CommentGifAttachment({
         <button
           type="button"
           className="nx-btn-secondary text-xs"
-          disabled={submission.frozen}
-          onClick={() => setOpen(true)}
+          disabled={submission.frozen || pickerState === 'mounting'}
+          aria-busy={pickerState === 'loading'}
+          onClick={() => void openPicker()}
         >
           {t('comments.gifAdd')}
         </button>
       ) : null}
       {submission.gifBusy && !hasAttempt ? <p role="status">{t('comments.gifPreparing')}</p> : null}
+      {capabilities && pickerState === 'loading' ? (
+        <p role="status">{t('gifPicker.loading')}</p>
+      ) : null}
+      {capabilities && pickerState === 'failed' ? (
+        <p role="alert">{t('gifPicker.loadError')}</p>
+      ) : null}
       {capabilities ? (
         <>
           <input
@@ -139,14 +184,16 @@ export function CommentGifAttachment({
               if (selected) submission.acquireGif(selected);
             }}
           />
-          <GifPicker
-            open={open && !submission.frozen}
-            onClose={() => setOpen(false)}
-            searchEnabled={capabilities.searchEnabled}
-            provider={capabilities.provider}
-            onChooseFile={() => file.current?.click()}
-            onPick={(gif) => submission.acquireGif(undefined, gif.id)}
-          />
+          {Picker ? (
+            <Picker
+              open={open && !submission.frozen}
+              onClose={() => setOpen(false)}
+              searchEnabled={capabilities.searchEnabled}
+              provider={capabilities.provider}
+              onChooseFile={() => file.current?.click()}
+              onPick={(gif) => submission.acquireGif(undefined, gif.id)}
+            />
+          ) : null}
         </>
       ) : null}
     </div>
