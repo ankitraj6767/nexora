@@ -49,6 +49,7 @@ it('valid published page post has exact byline not an operator identity', () => 
         createdAt: date,
         edited: false,
         privacyLabel: 'Reply and reshare settings unavailable.',
+        mediaLabel: 'Media summary unavailable.',
       },
     ],
     nextCursor: null,
@@ -148,6 +149,7 @@ it('native nullable or omitted caption valid on page media/poll, exact privacy/p
     ...post,
     body: null,
     kind: 'POLL',
+    media: [],
     poll,
     replySettings: 'FRIENDS',
     allowReshare: false,
@@ -155,6 +157,7 @@ it('native nullable or omitted caption valid on page media/poll, exact privacy/p
   };
   const parsed = checkedPagePosts({ ...timeline, items: [current] }, pageId)?.items[0];
   expect(parsed?.body).toBe('');
+  expect(parsed?.mediaLabel).toBe('No media returned.');
   expect(parsed?.poll).toMatchObject({
     status: 'ready',
     summary: { totalVotes: 2, options: [{ label: 'First' }, { label: 'Second' }] },

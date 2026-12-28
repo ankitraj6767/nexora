@@ -1,6 +1,7 @@
 import { api, ApiError, redirectUnauthenticated } from '@/lib/api';
 import { isUuid, ownAuthorId } from '../../../content/post-receipt';
 import { instantKey } from '../../../content/scheduled/scheduled-receipt';
+import { readPostMediaSummary } from '@/lib/post-media-summary';
 import { readPollSummary, type PollRead } from '../../../content/poll-read';
 import { readPostPrivacyLabel } from '../../../content/post-privacy-read';
 import { readPlaceLabel } from '../../../content/place-read';
@@ -27,6 +28,7 @@ export interface PagePost {
   edited: boolean;
   poll?: PollRead;
   privacyLabel: string;
+  mediaLabel: string;
   placeLabel?: string;
 }
 export interface PagePostList {
@@ -98,6 +100,7 @@ export function checkedPagePosts(
       ...(poll ? { poll } : {}),
       ...(placeLabel ? { placeLabel } : {}),
       privacyLabel: readPostPrivacyLabel(p),
+      mediaLabel: readPostMediaSummary(p.media),
       createdAt: p.createdAt,
       reactionCount: p.reactionCount,
       commentCount: p.commentCount,

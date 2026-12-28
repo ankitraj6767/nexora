@@ -140,7 +140,37 @@ it('own list projects exact stored privacy setting without operator identity or 
   )?.[0];
   expect(pageRow?.privacyLabel).toContain('Legacy account-relationship setting');
   expect(pageRow).not.toHaveProperty('authorId');
+  expect(pageRow?.mediaLabel).toBe('Media summary unavailable.');
   expect(checkedOwnContent([published], owner, false)?.[0]?.privacyLabel).toBe(
     'Reply and reshare settings unavailable.',
   );
+});
+
+it('published and held own list media summaries use only native returned rows without raw IDs or signed URLs', () => {
+  const media = [
+    {
+      id: page,
+      kind: 'VIDEO',
+      status: 'READY',
+      renditions: [{ url: 'https://synthetic.example/never-used' }],
+    },
+  ];
+  const own = checkedOwnContent([{ ...published, body: null, media }], owner, false)?.[0];
+  expect(own?.mediaLabel).toBe('Media returned: 1 · Ready: 1');
+  expect(own?.body).toBe('');
+  expect(JSON.stringify(own)).not.toContain('synthetic.example');
+  const held = checkedOwnContent(
+    [
+      {
+        ...published,
+        state: 'PENDING_APPROVAL',
+        pendingApproval: true,
+        communityId: page,
+        media: [],
+      },
+    ],
+    owner,
+    true,
+  )?.[0];
+  expect(held?.mediaLabel).toBe('No media returned.');
 });

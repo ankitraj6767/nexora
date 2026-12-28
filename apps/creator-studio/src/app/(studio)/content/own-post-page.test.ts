@@ -24,6 +24,7 @@ const row: OwnContentRow = {
   edited: false,
   body: 'Synthetic published',
   privacyLabel: 'Reply setting: No other people. Reshare setting: Not allowed.',
+  mediaLabel: 'Media returned: 1 · Ready: 1',
   reactionCount: 2,
   commentCount: 1,
   shareCount: 0,
@@ -90,7 +91,7 @@ async function render(published: OwnContentRead, pending: OwnContentRead) {
         createElement(
           'p',
           null,
-          `${post.body} ${pending ? 'pending' : 'published'} ${post.privacyLabel}`,
+          `${post.body} ${pending ? 'pending' : 'published'} ${post.privacyLabel} ${post.mediaLabel}`,
         ),
     },
     '@/components/ui': {
@@ -127,6 +128,7 @@ it('exact published and pending rows remain independent', async () => {
   );
   expect(result.html).toContain('Synthetic published published');
   expect(result.html).toContain(row.privacyLabel);
+  expect(result.html).toContain(row.mediaLabel);
   expect(result.html).toContain('Awaiting approval');
   expect(result.html).toContain('Synthetic held pending');
 });
@@ -159,6 +161,10 @@ it('unavailable page byline is explicitly withheld and cannot offer deletion; va
   const withheld = renderToStaticMarkup(Row({ post: data }));
   expect(withheld).toContain('Publishing page unavailable');
   expect(withheld).toContain('Reply and reshare settings unavailable.');
+  expect(withheld).toContain('Media summary unavailable.');
+  expect(renderToStaticMarkup(Row({ post: { ...data, mediaLabel: row.mediaLabel } }))).toContain(
+    row.mediaLabel,
+  );
   expect(
     renderToStaticMarkup(Row({ post: { ...data, privacyLabel: row.privacyLabel } })),
   ).toContain(row.privacyLabel);

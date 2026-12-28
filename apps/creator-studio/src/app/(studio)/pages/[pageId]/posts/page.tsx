@@ -52,6 +52,7 @@ export default async function PublishedPagePosts({
                     <p className="mt-8 break-words text-sm text-text-muted">{post.placeLabel}</p>
                   ) : null}
                   <p className="mt-8 text-sm text-text-muted">{post.privacyLabel}</p>
+                  <p className="mt-8 text-sm text-text-muted">{post.mediaLabel}</p>
                   <p className="mb-8 text-sm text-text-muted">
                     {relativeTime(post.createdAt)}
                     {post.edited ? ' · Edited' : ''}

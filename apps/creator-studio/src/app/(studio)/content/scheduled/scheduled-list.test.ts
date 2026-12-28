@@ -32,6 +32,7 @@ it('native exact own profile and scheduled page, body/cursor unchanged', async (
           audience: 'PRIVATE',
           body: item.body,
           privacyLabel: 'Reply and reshare settings unavailable.',
+          mediaLabel: 'Media summary unavailable.',
         },
       ],
       nextCursor: page.nextCursor,
@@ -118,6 +119,7 @@ it('queue reads only exact saved privacy and textual place; no coordinate payloa
         {
           ...item,
           replySettings: 'NO_ONE',
+          media: [{ id: other, kind: 'IMAGE', status: 'PROCESSING' }],
           allowReshare: false,
           location: { name: 'Synthetic plaza', lat: 12.123, lon: 34.456 },
         },
@@ -127,6 +129,7 @@ it('queue reads only exact saved privacy and textual place; no coordinate payloa
   )?.items[0];
   expect(ready?.privacyLabel).toBe('Reply setting: No other people. Reshare setting: Not allowed.');
   expect(ready?.placeLabel).toBe('Place: Synthetic plaza');
+  expect(ready?.mediaLabel).toBe('Media returned: 1 · Processing: 1');
   expect(ready).not.toHaveProperty('location');
   expect(JSON.stringify(ready)).not.toContain('12.123');
   const unavailable = checkedScheduledPage(

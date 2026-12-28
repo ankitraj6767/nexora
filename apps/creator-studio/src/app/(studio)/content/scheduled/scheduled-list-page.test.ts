@@ -43,18 +43,20 @@ async function render(result: ScheduledListRead, cursor?: string) {
         scheduledFor,
         body,
         privacyLabel,
+        mediaLabel,
         placeLabel,
       }: {
         postId: string;
         scheduledFor: string;
         body: string;
         privacyLabel: string;
+        mediaLabel: string;
         placeLabel?: string;
       }) =>
         createElement(
           'li',
           { 'data-id': postId },
-          `${body} ${scheduledFor} ${privacyLabel} ${placeLabel ?? ''}`,
+          `${body} ${scheduledFor} ${privacyLabel} ${mediaLabel} ${placeLabel ?? ''}`,
         ),
     },
   };
@@ -74,6 +76,7 @@ it('exact queue rows and cursor display correct target and timestamp, existing c
     audience: 'PRIVATE' as const,
     body: 'Synthetic caption',
     privacyLabel: 'Reply setting: No other people. Reshare setting: Not allowed.',
+    mediaLabel: 'Media returned: 1 · Processing: 1',
     placeLabel: 'Place: Synthetic plaza',
     scheduledFor: '2026-12-30T00:00:00Z',
   };
@@ -84,6 +87,7 @@ it('exact queue rows and cursor display correct target and timestamp, existing c
   expect(result.html).toContain('Synthetic caption 2026-12-30T00:00:00Z');
   expect(result.html).toContain(post.postId);
   expect(result.html).toContain(post.privacyLabel);
+  expect(result.html).toContain(post.mediaLabel);
   expect(result.html).toContain(post.placeLabel);
   expect(result.html).toContain('Later posts');
   expect(result.html).toContain('cursor=later_cursor');

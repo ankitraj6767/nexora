@@ -288,6 +288,7 @@ it('updates the real scheduled card locally from the exact move/publish receipt 
         audience: 'PRIVATE',
         scheduledFor: BEFORE,
         privacyLabel: 'Reply setting: No other people. Reshare setting: Not allowed.',
+        mediaLabel: 'Media returned: 1 · Processing: 1',
         placeLabel: 'Place: Synthetic plaza',
       }),
     );
@@ -297,6 +298,7 @@ it('updates the real scheduled card locally from the exact move/publish receipt 
   const assertInitialMetadata = (rows: ReturnType<typeof render>) => {
     for (const text of [
       'At last queue read',
+      'Media returned: 1 · Processing: 1',
       'Reply setting: No other people. Reshare setting: Not allowed.',
       'Place: Synthetic plaza',
     ])

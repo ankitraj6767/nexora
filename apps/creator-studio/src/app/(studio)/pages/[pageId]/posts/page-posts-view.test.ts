@@ -43,6 +43,7 @@ it('managed timeline renders real readonly poll card, stored legacy privacy and 
           privacyLabel:
             'Reply setting: Legacy account-relationship setting (not page followers or friends). Reshare setting: Not allowed.',
           placeLabel: 'Place: Synthetic plaza',
+          mediaLabel: 'No media returned.',
           poll: {
             status: 'ready',
             summary: {
@@ -90,6 +91,7 @@ it('managed timeline renders real readonly poll card, stored legacy privacy and 
   expect(html).toContain('2 voters');
   expect(html).toContain('Legacy account-relationship setting (not page followers or friends)');
   expect(html).toContain('Place: Synthetic plaza');
+  expect(html).toContain('No media returned.');
   expect(html).not.toContain('Post without text');
   expect(html).not.toContain('0 votes');
   expect(html).not.toContain('type="radio"');

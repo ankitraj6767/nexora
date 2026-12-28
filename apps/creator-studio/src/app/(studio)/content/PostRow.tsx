@@ -33,6 +33,7 @@ export type PostRowData = {
   poll?: PollRead;
   placeLabel?: string;
   privacyLabel?: string;
+  mediaLabel?: string;
   reactionCount: number;
   commentCount: number;
   shareCount: number;
@@ -111,8 +112,7 @@ export function CreatorPostRow({
           the studio renders text and does not attempt to re-link them, which is correct — an
           unresolved mention must never be rendered as a link. */}
       <p className="whitespace-pre-wrap break-words text-base text-text">
-        {post.body ||
-          (!post.poll ? <span className="text-text-subtle">(media post, no caption)</span> : null)}
+        {post.body || (!post.poll ? <span className="text-text-subtle">(no caption)</span> : null)}
       </p>
       {post.poll ? <PollCard poll={post.poll} /> : null}
       {post.placeLabel ? (
@@ -121,6 +121,9 @@ export function CreatorPostRow({
 
       <p className="mt-8 text-sm text-text-muted">
         {post.privacyLabel ?? 'Reply and reshare settings unavailable.'}
+      </p>
+      <p className="mt-8 text-sm text-text-muted">
+        {post.mediaLabel ?? 'Media summary unavailable.'}
       </p>
       <div className="mt-12 flex items-center gap-16 text-sm text-text-muted">
         <span title="Reactions">

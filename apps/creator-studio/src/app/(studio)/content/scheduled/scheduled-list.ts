@@ -1,5 +1,6 @@
 import { api, ApiError, redirectUnauthenticated } from '@/lib/api';
 import type { Audience } from '@/lib/types';
+import { readPostMediaSummary } from '@/lib/post-media-summary';
 import { readPostPrivacyLabel } from '../post-privacy-read';
 import { readPlaceLabel } from '../place-read';
 import { ownAuthorId, isUuid } from '../post-receipt';
@@ -21,6 +22,7 @@ interface ScheduleRow {
   scheduledFor: string;
   body: string;
   privacyLabel: string;
+  mediaLabel: string;
   placeLabel?: string;
 }
 interface SchedulePage {
@@ -72,6 +74,7 @@ export function checkedScheduledPage(raw: unknown, owner: string): SchedulePage 
       scheduledFor: current.scheduledFor,
       body: typeof row.body === 'string' ? row.body : '',
       privacyLabel: readPostPrivacyLabel(row),
+      mediaLabel: readPostMediaSummary(row.media),
       ...(placeLabel ? { placeLabel } : {}),
     });
   }

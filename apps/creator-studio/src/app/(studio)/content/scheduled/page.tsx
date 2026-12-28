@@ -90,6 +90,7 @@ export default async function ScheduledPostsPage({
                 body={post.body}
                 scheduledFor={post.scheduledFor}
                 privacyLabel={post.privacyLabel}
+                mediaLabel={post.mediaLabel}
                 placeLabel={post.placeLabel}
               />
             ))}
