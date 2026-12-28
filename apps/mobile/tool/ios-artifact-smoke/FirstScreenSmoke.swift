@@ -88,6 +88,18 @@ final class FirstScreenSmoke: XCTestCase {
       format: "label == %@ OR placeholderValue == %@", "Password", "Password"
     )).firstMatch
     XCTAssertTrue(identifier.waitForExistence(timeout: 5), "NEXORA_IOS_WITNESS:signin-identifier-exists")
+    // Flutter's unfocused UITextInput surrogate can expose an obscured
+    // password as an ordinary text field. Focus only the exact, unique,
+    // hittable field, without entering text; the secure-field witness below
+    // remains mandatory.
+    if !password.exists {
+      let ordinary = app.textFields.matching(NSPredicate(
+        format: "label == %@ OR placeholderValue == %@", "Password", "Password"
+      ))
+      if ordinary.count == 1 && ordinary.firstMatch.isHittable {
+        ordinary.firstMatch.tap()
+      }
+    }
     XCTAssertTrue(password.exists, "NEXORA_IOS_WITNESS:signin-password-exists")
     // XCTest may represent an empty field as nil, an empty string, or its placeholder.
     // Never print actual field contents or enter credentials.
