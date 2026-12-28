@@ -131,6 +131,9 @@ function fixture({
     '../PostCard': {
       PostCard: ({ post }: { post: typeof knownPost }) => createElement('p', null, post.body),
     },
+    './SavedPostFilingScope': {
+      SavedPostFilingScope: ({ children }: { children: ReactNode }) => children,
+    },
     './SavedCollectionRenameScope': {
       SavedCollectionRenameScope: ({ children }: { children: ReactNode }) => children,
     },

@@ -6,6 +6,7 @@ import { PostCard } from '../PostCard';
 import { UnsaveButton } from './UnsaveButton';
 import { SavedOwnerScope } from './SavedOwnerScope';
 import { SavedCollectionRenameScope } from './SavedCollectionRenameScope';
+import { SavedPostFilingScope } from './SavedPostFilingScope';
 import { readSavedPage, savedOwner, type SavedCollection } from '@/lib/saved-page';
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -154,16 +155,23 @@ export default async function SavedPage({
         <ul className="space-y-16">
           {page.items.map((post) => (
             <li key={post.id} className="space-y-4">
-              <PostCard post={post} />
-              <div className="flex justify-end px-4">
-                {viewerId ? (
-                  <UnsaveButton
-                    key={`${viewerId}:${post.id}`}
-                    postId={post.id}
-                    viewerId={viewerId}
-                  />
-                ) : null}
-              </div>
+              {viewerId ? (
+                <SavedPostFilingScope
+                  key={`${viewerId}:${post.id}`}
+                  viewerId={viewerId}
+                  postId={post.id}
+                  names={namedCollections.map((row) => row.name)}
+                >
+                  <PostCard post={post} />
+                  <div className="flex justify-end px-4">
+                    <UnsaveButton
+                      key={`${viewerId}:${post.id}`}
+                      postId={post.id}
+                      viewerId={viewerId}
+                    />
+                  </div>
+                </SavedPostFilingScope>
+              ) : null}
             </li>
           ))}
         </ul>
