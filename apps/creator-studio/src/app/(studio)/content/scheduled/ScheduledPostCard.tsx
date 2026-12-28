@@ -26,11 +26,15 @@ export function ScheduledPostCard({
   body,
   audience,
   scheduledFor,
+  privacyLabel,
+  placeLabel,
 }: {
   postId: string;
   body: string;
   audience: string;
   scheduledFor?: string;
+  privacyLabel: string;
+  placeLabel?: string;
 }) {
   const [caption, setCaption] = useState(body);
   const [editing, setEditing] = useState(false);
@@ -54,6 +58,11 @@ export function ScheduledPostCard({
       <p className="mb-12 whitespace-pre-wrap break-words text-base text-text">
         {caption || <span className="text-text-subtle">(media post, no caption)</span>}
       </p>
+      <div className="mb-12 space-y-4 text-sm text-text-muted">
+        <p className="text-xs text-text-subtle">At last queue read</p>
+        <p>{privacyLabel}</p>
+        {placeLabel ? <p className="break-words">{placeLabel}</p> : null}
+      </div>
       {editing && !published ? (
         <ScheduledCaptionEditor
           postId={postId}

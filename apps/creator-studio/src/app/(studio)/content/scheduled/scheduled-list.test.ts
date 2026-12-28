@@ -26,7 +26,13 @@ it('native exact own profile and scheduled page, body/cursor unchanged', async (
     status: 'ready',
     page: {
       items: [
-        { postId: id, scheduledFor: item.scheduledFor, audience: 'PRIVATE', body: item.body },
+        {
+          postId: id,
+          scheduledFor: item.scheduledFor,
+          audience: 'PRIVATE',
+          body: item.body,
+          privacyLabel: 'Reply and reshare settings unavailable.',
+        },
       ],
       nextCursor: page.nextCursor,
     },
@@ -103,4 +109,39 @@ it('invalid actor or cursor sends no scheduled list; expired native cursor permi
 it('repeated next cursor is unavailable rather than infinite navigation', async () => {
   vi.mocked(api).mockResolvedValueOnce({ userId: owner, isSelf: true }).mockResolvedValueOnce(page);
   expect((await readScheduledList(page.nextCursor)).status).toBe('unavailable');
+});
+
+it('queue reads only exact saved privacy and textual place; no coordinate payload', () => {
+  const ready = checkedScheduledPage(
+    {
+      items: [
+        {
+          ...item,
+          replySettings: 'NO_ONE',
+          allowReshare: false,
+          location: { name: 'Synthetic plaza', lat: 12.123, lon: 34.456 },
+        },
+      ],
+    },
+    owner,
+  )?.items[0];
+  expect(ready?.privacyLabel).toBe('Reply setting: No other people. Reshare setting: Not allowed.');
+  expect(ready?.placeLabel).toBe('Place: Synthetic plaza');
+  expect(ready).not.toHaveProperty('location');
+  expect(JSON.stringify(ready)).not.toContain('12.123');
+  const unavailable = checkedScheduledPage(
+    {
+      items: [
+        {
+          ...item,
+          replySettings: 'EVERYONE',
+          allowReshare: 'false',
+          location: { lat: 12.123, lon: 34.456 },
+        },
+      ],
+    },
+    owner,
+  )?.items[0];
+  expect(unavailable?.privacyLabel).toBe('Reply and reshare settings unavailable.');
+  expect(unavailable?.placeLabel).toBe('A location is attached; coordinates are not shown here.');
 });

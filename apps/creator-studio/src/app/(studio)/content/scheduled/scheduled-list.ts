@@ -1,5 +1,7 @@
 import { api, ApiError, redirectUnauthenticated } from '@/lib/api';
 import type { Audience } from '@/lib/types';
+import { readPostPrivacyLabel } from '../post-privacy-read';
+import { readPlaceLabel } from '../place-read';
 import { ownAuthorId, isUuid } from '../post-receipt';
 import { currentOwnedSchedule, instantKey } from './scheduled-receipt';
 const LIMIT = 20;
@@ -18,6 +20,8 @@ interface ScheduleRow {
   audience: Audience;
   scheduledFor: string;
   body: string;
+  privacyLabel: string;
+  placeLabel?: string;
 }
 interface SchedulePage {
   items: ScheduleRow[];
@@ -61,11 +65,14 @@ export function checkedScheduledPage(raw: unknown, owner: string): SchedulePage 
     seen.add(id);
     previousTime = key;
     previousId = id;
+    const placeLabel = readPlaceLabel(row.location);
     items.push({
       postId: current.postId,
       audience: current.audience,
       scheduledFor: current.scheduledFor,
       body: typeof row.body === 'string' ? row.body : '',
+      privacyLabel: readPostPrivacyLabel(row),
+      ...(placeLabel ? { placeLabel } : {}),
     });
   }
   return { items, nextCursor: typeof p.nextCursor === 'string' ? p.nextCursor : null };

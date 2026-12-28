@@ -287,11 +287,22 @@ it('updates the real scheduled card locally from the exact move/publish receipt 
         body: 'Synthetic body',
         audience: 'PRIVATE',
         scheduledFor: BEFORE,
+        privacyLabel: 'Reply setting: No other people. Reshare setting: Not allowed.',
+        placeLabel: 'Place: Synthetic plaza',
       }),
     );
   };
   const current = render();
   expect(current.find(({ type }) => type === 'time')?.props.dateTime).toBe(BEFORE);
+  const assertInitialMetadata = (rows: ReturnType<typeof render>) => {
+    for (const text of [
+      'At last queue read',
+      'Reply setting: No other people. Reshare setting: Not allowed.',
+      'Place: Synthetic plaza',
+    ])
+      expect(rows.some(({ props }) => props.children === text)).toBe(true);
+  };
+  assertInitialMetadata(current);
   const moved = '2040-12-13T12:00:00.000Z';
   current
     .find(({ type }) => type === 'fixture-controls')
@@ -304,6 +315,7 @@ it('updates the real scheduled card locally from the exact move/publish receipt 
   const updated = render();
   expect(updated.find(({ type }) => type === 'time')?.props.dateTime).toBe(moved);
   expect(updated.some(({ props }) => props.children === 'Only me')).toBe(true);
+  assertInitialMetadata(updated);
   updated
     .find(({ type }) => type === 'fixture-controls')
     ?.props.onReceipt?.({
@@ -314,4 +326,5 @@ it('updates the real scheduled card locally from the exact move/publish receipt 
   const published = render();
   expect(published.some(({ props }) => props.children === 'Published')).toBe(true);
   expect(published.some(({ type }) => type === 'time')).toBe(false);
+  assertInitialMetadata(published);
 });
