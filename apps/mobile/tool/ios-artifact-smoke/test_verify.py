@@ -378,6 +378,35 @@ class SmokeGuard(unittest.TestCase):
             valid = run()
             self.assertEqual(valid.returncode, 0)
             self.assertIn("Exact ad-hoc simulator identity", valid.stdout)
+            marker = "Simulator entitlement mismatch (not a pass): "
+            self.assertNotIn(marker, valid.stderr)
+            for rights, expected in (
+                ({"application-identifier": app_id}, "1 1 1 0 0 0 0 0 0"),
+                ({**exact_entitlements, "keychain-access-groups": [app_id, "private.synthetic.group"]},
+                 "1 1 1 1 0 1 0 0 0"),
+                ({**exact_entitlements, "application-identifier": "private.synthetic.identifier"},
+                 "1 1 0 1 1 1 0 0 0"),
+                ({**exact_entitlements, "private.synthetic.key": "private.synthetic.value"},
+                 "1 1 1 1 1 0 0 0 0"),
+                ({**exact_entitlements, "get-task-allow": True}, "1 1 1 1 1 0 1 1 0"),
+                ({**exact_entitlements, "get-task-allow": False}, "1 1 1 1 1 0 1 0 0"),
+                ({"com.apple.application-identifier": app_id, "keychain-access-groups": [app_id]},
+                 "1 0 0 1 1 0 0 0 1"),
+                ([], "0 0 0 0 0 0 0 0 0"),
+            ):
+                result = run(rights=rights)
+                self.assertNotEqual(result.returncode, 0)
+                labels = ("dictionary", "application-id-present", "application-id-exact",
+                          "keychain-groups-present", "own-single-group-exact", "exact-keyset",
+                          "debug-get-task-allow-present", "debug-get-task-allow-true",
+                          "alternate-app-id-exact")
+                expected_line = marker + " ".join(
+                    f"{label}={value}" for label, value in zip(labels, expected.split())
+                )
+                self.assertEqual([line for line in result.stderr.splitlines()
+                                  if line.startswith(marker)], [expected_line])
+                self.assertNotIn("private.synthetic", result.stdout + result.stderr)
+                self.assertNotIn("Exact ad-hoc simulator identity", result.stdout)
             for result in (
                 run({**exact_info, "CFBundleSupportedPlatforms": ["iPhoneOS"]}),
                 run({**exact_info, "CFBundleIdentifier": "wrong.bundle"}),

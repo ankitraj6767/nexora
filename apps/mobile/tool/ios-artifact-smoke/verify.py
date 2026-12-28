@@ -90,6 +90,22 @@ def verify_simulator_signature(app_path, details_path, entitlements_path):
     entitlements = plistlib.loads(Path(entitlements_path).read_bytes())
     if entitlements != {"application-identifier": SIMULATOR_APP_ID,
                         "keychain-access-groups": [SIMULATOR_APP_ID]}:
+        # Failure-only fixed booleans; never print entitlement keys or values.
+        rights = entitlements if isinstance(entitlements, dict) else {}
+        flags = (
+            ("dictionary", isinstance(entitlements, dict)),
+            ("application-id-present", "application-identifier" in rights),
+            ("application-id-exact", rights.get("application-identifier") == SIMULATOR_APP_ID),
+            ("keychain-groups-present", "keychain-access-groups" in rights),
+            ("own-single-group-exact", rights.get("keychain-access-groups") == [SIMULATOR_APP_ID]),
+            ("exact-keyset", set(rights) == {"application-identifier", "keychain-access-groups"}),
+            ("debug-get-task-allow-present", "get-task-allow" in rights),
+            ("debug-get-task-allow-true", rights.get("get-task-allow") is True),
+            ("alternate-app-id-exact", rights.get("com.apple.application-identifier") == SIMULATOR_APP_ID),
+        )
+        print("Simulator entitlement mismatch (not a pass): " +
+              " ".join(f"{label}={int(value)}" for label, value in flags),
+              file=sys.stderr, flush=True)
         raise ValueError("Unexpected simulator Keychain entitlement")
     print("Exact ad-hoc simulator identity and own Keychain entitlement verified")
 
