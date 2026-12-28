@@ -142,6 +142,10 @@ export function StaffMfaForm({
         <p className="mt-4 text-sm text-text-muted">
           Staff accounts require a second factor on every sign-in.
         </p>
+        <p className="mt-8 text-xs text-text-subtle">
+          Password recovery does not replace your required second factor. If the required registered
+          factor is unavailable, contact your organisation’s authorised administrator.
+        </p>
       </div>
       {result.error ? (
         <p role="alert" className="rounded-md bg-danger-subtle px-12 py-8 text-sm text-danger">

@@ -69,6 +69,10 @@ export function LoginForm({
       </button>
 
       <p className="text-xs text-text-subtle">
+        Forgot your password? Use Forgot password on the main app’s sign-in screen, then return
+        here. If you have a second factor enrolled, you will still need it here.
+      </p>
+      <p className="text-xs text-text-subtle">
         Studio uses your existing {brand.name} account. Create one in the main app first, then sign
         in here.
       </p>

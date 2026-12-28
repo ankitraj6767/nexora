@@ -112,6 +112,7 @@ function fixture(methods: CreatorFactor[], passkeysAvailable = true) {
           ?.props,
         alert: nodes.find((n) => n.props.role === 'alert')?.props,
         input: nodes.find((n) => n.props.id === 'code')?.props,
+        text: nodes.filter((n) => n.type === 'p').map((n) => n.props.children),
       };
     },
   };
@@ -176,4 +177,17 @@ it('lost assertion receipt blocks code and passkey until explicit restart; never
   f.render().restart?.onClick?.();
   await vi.waitFor(() => expect(assign).toHaveBeenCalledExactlyOnceWith('/login'));
   expect(cancel).toHaveBeenCalledExactlyOnceWith();
+});
+
+it('recovery guidance does not create a replacement factor or request', () => {
+  const form = fixture(['webauthn'], false).render();
+  expect(
+    form.text.filter((value): value is string => typeof value === 'string').join(' '),
+  ).toContain(
+    'Password recovery changes your password, not this enrolled second-factor requirement.',
+  );
+  expect(form.form).toBeUndefined();
+  expect(form.passkey).toBeUndefined();
+  expect(begin).not.toHaveBeenCalled();
+  expect(code).not.toHaveBeenCalled();
 });

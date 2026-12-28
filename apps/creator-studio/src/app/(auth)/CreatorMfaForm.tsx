@@ -135,6 +135,10 @@ export function CreatorMfaForm({
       <div>
         <h1 className="text-xl">Confirm it&rsquo;s you</h1>
         <p className="mt-4 text-sm text-text-muted">This account has a second factor enrolled.</p>
+        <p className="mt-8 text-xs text-text-subtle">
+          Password recovery changes your password, not this enrolled second-factor requirement. Use
+          an offered enrolled method to continue.
+        </p>
       </div>
       {result.error ? (
         <p role="alert" className="rounded-md bg-danger-subtle px-12 py-8 text-sm text-danger">
@@ -157,8 +161,8 @@ export function CreatorMfaForm({
         </div>
       ) : offersPasskey ? (
         <p className="text-xs text-warning">
-          Passkeys are not configured for this deployment. Use another enrolled factor or contact
-          support.
+          Passkeys are not configured for this deployment. Use another offered enrolled factor, if
+          available.
         </p>
       ) : null}
       {offersCode ? (

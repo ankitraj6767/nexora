@@ -89,6 +89,10 @@ export function LoginForm({
       <button type="submit" className="nx-btn-primary w-full" disabled={passwordPending}>
         {passwordPending ? 'Signing in…' : 'Continue'}
       </button>
+      <p className="text-xs text-text-subtle">
+        Forgot your password? Use Forgot password on the main app’s sign-in screen, then return
+        here. Password recovery does not complete your required second factor.
+      </p>
     </form>
   );
 }
