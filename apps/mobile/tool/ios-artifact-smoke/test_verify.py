@@ -8,6 +8,9 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
+
+import verify as verifier
 
 HERE = Path(__file__).resolve().parent
 DEVICE = "12345678-1234-1234-1234-123456789abc"
@@ -422,6 +425,113 @@ class SmokeGuard(unittest.TestCase):
             ):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertNotIn("Exact ad-hoc simulator identity", result.stdout)
+
+    def test_simulated_entitlement_section_diagnostics(self):
+        app_id = verifier.SIMULATOR_APP_ID
+        exact = {"application-identifier": app_id, "keychain-access-groups": [app_id]}
+        private_wrong = {"application-identifier": "private.synthetic.id",
+                         "keychain-access-groups": ["private.synthetic.group"],
+                         "private.synthetic.key": "private.synthetic.value"}
+
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / "Runner"
+            original = b"immutable synthetic executable"
+            binary.write_bytes(original)
+
+            def inspect(archs, rights, der_values, malformed=False, unavailable=False):
+                calls = []
+
+                def result(command, stdout=b""):
+                    return subprocess.CompletedProcess(command, 0, stdout)
+
+                def fake_run(command, **kwargs):
+                    calls.append(command)
+                    self.assertEqual(kwargs, {
+                        "stdout": subprocess.PIPE, "stderr": subprocess.DEVNULL,
+                        "check": True, "timeout": 8,
+                    })
+                    if unavailable:
+                        raise FileNotFoundError("private.synthetic.tool")
+                    if command[:3] == ["/usr/bin/xcrun", "lipo", "-archs"]:
+                        self.assertEqual(command[3:], [str(binary)])
+                        return result(command, archs.encode("ascii"))
+                    if command[:3] == ["/usr/bin/xcrun", "otool-classic", "-arch"]:
+                        self.assertEqual(command[4:7], ["-X", "-s", "__TEXT"])
+                        self.assertEqual(command[8:], [str(binary)])
+                        arch, section = command[3], command[7]
+                        if section == "__entitlements":
+                            value = rights.get(arch)
+                            raw = None if value is None else plistlib.dumps(value)
+                            if malformed:
+                                return result(command, b"private.synthetic.raw-output")
+                        else:
+                            self.assertEqual(section, "__ents_der")
+                            raw = (b"der:" + arch.encode("ascii")
+                                   if arch in der_values else None)
+                        if raw is None:
+                            return result(command)
+                        return result(command, raw.hex(" ").encode("ascii") + b"\n")
+                    if command[:3] == ["/usr/bin/derq", "query", "-i"]:
+                        self.assertEqual(command[4], "-o")
+                        self.assertEqual(command[6:], ["--xml"])
+                        source, target = Path(command[3]), Path(command[5])
+                        self.assertEqual(source.parent, target.parent)
+                        self.assertNotEqual(source.parent, binary.parent)
+                        value = der_values[source.read_bytes()[4:].decode("ascii")]
+                        if value is None:
+                            raise subprocess.CalledProcessError(1, command)
+                        target.write_bytes(plistlib.dumps(value))
+                        return result(command)
+                    self.fail("Unexpected native diagnostic tool")
+
+                with mock.patch.object(verifier.subprocess, "run", side_effect=fake_run):
+                    flags = verifier.inspect_simulated_entitlements(binary)
+                self.assertEqual(binary.read_bytes(), original)
+                self.assertTrue(calls)
+                self.assertTrue(all(isinstance(value, bool) for value in flags.values()))
+                return flags
+
+            positive = inspect("arm64 x86_64", {"arm64": exact, "x86_64": exact},
+                               {"arm64": exact, "x86_64": exact})
+            self.assertEqual(set(positive), {
+                "supported-slices", "plist-section", "plist-dictionary",
+                "application-id-exact", "own-single-group-exact", "exact-keyset",
+                "der-section", "der-dictionary", "der-equivalent",
+            })
+            self.assertTrue(all(positive.values()))
+            self.assertTrue(all(inspect("arm64", {"arm64": exact},
+                                        {"arm64": exact}).values()))
+            absent = inspect("arm64", {}, {})
+            self.assertTrue(absent["supported-slices"])
+            self.assertFalse(any(value for key, value in absent.items()
+                                 if key != "supported-slices"))
+            wrong = inspect("arm64", {"arm64": private_wrong}, {"arm64": private_wrong})
+            self.assertTrue(wrong["plist-dictionary"] and wrong["der-equivalent"])
+            self.assertFalse(wrong["application-id-exact"])
+            self.assertFalse(wrong["own-single-group-exact"])
+            self.assertFalse(wrong["exact-keyset"])
+            mixed = inspect("arm64 x86_64", {"arm64": exact, "x86_64": private_wrong},
+                            {"arm64": exact, "x86_64": private_wrong})
+            self.assertFalse(mixed["application-id-exact"])
+            self.assertFalse(mixed["own-single-group-exact"])
+            self.assertFalse(mixed["exact-keyset"])
+            self.assertTrue(mixed["der-equivalent"])
+            wrong_der = inspect("arm64", {"arm64": exact}, {"arm64": private_wrong})
+            self.assertTrue(wrong_der["application-id-exact"])
+            self.assertTrue(wrong_der["der-dictionary"])
+            self.assertFalse(wrong_der["der-equivalent"])
+            unavailable_der = inspect("arm64", {"arm64": exact}, {"arm64": None})
+            self.assertTrue(unavailable_der["der-section"])
+            self.assertFalse(unavailable_der["der-dictionary"])
+            self.assertFalse(unavailable_der["der-equivalent"])
+            malformed = inspect("arm64", {"arm64": exact}, {"arm64": exact},
+                                malformed=True)
+            self.assertFalse(malformed["plist-section"])
+            self.assertFalse(malformed["plist-dictionary"])
+            self.assertFalse(malformed["der-equivalent"])
+            for archs in ("", "arm64 arm64", "private.synthetic.arch"):
+                self.assertFalse(any(inspect(archs, {}, {}).values()))
+            self.assertFalse(any(inspect("arm64", {}, {}, unavailable=True).values()))
 
     def test_failed_summary_is_not_success(self):
         result, _ = self.execute("summary-fail")

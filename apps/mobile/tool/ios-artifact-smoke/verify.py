@@ -5,7 +5,9 @@ import json
 from pathlib import Path
 import plistlib
 import re
+import subprocess
 import sys
+import tempfile
 
 BUNDLE_ID = "com.nexora.nexoraMobile"
 SIMULATOR_APP_ID = "NXSIMULATR." + BUNDLE_ID
@@ -69,6 +71,100 @@ def manifest(root):
     return digest.hexdigest()
 
 
+def inspect_simulated_entitlements(binary):
+    """Failure-only, read-only evidence for the simulator entitlement sections."""
+    labels = (
+        "supported-slices", "plist-section", "plist-dictionary",
+        "application-id-exact", "own-single-group-exact", "exact-keyset",
+        "der-section", "der-dictionary", "der-equivalent",
+    )
+    flags = dict.fromkeys(labels, False)
+    limit = 65536
+    expected_keys = {"application-identifier", "keychain-access-groups"}
+
+    def capture(command):
+        try:
+            result = subprocess.run(
+                command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                check=True, timeout=8,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if len(result.stdout) > limit * 3:
+            return None
+        return result.stdout
+
+    def section(arch, name):
+        # Xcode's Swift Build checks simulated entitlements per architecture,
+        # separate from the signed entitlements read by codesign.
+        output = capture([
+            "/usr/bin/xcrun", "otool-classic", "-arch", arch, "-X",
+            "-s", "__TEXT", name, str(binary),
+        ])
+        if not output or not re.fullmatch(rb"[0-9a-fA-F \t\r\n]+", output):
+            return None
+        compact = b"".join(output.split())
+        if not compact or len(compact) % 2 or len(compact) > limit * 2:
+            return None
+        return bytes.fromhex(compact.decode("ascii"))
+
+    def dictionary(raw):
+        if not raw or len(raw) > limit:
+            return None
+        try:
+            value = plistlib.loads(raw)
+            return value if isinstance(value, dict) else None
+        except Exception:
+            # Parsing errors must never expose arbitrary plist content.
+            return None
+
+    def decode_der(raw):
+        if not raw:
+            return None
+        try:
+            with tempfile.TemporaryDirectory(prefix="nexora-sim-entitlement-") as directory:
+                source = Path(directory) / "input.der"
+                target = Path(directory) / "output.xml"
+                source.write_bytes(raw)
+                # Same native conversion used in Apple's Swift Build tests.
+                if capture(["/usr/bin/derq", "query", "-i", str(source),
+                            "-o", str(target), "--xml"]) is None:
+                    return None
+                if not target.is_file() or target.stat().st_size > limit:
+                    return None
+                return dictionary(target.read_bytes())
+        except (OSError, ValueError):
+            return None
+
+    raw_archs = capture(["/usr/bin/xcrun", "lipo", "-archs", str(binary)])
+    try:
+        archs = raw_archs.decode("ascii").split() if raw_archs else []
+    except UnicodeDecodeError:
+        return flags
+    if (not archs or len(archs) > 2 or len(set(archs)) != len(archs)
+            or not set(archs) <= {"arm64", "x86_64"}):
+        return flags
+    flags["supported-slices"] = True
+    xml_sections = [section(arch, "__entitlements") for arch in archs]
+    der_sections = [section(arch, "__ents_der") for arch in archs]
+    plists = [dictionary(raw) for raw in xml_sections]
+    ders = [decode_der(raw) for raw in der_sections]
+    flags["plist-section"] = all(raw is not None for raw in xml_sections)
+    flags["der-section"] = all(raw is not None for raw in der_sections)
+    flags["plist-dictionary"] = all(rights is not None for rights in plists)
+    flags["der-dictionary"] = all(rights is not None for rights in ders)
+    if flags["plist-dictionary"]:
+        flags["application-id-exact"] = all(
+            rights.get("application-identifier") == SIMULATOR_APP_ID for rights in plists)
+        flags["own-single-group-exact"] = all(
+            rights.get("keychain-access-groups") == [SIMULATOR_APP_ID] for rights in plists)
+        flags["exact-keyset"] = all(set(rights) == expected_keys for rights in plists)
+    flags["der-equivalent"] = (
+        flags["plist-dictionary"] and flags["der-dictionary"] and plists == ders
+    )
+    return flags
+
+
 def verify_simulator_signature(app_path, details_path, entitlements_path):
     """Require the exact disposable simulator identity, never an Apple profile/certificate."""
     app = Path(app_path).resolve(strict=True)
@@ -105,6 +201,10 @@ def verify_simulator_signature(app_path, details_path, entitlements_path):
         )
         print("Simulator entitlement mismatch (not a pass): " +
               " ".join(f"{label}={int(value)}" for label, value in flags),
+              file=sys.stderr, flush=True)
+        simulated = inspect_simulated_entitlements(app / "Runner")
+        print("Simulated entitlement sections (not a pass): " +
+              " ".join(f"{label}={int(value)}" for label, value in simulated.items()),
               file=sys.stderr, flush=True)
         raise ValueError("Unexpected simulator Keychain entitlement")
     print("Exact ad-hoc simulator identity and own Keychain entitlement verified")
