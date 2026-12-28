@@ -744,6 +744,64 @@ The dated follow-ups below record V1085 and V1086 separately.
   11-case actual subscriber audit, plus nine unchanged architecture tests. No real message,
   provider, replica behavior or production deployment was exercised.
 
+### First-public-launch scope (§72): interim evidence checklist
+
+Reassessed against the user's 20 first-launch domains. The references below are representative
+implemented journeys, not a checklist of completed §74 quality gates. At freeze, run the existing
+normal CI on the exact selected commit and review the actual browser, native, API, permission,
+accessibility and data-lifecycle results.
+
+| First-launch domain(s)         | Representative current test/source paths                                                                                                                                                      |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Signup/login; account recovery | `apps/web/e2e/auth.spec.ts`, `phone.spec.ts`, `passkey-login.spec.ts`, `recovery.spec.ts`; isolated mail/SMS recovery and provider fixture jobs                                               |
+| Onboarding; profile            | `apps/web/e2e/onboarding-finish-owner.spec.ts`, `onboarding-profile-preservation.spec.ts`, `profile-graph-tags.spec.ts`, `profile-tabs.spec.ts`; native onboarding and profile receipt suites |
+| Friends; followers             | `apps/web/e2e/friendship-lifecycle.spec.ts`, `following-lifecycle.spec.ts`, `pending-follow-receipt.spec.ts`                                                                                  |
+| Text posts; images; home feed  | `apps/web/e2e/feed.spec.ts`, `post-edit.spec.ts`, `media.spec.ts`; native composer/feed tests                                                                                                 |
+| Likes/reactions; comments      | `apps/web/e2e/interactions.spec.ts`, `comment-create-receipt.spec.ts`, `comment-mutation-receipts.spec.ts`, `comment-pin-sort.spec.ts`                                                        |
+| Search; notifications          | `apps/web/e2e/composer-search.spec.ts`, `search-history-receipt.spec.ts`, `notification-paging.spec.ts`, `notification-request-link.spec.ts`                                                  |
+| Messaging                      | `apps/web/e2e/messages.spec.ts`, `message-history-paging.spec.ts`, `message-lost-receipt.spec.ts`, `realtime.spec.ts`; native conversation/offline integration tests                          |
+| Privacy; blocking              | `apps/web/e2e/privacy-settings.spec.ts`, `blocking-lifecycle.spec.ts`, `public.spec.ts`; native privacy/block settings tests and API visibility checks                                        |
+| Reporting; admin moderation    | `apps/web/e2e/report-review-receipt.spec.ts`, `report-supported-targets.spec.ts`; `apps/admin/e2e/report-appeal-lifecycle.spec.ts`, `decision-confirmation.spec.ts`, `wellbeing.spec.ts`      |
+| Settings; account deletion     | `apps/web/e2e/preferences.spec.ts`, `security.spec.ts`, `account-lifecycle.spec.ts`; `scripts/smoke-deletion.sh` and deletion worker/participant tests                                        |
+
+For [CI 894 at 40ee6b24](https://github.com/ankitraj6767/nexora/actions/runs/52361479991)
+([exact commit](https://github.com/ankitraj6767/nexora/commit/40ee6b24d88f8439238d5727b6e482a7b06063b1)),
+the recorded static/package, negative authorization, container scans and backend verification jobs
+passed; the strict disposable PostgreSQL lane reported 140 classes / 567 passing cases without
+skips. Flutter reported 1,635 passes and one skip, plus six host integration checks. Creator Studio
+browser passed 24/24 first attempt, and the isolated GIF-positive browser case passed 1/1; the
+synthetic notification group and delivery jobs also passed. These are not results for newer main.
+
+At this observation, ordinary Chromium/mobile-browser and staff browser execution was still in
+progress, and the iOS simulator job had failed after a successful direct Xcode build but before
+signature inspection/install (a missing copy path). Do not transfer the earlier CI 874 Chromium
+272 first-attempt passes / seven reviewed skips, staff 66 first-attempt passes / one known
+empty-fixture skip, or Creator Studio 24 passes to a newer revision. Its mobile browser had one
+hard highlight fixture failure and 271 passes; a correction was subsequently integrated but
+requires the normal exact-revision runtime result.
+
+**Remaining qualification gates, in launch priority:**
+
+- [ ] Installed native first screen and real synthetic signup-to-feed, media, messaging/recovery,
+      notification and account-lifecycle journeys. `apps/mobile/integration_test/app_test.dart`
+      explicitly substitutes network, secure-store, push and connectivity fixtures: host checks
+      do not qualify actual installed native transport or secure storage.
+- [ ] Terminal deletion saga acceptance. The live deletion smoke and web account lifecycle
+      exercise the grace-period request, immediate session revocation and cancellation; they do
+      not wait out full erasure. Existing worker and per-participant database tests are valuable,
+      but not a whole-saga deployed acceptance run. Any further destructive test must use a
+      separately approved disposable synthetic-only fixture; never accelerate a real user's
+      deletion.
+- [ ] Exact frozen revision and complete normal CI, including actual P0 user-facing and staff
+      authorization journeys, reviewed skips and unresolved failures.
+- [ ] Separate manual staging, real provider/installed-device/signing/store verification,
+      operator restore and measured load/capacity, legal review and written client acceptance.
+      No public release or production deployment has been performed by this checklist.
+
+Optional Creator Studio enhancements and the master brief's explicitly later features are not
+first-public-launch blockers. Source presence, synthetic checks and exact hosted results must
+remain separately labeled.
+
 ## 4. Final acceptance evidence (fill at freeze, not before)
 
 | Evidence                                                | Final result |
