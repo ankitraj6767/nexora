@@ -128,15 +128,17 @@ public final class LinearScanner {
             default -> HANDLE_MAX;
         };
 
+        boolean hashtagMarkAttached = false;
         while (cursor < codePoints.length && value.length() < max) {
             int codePoint = codePoints[cursor];
             boolean acceptable = switch (kind) {
                 // Handles are ASCII-only by canonical rule. That is a deliberate anti-impersonation
                 // measure: Unicode handles invite confusable-script attacks (THREAT_MODEL.md T-30).
                 case MENTION -> isAsciiHandleChar(codePoint);
-                // Hashtags accept letters and digits in any script, because a Hindi or Tamil hashtag is
-                // a legitimate and expected thing in our first market.
-                case HASHTAG -> Character.isLetterOrDigit(codePoint) || codePoint == '_';
+                // Hashtags accept letters and digits in any script, and non-spacing/spacing
+                // combining marks attached to a letter. Ordinary Hindi and Tamil words need them.
+                case HASHTAG -> Character.isLetterOrDigit(codePoint) || codePoint == '_'
+                        || (hashtagMarkAttached && isHashtagLetterMark(codePoint));
                 case CASHTAG -> codePoint >= 'A' && codePoint <= 'Z';
                 default -> false;
             };
@@ -144,6 +146,12 @@ public final class LinearScanner {
                 break;
             }
             value.appendCodePoint(codePoint);
+            if (kind == ContentEntity.Kind.HASHTAG) {
+                // A digit or underscore ends the attached letter cluster. A mark cannot
+                // start a tag or attach to a punctuation/digit separator.
+                hashtagMarkAttached = Character.isLetter(codePoint)
+                        || (hashtagMarkAttached && isHashtagLetterMark(codePoint));
+            }
             cursor++;
         }
 
@@ -183,6 +191,11 @@ public final class LinearScanner {
             case CASHTAG -> value.length() >= 1 && value.length() <= CASHTAG_MAX;
             default -> false;
         };
+    }
+
+    private static boolean isHashtagLetterMark(int codePoint) {
+        int type = Character.getType(codePoint);
+        return type == Character.NON_SPACING_MARK || type == Character.COMBINING_SPACING_MARK;
     }
 
     private static boolean isAsciiHandleChar(int codePoint) {

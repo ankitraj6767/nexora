@@ -115,6 +115,7 @@ REQUIRED = {
     "com.nexora.posts.domain.CommunityPostRemovalDbTest": 2,
     "com.nexora.posts.domain.EventDiscussionCursorDbTest": 4,
     "com.nexora.posts.domain.EventDiscussionRemovalDbTest": 5,
+    "com.nexora.posts.domain.MultilingualHashtagDbTest": 2,
     "com.nexora.posts.domain.OrdinaryPostWriteDbTest": 2,
     "com.nexora.posts.domain.PageTimelineCursorDbTest": 4,
     "com.nexora.posts.domain.PlainRepostLifecycleDbTest": 6,
