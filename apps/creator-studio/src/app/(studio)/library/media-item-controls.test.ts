@@ -15,6 +15,7 @@ type Props = {
   onSubmit?: (event: { preventDefault: () => void }) => void;
   onChange?: (event: { target: { value: string } }) => void;
 };
+const ownerId = '00000000-0000-4000-8000-000000000009';
 const asset = '00000000-0000-4000-8000-000000000001';
 const save = vi.fn();
 const remove = vi.fn();
@@ -75,6 +76,7 @@ function fixture() {
     at = 0;
     const nodes = elements(
       compiled.MediaItemControls({
+        ownerId,
         assetId: asset,
         altText: 'Before',
         canDescribe: true,
@@ -117,6 +119,7 @@ it('preserves typed draft after ambiguous save, blocks repeat write and resolves
   same.submit();
   await settle();
   expect(save).toHaveBeenCalledTimes(1);
+  expect(save.mock.calls[0]?.[0]).toBe(ownerId);
   expect(view.render().draft).toBe('After');
   expect(view.render().hasButton('Save')).toBe(false);
   expect(view.onAltText).not.toHaveBeenCalled();
@@ -124,6 +127,7 @@ it('preserves typed draft after ambiguous save, blocks repeat write and resolves
   view.render().click('Check current description');
   await settle();
   expect(view.render().status).toBe('Description saved.');
+  expect(read).toHaveBeenCalledExactlyOnceWith(ownerId, asset);
   expect(view.onAltText).toHaveBeenCalledExactlyOnceWith('After');
   expect(save).toHaveBeenCalledTimes(1);
 });
@@ -136,6 +140,7 @@ it('does not confirm deletion from ambiguous result or unavailable readback', as
   same.submit();
   await settle();
   expect(remove).toHaveBeenCalledTimes(1);
+  expect(remove.mock.calls[0]?.[0]).toBe(ownerId);
   expect(view.onDeleted).not.toHaveBeenCalled();
   read.mockResolvedValue({ unavailable: true });
   view.render().click('Check file status');

@@ -70,7 +70,7 @@ export default async function LibraryPage({
       ) : null}
       {result.status === 'denied' ? (
         <AccessNotice what="your media library" />
-      ) : page === null ? (
+      ) : result.status !== 'ready' || page === null ? (
         <div className="space-y-8">
           <ErrorNote
             message={
@@ -114,7 +114,12 @@ export default async function LibraryPage({
         <>
           <ul className="grid gap-12 sm:grid-cols-2 lg:grid-cols-3">
             {page.items.map((item) => (
-              <MediaLibraryCard key={item.media.id} item={item} where={usage(item)} />
+              <MediaLibraryCard
+                key={result.ownerId + ':' + item.media.id}
+                ownerId={result.ownerId}
+                item={item}
+                where={usage(item)}
+              />
             ))}
           </ul>
           <nav aria-label="Library pages" className="mt-12 flex gap-12">

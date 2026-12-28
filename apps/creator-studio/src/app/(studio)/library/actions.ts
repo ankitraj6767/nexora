@@ -2,7 +2,7 @@
 
 import { api, ApiError } from '@/lib/api';
 import { formString, formStringRaw } from '@/lib/form';
-import { isUuid } from '../content/post-receipt';
+import { isUuid, ownAuthorId } from '../content/post-receipt';
 
 export interface AltTextState {
   error?: string;
@@ -15,6 +15,18 @@ export interface DeleteMediaState {
   check?: true;
 }
 type MediaRead = { current?: string; unavailable?: true; error?: string };
+const READ = { method: 'GET', expectedStatus: 200, cache: 'no-store' } as const;
+const ownerUnavailable = {
+  error:
+    'The original library account could not be confirmed. Review your session before continuing.',
+};
+async function currentOwner(owner: string): Promise<boolean> {
+  try {
+    return ownAuthorId(await api<unknown>('/api/v1/users/me', READ)) === owner;
+  } catch {
+    return false;
+  }
+}
 const statuses = ['PENDING', 'UPLOADED', 'PROCESSING', 'READY', 'FAILED', 'REJECTED'];
 function exactMedia(raw: unknown, id: string, visual = false): string | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -41,6 +53,7 @@ function definite(error: unknown): error is ApiError {
 
 /** The exact authenticated asset and description must be returned; never revalidate a Flight receipt. */
 export async function saveAltText(
+  owner: string,
   _previous: AltTextState,
   formData: FormData,
 ): Promise<AltTextState> {
@@ -48,6 +61,7 @@ export async function saveAltText(
   const altText = formStringRaw(formData, 'altText').trim();
   if (!isUuid(assetId)) return { error: 'Nothing to describe.' };
   if (altText.length > 1000) return { error: 'Descriptions can be up to 1,000 characters.' };
+  if (!isUuid(owner) || !(await currentOwner(owner))) return ownerUnavailable;
   try {
     const raw = await api<unknown>(`/api/v1/media/${assetId}/alt-text`, {
       method: 'PATCH',
@@ -68,11 +82,13 @@ export async function saveAltText(
 
 /** Only the explicit successful 204 confirms deletion. A 404 or transport error cannot prove it. */
 export async function deleteMedia(
+  owner: string,
   _previous: DeleteMediaState,
   formData: FormData,
 ): Promise<DeleteMediaState> {
   const assetId = formString(formData, 'assetId');
   if (!isUuid(assetId)) return { error: 'Nothing to delete.' };
+  if (!isUuid(owner) || !(await currentOwner(owner))) return ownerUnavailable;
   try {
     await api<void>(`/api/v1/media/${assetId}`, { method: 'DELETE', expectedStatus: 204 });
     return { done: 'Deleted' };
@@ -85,8 +101,9 @@ export async function deleteMedia(
   }
 }
 
-export async function readMediaMutation(assetId: string): Promise<MediaRead> {
+export async function readMediaMutation(owner: string, assetId: string): Promise<MediaRead> {
   if (!isUuid(assetId)) return { error: 'That file could not be identified.' };
+  if (!isUuid(owner) || !(await currentOwner(owner))) return ownerUnavailable;
   try {
     const raw = await api<unknown>(`/api/v1/media/${assetId}`, {
       method: 'GET',

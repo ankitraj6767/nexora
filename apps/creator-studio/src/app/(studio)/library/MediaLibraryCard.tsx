@@ -8,9 +8,11 @@ import type { MediaLibraryItem } from '@/lib/types';
 import { MediaItemControls } from './MediaItemControls';
 
 export function MediaLibraryCard({
+  ownerId,
   item,
   where,
 }: {
+  ownerId: string;
   item: MediaLibraryItem;
   where: { label: string; href?: string };
 }) {
@@ -79,6 +81,7 @@ export function MediaLibraryCard({
           )}
         </p>
         <MediaItemControls
+          ownerId={ownerId}
           assetId={item.media.id}
           altText={description}
           onAltText={setDescription}

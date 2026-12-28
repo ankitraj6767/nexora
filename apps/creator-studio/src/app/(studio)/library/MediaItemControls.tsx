@@ -4,6 +4,7 @@ import { useId, useRef, useState } from 'react';
 import { deleteMedia, saveAltText, readMediaMutation } from './actions';
 
 export function MediaItemControls({
+  ownerId,
   assetId,
   altText,
   canDescribe,
@@ -11,6 +12,7 @@ export function MediaItemControls({
   onAltText,
   onDeleted,
 }: {
+  ownerId: string;
   assetId: string;
   altText?: string;
   canDescribe: boolean;
@@ -52,7 +54,7 @@ export function MediaItemControls({
     setError(null);
     setNotice(false);
     try {
-      const result = await saveAltText({}, form());
+      const result = await saveAltText(ownerId, {}, form());
       if (result.saved !== undefined) descriptionSaved(result.saved);
       else {
         setError(result.error ?? 'The description could not be confirmed.');
@@ -75,7 +77,7 @@ export function MediaItemControls({
     setError(null);
     setNotice(false);
     try {
-      const result = await deleteMedia({}, form());
+      const result = await deleteMedia(ownerId, {}, form());
       if (result.done === 'Deleted') onDeleted();
       else {
         setError(result.error ?? 'Deletion could not be confirmed.');
@@ -95,7 +97,7 @@ export function MediaItemControls({
     setPending(true);
     setError(null);
     try {
-      const result = await readMediaMutation(assetId);
+      const result = await readMediaMutation(ownerId, assetId);
       if (result.unavailable) {
         setUnavailable(true);
         setError('This file is no longer available. That does not confirm the requested change.');

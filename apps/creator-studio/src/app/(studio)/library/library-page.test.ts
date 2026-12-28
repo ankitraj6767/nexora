@@ -44,12 +44,20 @@ async function render(result: LibraryRead, cursor?: string) {
     },
     './MediaLibraryCard': {
       MediaLibraryCard: ({
+        ownerId,
         item,
         where,
       }: {
+        ownerId: string;
         item: { media: { id: string } };
         where: { label: string; href?: string };
-      }) => createElement('li', { 'data-id': item.media.id }, where.label, where.href ?? ''),
+      }) =>
+        createElement(
+          'li',
+          { 'data-id': item.media.id, 'data-item-owner': ownerId },
+          where.label,
+          where.href ?? '',
+        ),
     },
   };
   const out = {} as { default: Page };
@@ -81,6 +89,7 @@ it('valid own library assets retain upload and attachment link; free assets rema
     },
   });
   expect(result.html).toContain('Upload fixture');
+  expect(result.html).toContain('data-item-owner="' + ownerId + '"');
   expect(result.html).toContain('data-owner="' + ownerId + '"');
   expect(result.html).toContain('A post');
   expect(result.html).toContain('/content/' + id);
