@@ -762,14 +762,56 @@ class StoryService {
     String? cursor,
     int limit = 20,
   }) async {
-    final json = await _api.get(
-      '/api/v1/shortvideos/users/${Uri.encodeComponent(userId)}',
-      query: {'limit': limit, 'cursor': cursor},
-    );
-    if (json is Map<String, dynamic>) {
-      return CursorPage.fromJson(json, ShortVideo.fromJson);
+    if (userId.isEmpty ||
+        limit < 1 ||
+        limit > 30 ||
+        (cursor != null && cursor.trim().isEmpty)) {
+      throw const FormatException('Invalid profile reels window');
     }
-    return CursorPage.fromArray(json, ShortVideo.fromJson);
+    var whole = false;
+    final query = Uri(
+      queryParameters: {'limit': '$limit', 'cursor': ?cursor},
+    ).query;
+    final raw = await _api.readExactSession(
+      '/api/v1/shortvideos/users/${Uri.encodeComponent(userId)}?$query',
+      fresh: true,
+      onHeaders: (headers) => whole = _wholeHighlightJson(headers),
+    );
+    if (!whole ||
+        raw is! Map<String, dynamic> ||
+        raw['items'] is! List ||
+        (raw['items'] as List).length > limit ||
+        !raw.containsKey('nextCursor') ||
+        !raw.containsKey('totalCount') ||
+        raw['totalCount'] != null) {
+      throw const FormatException('Unconfirmed profile reels');
+    }
+    final next = raw['nextCursor'];
+    if (next != null &&
+        (next is! String || next.trim().isEmpty || next == cursor)) {
+      throw const FormatException('Invalid profile reels continuation');
+    }
+    final items = <ShortVideo>[], ids = <String>{};
+    for (final row in raw['items'] as List) {
+      if (row is! Map<String, dynamic> ||
+          row['id'] is! String ||
+          !_reelReportUuid.hasMatch(row['id'] as String) ||
+          !ids.add(row['id'] as String) ||
+          row['postId'] is! String ||
+          !_reelReportUuid.hasMatch(row['postId'] as String) ||
+          row['authorId'] != userId ||
+          row['viewCount'] is! int ||
+          (row['viewCount'] as int) < 0 ||
+          row['createdAt'] is! String ||
+          DateTime.tryParse(row['createdAt'] as String) == null) {
+        throw const FormatException('Unconfirmed profile reel');
+      }
+      items.add(ShortVideo.fromJson(row));
+    }
+    return CursorPage(
+      items: List.unmodifiable(items),
+      nextCursor: next as String?,
+    );
   }
 
   Future<ShortVideo> createReel({
