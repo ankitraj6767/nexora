@@ -2456,5 +2456,6 @@
   "interactionLimitsReviewCurrent": "مراجعة الحدود الحالية",
   "deleteAccountScreenStatusUnavailable": "تعذّر تأكيد حالة حذف الحساب الحالية. تحقق مجددًا قبل اتخاذ إجراء على الحساب.",
   "deleteAccountScreenCancelUnconfirmed": "لم يُؤكَّد الإلغاء. راجع حالة الحذف الحالية قبل اتخاذ إجراء آخر.",
-  "deleteAccountScreenCancelUnavailable": "لم يعد بالإمكان إلغاء طلب الحذف هذا."
+  "deleteAccountScreenCancelUnavailable": "لم يعد بالإمكان إلغاء طلب الحذف هذا.",
+  "deleteAccountScreenDeactivateUnconfirmed": "لم يُؤكَّد تعطيل الحساب. سجّل الدخول مجددًا لمراجعة حسابك؛ لا تكرر الطلب من هذه الشاشة."
 }

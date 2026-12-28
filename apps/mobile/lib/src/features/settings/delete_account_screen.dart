@@ -25,7 +25,13 @@ class DeleteAccountScreen extends StatefulWidget {
   State<DeleteAccountScreen> createState() => _DeleteAccountScreenState();
 }
 
-enum _DeletionSubmission { ready, scheduled, unconfirmed, retired }
+enum _DeletionSubmission {
+  ready,
+  scheduled,
+  unconfirmed,
+  deactivationUnconfirmed,
+  retired,
+}
 
 class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
   OwnDeletionRequest? _pendingDeletion;
@@ -177,33 +183,45 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
     if (_busy ||
         !_ownsScope ||
         !_statusKnown ||
+        _pendingDeletion != null ||
         _submission != _DeletionSubmission.ready) {
       return;
     }
     final l10n = L10n.of(context);
-    final password = await _askPassword(
-      l10n.deleteAccountScreenDeactivateTitle,
-      l10n.deleteAccountScreenDeactivateBody,
-    );
-    if (password == null ||
-        !mounted ||
-        !_ownsScope ||
-        _busy ||
-        _submission != _DeletionSubmission.ready) {
-      return;
-    }
-
     setState(() => _busy = true);
-    final services = NexoraScope.of(context);
     try {
-      await services.account.deactivate(password: password);
-      // Deactivation revokes sessions server-side, so the local session is already dead — signing out
-      // locally is what stops the app retrying with a token that will never work again.
-      if (mounted && _ownsScope) await services.session.signOut();
-    } catch (error) {
+      final confirmed = await _showScopedDialog<bool>(
+        (ctx) => AlertDialog(
+          title: Text(l10n.deleteAccountScreenDeactivateTitle),
+          content: Text(l10n.deleteAccountScreenDeactivateBody),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: Text(l10n.actionCancel),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(_ownsScope),
+              child: Text(l10n.settingsDeactivate),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted || !_ownsScope) return;
+      final received = await _services.account.deactivate();
       if (!mounted || !_ownsScope) return;
-      setState(() => _busy = false);
-      showMessage(context, describeError(error), isError: true);
+      if (!received) {
+        setState(
+          () => _submission = _DeletionSubmission.deactivationUnconfirmed,
+        );
+        return;
+      }
+      await _services.session.retireConfirmedDeactivation(
+        owner: _originActor!,
+        generation: _originGeneration,
+        epoch: _originEpoch,
+      );
+    } finally {
+      if (mounted && _ownsScope) setState(() => _busy = false);
     }
   }
 
@@ -290,6 +308,8 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
       _DeletionSubmission.scheduled => l10n.deleteAccountScreenScheduled,
       _DeletionSubmission.unconfirmed =>
         l10n.deleteAccountScreenSubmissionUnconfirmed,
+      _DeletionSubmission.deactivationUnconfirmed =>
+        l10n.deleteAccountScreenDeactivateUnconfirmed,
       _ => l10n.deleteAccountScreenSessionChanged,
     };
     return ListView(

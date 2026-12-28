@@ -4549,5 +4549,6 @@
   "interactionLimitsReviewCurrent": "Review current limits",
   "deleteAccountScreenStatusUnavailable": "Current deletion status could not be confirmed. Check again before taking an account action.",
   "deleteAccountScreenCancelUnconfirmed": "Cancellation was not confirmed. Review the current deletion status before acting again.",
-  "deleteAccountScreenCancelUnavailable": "This deletion can no longer be cancelled."
+  "deleteAccountScreenCancelUnavailable": "This deletion can no longer be cancelled.",
+  "deleteAccountScreenDeactivateUnconfirmed": "Account deactivation was not confirmed. Sign in again to review your account; do not repeat the request from this screen."
 }

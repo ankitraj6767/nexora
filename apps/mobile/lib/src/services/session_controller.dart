@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
@@ -171,14 +173,17 @@ class SessionController extends ChangeNotifier {
     // A successful authentication can identify a different account. Its
     // fresh credentials cannot inherit the previous account's cached identity.
     _mayRestoreProfile = false;
+    final previousCleanup = _confirmedRevocationCleanup;
     final adopting = _api.setTokens(tokens);
     final generation = _api.sessionGeneration;
     await adopting;
+    if (previousCleanup != null) await previousCleanup;
     if (generation != _api.sessionGeneration) return;
     await _loadProfileOrSignOut();
   }
 
   int _ownReceiptRevision = 0;
+  Future<void>? _confirmedRevocationCleanup;
 
   /// Adopt a verified own ProfileView from an exact current-scope edit.
   /// No asynchronous global cache write is started from a mutation callback:
@@ -273,6 +278,46 @@ class SessionController extends ChangeNotifier {
     await _store.clearSessionScoped();
     if (generation + 1 != _api.sessionGeneration) return;
     _set(AuthStatus.signedOut, null, validated: false);
+  }
+
+  /// The server already revoked every session. Do not dispatch logout,
+  /// refresh, or another account action with those credentials.
+  Future<void> retireConfirmedDeactivation({
+    required String owner,
+    required int generation,
+    required int epoch,
+  }) async {
+    if (_status != AuthStatus.signedIn ||
+        !_validated ||
+        !_api.hasSession ||
+        profileCacheOwner != owner ||
+        generation != _api.sessionGeneration ||
+        epoch != _api.credentialEpoch ||
+        _confirmedRevocationCleanup != null) {
+      return;
+    }
+    final completion = Completer<void>();
+    _confirmedRevocationCleanup = completion.future;
+    try {
+      // Clear in-memory credentials immediately, then wait for secure storage.
+      final clearing = _api.clear();
+      _set(AuthStatus.unknown, null, validated: false);
+      await clearing;
+      if (generation + 1 != _api.sessionGeneration) return;
+      await _store.clearSessionScoped();
+      if (generation + 1 != _api.sessionGeneration) return;
+      _set(AuthStatus.signedOut, null, validated: false);
+    } catch (error) {
+      if (generation + 1 == _api.sessionGeneration) {
+        _storageFailure = StorageFailure.classify(error);
+        _set(AuthStatus.storageUnavailable, null, validated: false);
+      }
+    } finally {
+      completion.complete();
+      if (identical(_confirmedRevocationCleanup, completion.future)) {
+        _confirmedRevocationCleanup = null;
+      }
+    }
   }
 
   Future<void> _loadProfileOrSignOut() async {

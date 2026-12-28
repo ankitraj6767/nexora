@@ -1059,9 +1059,27 @@ class AccountService {
     );
   }
 
-  /// Deactivates: hides the account and revokes sessions, reversibly by signing back in.
-  Future<void> deactivate({required String password}) =>
-      _api.post('/api/v1/users/me/deactivate', body: {'password': password});
+  /// Reversible deactivation takes no password in the native contract.
+  /// Only the exact native 200 current-session receipt confirms revocation.
+  Future<bool> deactivate() async {
+    try {
+      var complete = false;
+      final body = await _api.postExactSession(
+        '/api/v1/users/me/deactivate',
+        expectedStatus: 200,
+        maxResponseBytes: 2048,
+        onHeaders: (h) => complete = _deletionJson(h),
+      );
+      if (!complete || body is! Map<String, dynamic>) return false;
+      final ended = body['sessionsEnded'];
+      return ended is int &&
+          ended >= 0 &&
+          ended <= 2147483647 &&
+          body['signedOutEverywhere'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
 
   /// Confirms only this session's exact native scheduling receipt; no refresh or replay.
   /// Null is uncertain. The current session may have been revoked whether or not the reply arrived.
