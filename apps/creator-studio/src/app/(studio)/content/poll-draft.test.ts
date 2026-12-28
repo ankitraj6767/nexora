@@ -152,3 +152,41 @@ it('minimal owner storage preserves incomplete poll fields and uncertain marker,
   expect(checkedDraft({ ...draft, media: [{ assetId: post, kind: 'IMAGE' }] })).toBeNull();
   expect(storage.removeItem).not.toHaveBeenCalled();
 });
+
+it.each([
+  ['2026-12-25T12:00:00.123457Z', '2026-12-25T12:05:00.123456789Z'],
+  ['2026-12-25T12:00:00.123456Z', '2026-12-25T12:05:00.123456499Z'],
+  ['2026-12-25T12:00:01Z', '2026-12-25T12:05:00.999999500Z'],
+])(
+  'exact current native canonical createdAt with managed close confirms durable duration (%s → %s)',
+  async (createdAt, closesAt) => {
+    const response = { ...wire, createdAt, poll: { ...wire.poll, closesAt } };
+    expect(exactPollReceipt(response, poll)).toBe(true);
+    vi.mocked(api)
+      .mockResolvedValueOnce(config)
+      .mockResolvedValueOnce(profile)
+      .mockResolvedValueOnce(response);
+    expect(await createPost({}, form())).toEqual({ createdId: post });
+    expect(api).toHaveBeenCalledTimes(3);
+  },
+);
+it.each([
+  ['2026-12-25T12:00:00.123457Z', '2026-12-25T12:05:00.123456499Z'],
+  ['2026-12-25T12:00:00.123456Z', '2026-12-25T12:05:00.123456500Z'],
+  ['2026-12-25T12:00:01Z', '2026-12-25T12:05:00.999999499Z'],
+  ['2026-12-25T12:00:00.123457Z', '2026-12-25T12:05:00.123458Z'],
+])(
+  'wrong adjacent durable microsecond never confirms or replays (%s → %s)',
+  async (createdAt, closesAt) => {
+    const response = { ...wire, createdAt, poll: { ...wire.poll, closesAt } };
+    expect(exactPollReceipt(response, poll)).toBe(false);
+    vi.mocked(api)
+      .mockResolvedValueOnce(config)
+      .mockResolvedValueOnce(profile)
+      .mockResolvedValueOnce(response);
+    const state = await createPost({}, form());
+    expect(state.unconfirmed).toBe(true);
+    expect(await createPost(state, form())).toEqual(state);
+    expect(api).toHaveBeenCalledTimes(3);
+  },
+);

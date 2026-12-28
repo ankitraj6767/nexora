@@ -1,3 +1,5 @@
+import { samePersistedTransitionTime } from './persisted-transition-time';
+
 export type PollDraft = {
   question: string;
   options: string[];
@@ -81,6 +83,26 @@ const instant = (raw: unknown): { seconds: number; fraction: string } | null => 
   if (!Number.isFinite(ms) || new Date(ms).toISOString().slice(0, 19) !== match[1]) return null;
   return { seconds: ms / 1000, fraction: (match[2] ?? '').padEnd(9, '0') };
 };
+function exactDuration(
+  created: NonNullable<ReturnType<typeof instant>>,
+  closes: NonNullable<ReturnType<typeof instant>>,
+  rawClose: unknown,
+  duration: number,
+): boolean {
+  if (closes.seconds - created.seconds === duration && closes.fraction === created.fraction)
+    return true;
+  // Current post creation canonicalizes createdAt to PostgreSQL microseconds, while a managed
+  // PollView may still carry the original nanosecond closing instant. This accepts precisely the
+  // proven durable conversion, not an adjacent microsecond or a tolerance around either time.
+  if (!created.fraction.endsWith('000') || typeof rawClose !== 'string') return false;
+  const expected =
+    new Date((created.seconds + duration) * 1000).toISOString().slice(0, 19) +
+    '.' +
+    created.fraction +
+    'Z';
+  return samePersistedTransitionTime(rawClose, expected);
+}
+
 export function exactPollReceipt(post: Record<string, unknown>, expected: PollDraft): boolean {
   const p = object(post.poll);
   const created = instant(post.createdAt),
@@ -95,8 +117,7 @@ export function exactPollReceipt(post: Record<string, unknown>, expected: PollDr
     p.multipleChoice !== expected.multipleChoice ||
     !created ||
     !closes ||
-    closes.seconds - created.seconds !== expected.durationSeconds ||
-    closes.fraction !== created.fraction ||
+    !exactDuration(created, closes, p.closesAt, expected.durationSeconds) ||
     !Array.isArray(p.options) ||
     p.options.length !== expected.options.length
   )
