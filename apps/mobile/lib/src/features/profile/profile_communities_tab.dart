@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
@@ -34,17 +36,93 @@ class ProfileCommunitiesTab extends StatefulWidget {
 
 class _ProfileCommunitiesTabState extends State<ProfileCommunitiesTab> {
   bool _withheld = false;
+  Object? _blockedRead;
+  late final Services _services;
+  StreamSubscription<void>? _changes;
+  ({String owner, String target, int session, int epoch})? _scope;
+  int _revision = 0;
 
-  /// Whether [error] is the owner's setting withholding the tab rather than a failure.
+  ({String owner, String target, int session, int epoch})? _readScope() {
+    final owner = _services.session.profileCacheOwner;
+    if (owner == null || !_services.api.hasSession) return null;
+    return (
+      owner: owner,
+      target: widget.profile.userId,
+      session: _services.api.sessionGeneration,
+      epoch: _services.api.credentialEpoch,
+    );
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _services = NexoraScope.of(context);
+    _scope = _readScope();
+    _services.session.addListener(_syncScope);
+    _changes = _services.api.credentialEpochChanges.listen((_) => _syncScope());
+  }
+
+  @override
+  void didUpdateWidget(covariant ProfileCommunitiesTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncScope();
+  }
+
+  void _syncScope() {
+    if (!mounted) return;
+    final scope = _readScope();
+    if (scope == _scope) return;
+    setState(() {
+      _scope = scope;
+      _revision++;
+      _withheld = false;
+      _blockedRead = null;
+    });
+  }
+
+  @override
+  void dispose() {
+    _services.session.removeListener(_syncScope);
+    _changes?.cancel();
+    super.dispose();
+  }
+
   static bool isWithheld(Object error) =>
-      error is ApiException && error.status == 403 && error.code == 'COMMUNITIES_LIST_PRIVATE';
+      error is ApiException &&
+      error.status == 403 &&
+      error.code == 'COMMUNITIES_LIST_PRIVATE';
 
   @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
     final colors = context.colors;
-    final profile = widget.profile;
-    final communities = NexoraScope.of(context).communities;
+    final scope = _scope, revision = _revision;
+    bool current() =>
+        mounted &&
+        scope != null &&
+        scope == _scope &&
+        scope == _readScope() &&
+        revision == _revision;
+    if (scope == null) return const SizedBox.shrink();
+    final own = scope.owner == scope.target;
+    if (_blockedRead != null) {
+      return ListView(
+        children: [
+          ErrorStateView(
+            error: _blockedRead!,
+            onRetry: () {
+              if (current()) {
+                setState(() {
+                  _blockedRead = null;
+                  _revision++;
+                });
+              }
+            },
+          ),
+        ],
+      );
+    }
+    final communities = _services.communities;
 
     if (_withheld) {
       return ListView(
@@ -62,33 +140,56 @@ class _ProfileCommunitiesTabState extends State<ProfileCommunitiesTab> {
     }
 
     return PagedListView<Community>(
-      key: const PageStorageKey('profile-communities'),
+      key: ValueKey(('profile-communities', scope, revision)),
       loader: (cursor) async {
+        if (!current()) throw const FormatException('Retired community view');
         try {
-          final page = await communities.joinedBy(profile.userId, cursor: cursor as String?);
+          final page = await communities.joinedBy(
+            scope.target,
+            cursor: cursor as String?,
+          );
+          if (!current()) throw const FormatException('Retired community view');
           return PageResult(page.items, nextCursor: page.nextCursor);
         } catch (error) {
-          if (cursor == null && isWithheld(error)) {
-            if (mounted) setState(() => _withheld = true);
-            return const PageResult(<Community>[]);
+          if (current() &&
+              error is ApiException &&
+              (error.status == 403 || error.status == 404)) {
+            setState(() {
+              _withheld = isWithheld(error);
+              if (!_withheld) _blockedRead = error;
+              _revision++;
+            });
           }
           rethrow;
         }
       },
-      header: profile.isSelf
+      header: own
           ? Padding(
-              padding: const EdgeInsetsDirectional.fromSTEB(Space.x16, Space.x12, Space.x16, Space.x4),
+              padding: const EdgeInsetsDirectional.fromSTEB(
+                Space.x16,
+                Space.x12,
+                Space.x16,
+                Space.x4,
+              ),
               child: Row(
                 children: [
                   Expanded(
                     child: Text(
                       l10n.profileCommunitiesOwnNote,
-                      style: TextStyle(color: colors.textSubtle, fontSize: 12, height: 1.4),
+                      style: TextStyle(
+                        color: colors.textSubtle,
+                        fontSize: 12,
+                        height: 1.4,
+                      ),
                     ),
                   ),
                   TextButton(
-                    onPressed: () => context.push('/settings/privacy'),
-                    style: TextButton.styleFrom(minimumSize: const Size(kTapTarget, kTapTarget)),
+                    onPressed: () {
+                      if (current()) context.push('/settings/privacy');
+                    },
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(kTapTarget, kTapTarget),
+                    ),
                     child: Text(l10n.settingsPrivacy),
                   ),
                 ],
@@ -96,9 +197,18 @@ class _ProfileCommunitiesTabState extends State<ProfileCommunitiesTab> {
             )
           : null,
       emptyTitle: l10n.profileCommunitiesEmptyTitle,
-      emptyMessage: profile.isSelf ? l10n.profileCommunitiesEmptyOwn : l10n.profileCommunitiesEmptyOther,
+      emptyMessage: own
+          ? l10n.profileCommunitiesEmptyOwn
+          : l10n.profileCommunitiesEmptyOther,
       emptyIcon: Icons.groups_outlined,
-      itemBuilder: (context, community, index) => CommunityTile(community: community),
+      emptyContinuationLabel: l10n.ownListLoadMore,
+      restartPageOnError: (error) =>
+          error is ApiException &&
+          error.status == 400 &&
+          error.code == 'INVALID_CURSOR',
+      restartPageLabel: l10n.actionRetry,
+      itemBuilder: (context, community, index) =>
+          CommunityTile(community: community, scopeCurrent: current),
     );
   }
 }

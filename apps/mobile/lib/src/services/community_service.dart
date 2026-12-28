@@ -188,11 +188,46 @@ class CommunityService {
     String? cursor,
     int limit = 20,
   }) async {
-    final json = await _api.get(
-      '/api/v1/communities/joined-by/${Uri.encodeComponent(userId)}',
-      query: {'cursor': cursor, 'limit': limit},
+    if (userId.isEmpty ||
+        limit < 1 ||
+        limit > 50 ||
+        (cursor != null && cursor.trim().isEmpty)) {
+      throw const FormatException('Invalid profile community window');
+    }
+    var complete = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/communities/joined-by/${Uri.encodeComponent(userId)}?limit=$limit${cursor == null ? '' : '&cursor=${Uri.encodeQueryComponent(cursor)}'}',
+      fresh: true,
+      onHeaders: (h) => complete = _wholeCommunityJson(h),
     );
-    return _page(json);
+    if (!complete ||
+        raw is! Map<String, dynamic> ||
+        raw['items'] is! List ||
+        (raw['items'] as List).length > limit ||
+        !raw.containsKey('nextCursor') ||
+        !raw.containsKey('totalCount') ||
+        raw['totalCount'] != null) {
+      throw const FormatException('Unconfirmed profile communities');
+    }
+    final next = raw['nextCursor'];
+    if (next != null &&
+        (next is! String || next.trim().isEmpty || next == cursor)) {
+      throw const FormatException('Invalid profile community continuation');
+    }
+    final rows = <Community>[], ids = <String>{};
+    for (final item in raw['items'] as List) {
+      if (item is! Map<String, dynamic> ||
+          item['id'] is! String ||
+          !_ruleUuid.hasMatch(item['id'] as String) ||
+          !ids.add(item['id'] as String)) {
+        throw const FormatException('Unconfirmed profile community row');
+      }
+      rows.add(_communityReceipt(item, item['id'] as String));
+    }
+    return CursorPage(
+      items: List.unmodifiable(rows),
+      nextCursor: next as String?,
+    );
   }
 
   Future<Community> byId(String communityId) async {
