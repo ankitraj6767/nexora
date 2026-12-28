@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { issueLibraryUpload, finishLibraryUpload, readLibraryUpload } from './upload-actions';
 import { VISUAL_TYPES, acceptsVisual, type LibraryUpload } from './upload-receipt';
 
-export function LibraryUploader() {
+export function LibraryUploader({ ownerId }: { ownerId: string }) {
   const [file, setFile] = useState<File | null>(null);
   const [asset, setAsset] = useState<string | null>(null);
   const [bytesSent, setBytesSent] = useState(false);
@@ -25,7 +25,7 @@ export function LibraryUploader() {
   }
   async function confirm(id: string) {
     setPending('Confirming upload…');
-    const result = await finishLibraryUpload(id);
+    const result = await finishLibraryUpload(ownerId, id);
     setReceipt(result.upload ?? null);
     setError(result.error ?? null);
   }
@@ -39,7 +39,7 @@ export function LibraryUploader() {
     setError(null);
     setPending('Requesting upload…');
     try {
-      const result = await issueLibraryUpload(file.type, file.size);
+      const result = await issueLibraryUpload(ownerId, file.type, file.size);
       if (!result.ticket) {
         setError(result.error ?? 'The upload could not start.');
         return;
@@ -76,7 +76,7 @@ export function LibraryUploader() {
     try {
       if (finish) await confirm(asset);
       else {
-        const result = await readLibraryUpload(asset);
+        const result = await readLibraryUpload(ownerId, asset);
         setReceipt(result.upload ?? null);
         setError(result.error ?? null);
       }

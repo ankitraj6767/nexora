@@ -15,6 +15,7 @@ type Props = {
   onClick?: () => Promise<void>;
   onChange?: (event: unknown) => void;
 };
+const OWNER = '00000000-0000-4000-8000-000000000009';
 const ASSET = '00000000-0000-4000-8000-000000000001';
 const ticket = {
   assetId: ASSET,
@@ -82,7 +83,7 @@ function fixture() {
   });
   function render() {
     at = 0;
-    const nodes = elements(compiled.LibraryUploader());
+    const nodes = elements(compiled.LibraryUploader({ ownerId: OWNER }));
     return {
       choose: (file: File) =>
         nodes.find((n) => n.props.type === 'file')?.props.onChange?.({ target: { files: [file] } }),
@@ -114,7 +115,7 @@ it('uploads bytes only when explicitly requested, completes once, blocks duplica
   finish.mockResolvedValue({ upload: { assetId: ASSET, status: 'UPLOADED' } });
   const sameRender = ui.render();
   await Promise.all([sameRender.click('Upload to library'), sameRender.click('Upload to library')]);
-  expect(issue).toHaveBeenCalledExactlyOnceWith(file.type, file.size);
+  expect(issue).toHaveBeenCalledExactlyOnceWith(OWNER, file.type, file.size);
   expect(put).toHaveBeenCalledExactlyOnceWith(ticket.url, {
     method: 'PUT',
     headers: ticket.headers,
@@ -123,13 +124,13 @@ it('uploads bytes only when explicitly requested, completes once, blocks duplica
     redirect: 'error',
     referrerPolicy: 'no-referrer',
   });
-  expect(finish).toHaveBeenCalledExactlyOnceWith(ASSET);
+  expect(finish).toHaveBeenCalledExactlyOnceWith(OWNER, ASSET);
   expect(ui.render().status).toContain(
     'Uploaded. Processing is underway; the file is not ready to attach yet.',
   );
   read.mockResolvedValue({ upload: { assetId: ASSET, status: 'READY' } });
   await ui.render().click('Check upload status');
-  expect(read).toHaveBeenCalledExactlyOnceWith(ASSET);
+  expect(read).toHaveBeenCalledExactlyOnceWith(OWNER, ASSET);
   expect(ui.render().status).toContain('Ready to use in a post. Nothing has been published.');
   expect(finish).toHaveBeenCalledTimes(1);
 });
@@ -162,4 +163,24 @@ it('ambiguous completion retains same asset; readback resolves without second ti
   expect(issue).toHaveBeenCalledTimes(1);
   expect(put).toHaveBeenCalledTimes(1);
   expect(finish).toHaveBeenCalledTimes(1);
+});
+
+it('unconfirmed initiating actor keeps local file and never sends bytes or completion', async () => {
+  const ui = fixture();
+  ui.render().choose(file);
+  issue.mockResolvedValueOnce({
+    error:
+      'The upload belongs to a different or unconfirmed account. Review your session before continuing.',
+  });
+  await ui.render().click('Upload to library');
+  expect(put).not.toHaveBeenCalled();
+  expect(finish).not.toHaveBeenCalled();
+  expect(ui.render().errors).toHaveLength(1);
+  // Explicit retry uses the very same original owner and selected bytes, not the current session silently.
+  issue.mockResolvedValueOnce({
+    error: 'The upload belongs to a different or unconfirmed account.',
+  });
+  await ui.render().click('Upload to library');
+  expect(issue).toHaveBeenNthCalledWith(2, OWNER, file.type, file.size);
+  expect(put).not.toHaveBeenCalled();
 });

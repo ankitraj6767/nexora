@@ -22,6 +22,7 @@ it('native exact current own profile then actor-scoped library page preserves at
   vi.mocked(api).mockResolvedValueOnce({ userId: owner, isSelf: true }).mockResolvedValueOnce(page);
   expect(await readLibrary('current_cursor')).toEqual({
     status: 'ready',
+    ownerId: owner,
     page: {
       items: [
         {

@@ -65,7 +65,9 @@ export default async function LibraryPage({
         description="Everything you’ve uploaded, where it’s used, and its description."
       />
 
-      {page !== null && !cursor ? <LibraryUploader /> : null}
+      {result.status === 'ready' && !cursor ? (
+        <LibraryUploader key={result.ownerId} ownerId={result.ownerId} />
+      ) : null}
       {result.status === 'denied' ? (
         <AccessNotice what="your media library" />
       ) : page === null ? (

@@ -139,7 +139,7 @@ export function checkedLibraryPage(raw: unknown, now = Date.now()): LibraryPage 
   return { items, nextCursor: typeof page.nextCursor === 'string' ? page.nextCursor : null };
 }
 export type LibraryRead =
-  | { status: 'ready'; page: LibraryPage }
+  | { status: 'ready'; ownerId: string; page: LibraryPage }
   | { status: 'denied' | 'unavailable'; error: string };
 const unavailable: LibraryRead = {
   status: 'unavailable',
@@ -153,14 +153,15 @@ export async function readLibrary(cursor: unknown): Promise<LibraryRead> {
   if (cursor != null && !validScheduledCursor(cursor)) return expired;
   const read = { expectedStatus: 200, cache: 'no-store' as const };
   try {
-    if (!ownAuthorId(await api<unknown>('/api/v1/users/me', read))) return unavailable;
+    const ownerId = ownAuthorId(await api<unknown>('/api/v1/users/me', read));
+    if (!ownerId) return unavailable;
     const query = new URLSearchParams({ limit: String(LIMIT) });
     if (typeof cursor === 'string') query.set('cursor', cursor);
     const page = checkedLibraryPage(
       await api<unknown>(`/api/v1/media/mine?${query.toString()}`, read),
     );
     return page && (page.nextCursor === null || page.nextCursor !== cursor)
-      ? { status: 'ready', page }
+      ? { status: 'ready', ownerId, page }
       : unavailable;
   } catch (error) {
     if (error instanceof ApiError) {

@@ -7,6 +7,7 @@ import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 import type { LibraryRead } from './library-read';
 type Page = typeof import('./page').default;
+const ownerId = '00000000-0000-4000-8000-000000000001';
 const source = ts.transpileModule(readFileSync(new URL('./page.tsx', import.meta.url), 'utf8'), {
   fileName: 'page.tsx',
   compilerOptions: {
@@ -37,7 +38,10 @@ async function render(result: LibraryRead, cursor?: string) {
         createElement('p', { role: 'alert' }, message),
       AccessNotice: ({ what }: { what: string }) => createElement('p', null, `Denied: ${what}`),
     },
-    './LibraryUploader': { LibraryUploader: () => createElement('button', null, 'Upload fixture') },
+    './LibraryUploader': {
+      LibraryUploader: ({ ownerId }: { ownerId: string }) =>
+        createElement('button', { 'data-owner': ownerId }, 'Upload fixture'),
+    },
     './MediaLibraryCard': {
       MediaLibraryCard: ({
         item,
@@ -67,6 +71,7 @@ it('valid own library assets retain upload and attachment link; free assets rema
   };
   const result = await render({
     status: 'ready',
+    ownerId,
     page: {
       items: [
         { ...item, attachedToType: 'POST', attachedToId: id },
@@ -76,6 +81,7 @@ it('valid own library assets retain upload and attachment link; free assets rema
     },
   });
   expect(result.html).toContain('Upload fixture');
+  expect(result.html).toContain('data-owner="' + ownerId + '"');
   expect(result.html).toContain('A post');
   expect(result.html).toContain('/content/' + id);
   expect(result.html).toContain('Not used anywhere');
@@ -97,10 +103,11 @@ it('native denied or unavailable never shows uploader, empty success, or control
   }
 });
 it('genuine empty and filtered empty with continuation do not conflate', async () => {
-  const empty = await render({ status: 'ready', page: { items: [], nextCursor: null } });
+  const empty = await render({ status: 'ready', ownerId, page: { items: [], nextCursor: null } });
   expect(empty.html).toContain('No uploads yet');
   const filtered = await render({
     status: 'ready',
+    ownerId,
     page: { items: [], nextCursor: 'older_cursor' },
   });
   expect(filtered.html).toContain('No files on this page');
