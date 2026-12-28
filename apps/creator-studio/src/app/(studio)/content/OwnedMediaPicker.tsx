@@ -1,9 +1,13 @@
 'use client';
 
 import Link from 'next/link';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { loadOwnedPostMedia } from './actions';
-import type { OwnedMediaChoice } from './owned-media';
+import {
+  activeOwnedThumbnail,
+  nextOwnedThumbnailExpiry,
+  type OwnedMediaChoice,
+} from './owned-media';
 
 function label(choice: OwnedMediaChoice): string {
   const kind = choice.kind === 'IMAGE' ? 'Image' : choice.kind === 'VIDEO' ? 'Video' : 'GIF';
@@ -31,6 +35,18 @@ export function OwnedMediaPicker({
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [previewRevision, setPreviewRevision] = useState(0);
+  useEffect(() => {
+    if (!open) return;
+    const now = Date.now(),
+      next = nextOwnedThumbnailExpiry(choices, now);
+    if (next === null) return;
+    const timer = setTimeout(
+      () => setPreviewRevision((value) => value + 1),
+      Math.min(next - now, 2147483647),
+    );
+    return () => clearTimeout(timer);
+  }, [open, choices, previewRevision]);
   const loadingGate = useRef(false);
   const selectionScope = useRef({ selected, disabled });
   selectionScope.current = { selected, disabled };
@@ -185,15 +201,16 @@ export function OwnedMediaPicker({
               aria-label="Available owned media"
             >
               {choices.map((choice) => {
+                const thumbnail = activeOwnedThumbnail(choice);
                 const checked = selected.some((item) => item.assetId === choice.assetId);
                 return (
                   <li key={choice.assetId}>
                     <label className="flex h-full cursor-pointer flex-col gap-4 rounded-md border border-border p-4">
                       <div className="flex aspect-video items-center justify-center overflow-hidden rounded bg-surface-sunken">
-                        {choice.thumbnail ? (
+                        {thumbnail ? (
                           // eslint-disable-next-line @next/next/no-img-element -- short-lived owner-authorized rendition
                           <img
-                            src={choice.thumbnail}
+                            src={thumbnail}
                             alt={choice.altText ?? ''}
                             loading="lazy"
                             className="h-full w-full object-cover"

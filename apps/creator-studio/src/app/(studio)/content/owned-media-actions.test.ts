@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
 import { createPost, loadOwnedPostMedia } from './actions';
-import { parseOwnedMediaPage } from './owned-media';
+import { activeOwnedThumbnail, nextOwnedThumbnailExpiry, parseOwnedMediaPage } from './owned-media';
 
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
 vi.mock('@/lib/api', async (importOriginal) => ({
@@ -78,7 +78,12 @@ describe('owner-only library selection', () => {
         altText: 'Synthetic description',
         renditions: [
           { variant: 'THUMB', url: 'javascript:alert(1)' },
-          { variant: 'SMALL', url: 'https://storage.example.test/signed' },
+          {
+            variant: 'SMALL',
+            url: 'https://storage.example.test/signed',
+            contentType: 'image/jpeg',
+            expiresAt: '2040-01-01T00:00:00Z',
+          },
         ],
       },
     };
@@ -105,6 +110,7 @@ describe('owner-only library selection', () => {
         createdAt: '2026-12-25T12:00:00Z',
         altText: 'Synthetic description',
         thumbnail: 'https://storage.example.test/signed',
+        thumbnailExpiresAt: '2040-01-01T00:00:00Z',
       },
       { assetId: VIDEO, kind: 'VIDEO', sourceCursor: null, createdAt: '2026-12-25T12:00:00Z' },
     ]);
@@ -283,4 +289,49 @@ it('sends the deliberately reordered attachment sequence and confirms only the s
     method: 'POST',
     body: { audience: 'PRIVATE', mediaAssetIds: [VIDEO, IMAGE] },
   });
+});
+
+it('exact current native thumbnail kind, static MIME, expiry and safe URL; invalid asset preview never removes eligible choice', () => {
+  const now = Date.parse('2026-12-25T12:00:00Z'),
+    expiry = '2026-12-25T12:01:00Z';
+  const good = {
+    variant: 'THUMB',
+    url: 'https://storage.example.test/synthetic',
+    contentType: 'image/jpeg',
+    expiresAt: expiry,
+  };
+  const pick = (kind: string, renditions: unknown[]) =>
+    parseOwnedMediaPage(
+      {
+        items: [{ ...row(IMAGE, kind), media: { ...row(IMAGE, kind).media, renditions } }],
+        nextCursor: null,
+      },
+      null,
+      now,
+    )?.choices[0];
+  const image = pick('IMAGE', [good]);
+  expect(image?.thumbnail).toBe(good.url);
+  if (!image) throw Error('synthetic choice');
+  expect(activeOwnedThumbnail(image, now)).toBe(good.url);
+  expect(activeOwnedThumbnail(image, Date.parse(expiry))).toBeUndefined();
+  expect(nextOwnedThumbnailExpiry([image], now)).toBe(Date.parse(expiry));
+  expect(nextOwnedThumbnailExpiry([image], Date.parse(expiry))).toBeNull();
+  for (const bad of [
+    { ...good, contentType: 'text/html' },
+    { ...good, contentType: 'image/gif' },
+    { ...good, expiresAt: '2026-12-25T11:59:00Z' },
+    { ...good, expiresAt: '2026-02-31T12:00:00Z' },
+    { ...good, url: 'https://synthetic:credential@example.invalid/a' },
+    { ...good, url: 'https://example.invalid/a#fragment' },
+    { ...good, url: 'https://example.invalid/a b' },
+    { ...good, url: 'data:image/png;base64,synthetic' },
+    { ...good, expiresAt: undefined },
+  ]) {
+    const choice = pick('GIF', [bad]);
+    expect(choice?.assetId).toBe(IMAGE);
+    expect(choice?.thumbnail).toBeUndefined();
+  }
+  expect(pick('VIDEO', [good])?.thumbnail).toBeUndefined();
+  expect(pick('VIDEO', [{ ...good, variant: 'POSTER' }])?.thumbnail).toBe(good.url);
+  expect(pick('IMAGE', [{ ...good, variant: 'POSTER' }])?.thumbnail).toBeUndefined();
 });

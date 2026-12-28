@@ -4,6 +4,7 @@ import { Children, isValidElement, type ReactElement, type ReactNode } from 'rea
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
 import ts from 'typescript';
 import { beforeEach, expect, it, vi } from 'vitest';
+import * as mediaHelpers from './owned-media';
 import type { OwnedMediaChoice, OwnedMediaPage } from './owned-media';
 
 type Component = typeof import('./OwnedMediaPicker').OwnedMediaPicker;
@@ -66,10 +67,12 @@ function fixture(max = 2) {
   let selected: OwnedMediaChoice[] = [];
   let disabled = false;
   const hooks: unknown[] = [];
+  const effects: (() => void)[] = [];
   const dependencies: Record<string, unknown> = {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
     'next/link': 'a',
     './actions': { loadOwnedPostMedia: loadPage },
+    './owned-media': mediaHelpers,
     react: {
       useState: (initial: unknown) => {
         const slot = at++;
@@ -83,6 +86,19 @@ function fixture(max = 2) {
                 : value;
           },
         ];
+      },
+      useEffect: (effect: () => void | (() => void), deps: unknown[]) => {
+        const slot = at++;
+        const previous = hooks[slot] as { deps: unknown[]; cleanup?: () => void } | undefined;
+        if (
+          previous?.deps.length === deps.length &&
+          deps.every((value, index) => Object.is(value, previous.deps[index]))
+        )
+          return;
+        effects.push(() => {
+          previous?.cleanup?.();
+          hooks[slot] = { deps, cleanup: effect() };
+        });
       },
       useRef: (initial: unknown) => {
         const slot = at++;
@@ -109,6 +125,7 @@ function fixture(max = 2) {
         },
       }),
     );
+    effects.splice(0).forEach((effect) => effect());
     const checkboxes = nodes.filter(({ props }) => props.type === 'checkbox');
     return {
       selected,
@@ -206,4 +223,31 @@ it('explicitly reorders attachments without reads, uploads or removals and rejec
   current.click('Move attachment 1 later');
   expect(picker.render().selected).toEqual([gif, image, video]);
   expect(loadPage).toHaveBeenCalledExactlyOnceWith(null);
+});
+
+it('expired preview retires on timer without removing selected owner asset or reloading library', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  try {
+    vi.setSystemTime(new Date('2026-12-25T12:00:00Z'));
+    const picker = fixture();
+    const choice = {
+      ...image,
+      thumbnail: 'https://storage.example.test/synthetic',
+      thumbnailExpiresAt: '2026-12-25T12:00:01Z',
+    };
+    loadPage.mockResolvedValueOnce({ page: { choices: [choice], nextCursor: null } });
+    picker.render().click('Choose media from library');
+    await settle();
+    expect(picker.render().nodes.some((node) => node.type === 'img')).toBe(true);
+    expect(vi.getTimerCount()).toBe(1);
+    picker.render().choose(0);
+    expect(picker.render().selected).toEqual([choice]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(picker.render().nodes.some((node) => node.type === 'img')).toBe(false);
+    expect(picker.render().selected).toEqual([choice]);
+    expect(loadPage).toHaveBeenCalledExactlyOnceWith(null);
+  } finally {
+    vi.useRealTimers();
+  }
 });
