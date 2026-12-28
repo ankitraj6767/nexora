@@ -1,13 +1,8 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { exactCount, humanise, relativeTime, timestamp } from '@/lib/format';
-import { param, queryOf, read } from '@/lib/read';
-import type {
-  FeedExperimentDay,
-  FeedExperimentOverview,
-  FeedGuardrailState,
-  RankingVariant,
-} from '@/lib/types';
+import { checkedExperimentFilter, readExperiment } from './experiment-read';
+import type { FeedExperimentDay, FeedGuardrailState, RankingVariant } from '@/lib/types';
 import { CursorPager, Empty, Panel, ReadFailure, Stat } from '../Panel';
 
 export const metadata: Metadata = { title: 'Feed experiments' };
@@ -41,12 +36,24 @@ export default async function FeedExperimentsPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const raw = await searchParams;
-  const days = param(raw.days) ?? DEFAULT_DAYS;
-  const before = param(raw.before);
-
-  const overview = await read<FeedExperimentOverview>(
-    `/api/v1/admin/feed/experiments${queryOf({ before, days })}`,
-  );
+  const filter = checkedExperimentFilter(raw);
+  if (!filter)
+    return (
+      <>
+        <h1 className="mb-16 text-xl">Feed experiments</h1>
+        <Panel title="Personalised ranking">
+          <p role="alert" className="p-16 text-sm">
+            Choose a valid UTC date and 1–90 days.
+          </p>
+          <Link href="/feed-experiments" className="nx-btn-secondary m-16">
+            Back to first page
+          </Link>
+        </Panel>
+      </>
+    );
+  const days = String(filter.days);
+  const before = filter.before;
+  const overview = await readExperiment(filter);
 
   if (overview.status !== 'ok') {
     return (
@@ -54,6 +61,11 @@ export default async function FeedExperimentsPage({
         <h1 className="mb-16 text-xl">Feed experiments</h1>
         <Panel title="Personalised ranking">
           <ReadFailure result={overview} permission="flags:read" />
+          {before ? (
+            <Link href="/feed-experiments" className="nx-btn-secondary m-16">
+              Back to first page
+            </Link>
+          ) : null}
         </Panel>
       </>
     );
@@ -88,7 +100,7 @@ export default async function FeedExperimentsPage({
           <Stat
             label="Rollout"
             value={`${data.rolloutPercent}%`}
-            hint="Share of accounts bucketed into TREATMENT"
+            hint="Configured treatment rollout, not a measured audience share"
           />
         </div>
       </Panel>
@@ -97,7 +109,7 @@ export default async function FeedExperimentsPage({
         title="Guardrail"
         description={`Trips when TREATMENT's negative-feedback rate over ${data.guardrailConfig.windowDays} day(s) exceeds CONTROL's by more than ${percent(data.guardrailConfig.maxRelativeIncrease, 0)}.`}
       >
-        <GuardrailSummary state={data.guardrail} />
+        <GuardrailSummary state={data.guardrail} flagEnabled={data.flagEnabled} />
         <dl className="grid gap-8 border-t border-border p-16 text-sm sm:grid-cols-2 lg:grid-cols-3">
           <Fact
             label="Guardrail enabled"
@@ -124,12 +136,14 @@ export default async function FeedExperimentsPage({
         description="Newest day first, UTC. Negative is hide post + hide author + not interested. Counts only — no user or post ids exist in these tables."
         action={
           <form method="GET" className="flex flex-wrap items-end gap-8">
-            {before ? <input type="hidden" name="before" value={before} /> : null}
             <div>
               <label htmlFor="days" className="nx-label">
                 Days per page
               </label>
               <select id="days" name="days" className="nx-input" defaultValue={days}>
+                {(DAY_OPTIONS as readonly string[]).includes(days) ? null : (
+                  <option value={days}>{days}</option>
+                )}
                 {DAY_OPTIONS.map((value) => (
                   <option key={value} value={value}>
                     {value}
@@ -155,7 +169,13 @@ export default async function FeedExperimentsPage({
   );
 }
 
-function GuardrailSummary({ state }: { state: FeedGuardrailState | null }) {
+function GuardrailSummary({
+  state,
+  flagEnabled,
+}: {
+  state: FeedGuardrailState | null;
+  flagEnabled: boolean;
+}) {
   if (state === null) {
     return (
       <Empty hint="The guardrail row is created on its first evaluation.">
@@ -164,6 +184,7 @@ function GuardrailSummary({ state }: { state: FeedGuardrailState | null }) {
     );
   }
   const tripped = state.state === 'TRIPPED';
+  const idle = state.lastOutcome === 'FLAG_OFF' || state.lastOutcome === 'FLAG_MISSING';
   return (
     <div className="space-y-12 p-16">
       <div className="flex flex-wrap items-center gap-8">
@@ -184,6 +205,12 @@ function GuardrailSummary({ state }: { state: FeedGuardrailState | null }) {
           {state.detail}
         </p>
       ) : null}
+      {idle ? (
+        <p className="text-xs text-text-subtle">
+          Flag off or absent at the last evaluation. Any comparison below is retained from an
+          earlier evaluation.
+        </p>
+      ) : null}
       <dl className="grid gap-8 text-sm sm:grid-cols-2 lg:grid-cols-3">
         <Fact label="Tripped at" value={state.trippedAt ? timestamp(state.trippedAt) : '—'} />
         <Fact label="Armed from" value={state.armedFrom ?? '—'} />
@@ -193,23 +220,27 @@ function GuardrailSummary({ state }: { state: FeedGuardrailState | null }) {
         />
         <Fact
           label="Control, window"
-          value={`${rate(state.controlRate)} (${exactCount(state.controlNegative)} / ${exactCount(state.controlImpressions)})`}
+          value={`${guardrailRate(state.controlRate, state.controlImpressions)} (${exactCount(state.controlNegative)} / ${exactCount(state.controlImpressions)})`}
         />
         <Fact
           label="Treatment, window"
-          value={`${rate(state.treatmentRate)} (${exactCount(state.treatmentNegative)} / ${exactCount(state.treatmentImpressions)})`}
+          value={`${guardrailRate(state.treatmentRate, state.treatmentImpressions)} (${exactCount(state.treatmentNegative)} / ${exactCount(state.treatmentImpressions)})`}
         />
       </dl>
       {tripped ? (
         <p className="text-xs text-text-subtle">
-          The guardrail turned the flag off. Turning it back on is a rollout change on the{' '}
+          The recorded trip turned the flag off.{' '}
+          {flagEnabled
+            ? 'The current flag is on; the next evaluation may re-arm the guardrail.'
+            : 'The current flag is off.'}{' '}
+          Review the{' '}
           <Link
             href={`/flags#flag-${encodeURIComponent(state.flagKey)}`}
             className="nx-focusable rounded-sm text-accent-text underline"
           >
             flags screen
           </Link>
-          ; the guardrail re-arms from that day.
+          .
         </p>
       ) : null}
     </div>
@@ -333,6 +364,14 @@ function outcomePill(outcome: string): string {
 /** A negative-feedback rate. Null means no impressions, which is not a zero rate. */
 function rate(value: number | null | undefined): string {
   return typeof value === 'number' ? percent(value, 3) : 'no impressions';
+}
+
+function guardrailRate(value: number | null, impressions: number): string {
+  return value === null
+    ? 'no comparison recorded'
+    : impressions === 0
+      ? 'no impressions'
+      : rate(value);
 }
 
 function percent(value: number, digits: number): string {
