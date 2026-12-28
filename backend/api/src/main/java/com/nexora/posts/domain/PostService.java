@@ -466,6 +466,7 @@ public class PostService implements com.nexora.posts.api.PostComposition,
 
         UUID postId = Uuid7.generate();
         Instant now = clock.instant();
+        Instant createdAt = persistedTransitionTime(now);
 
         // Media is claimed before the post row is written so the kind reflects what was actually attached
         // rather than what was requested. A client sending three asset ids of which one is stale publishes a
@@ -535,17 +536,17 @@ public class PostService implements com.nexora.posts.api.PostComposition,
         PostEntity post;
         if (authorPageId != null) {
             post = PostEntity.publishAsPage(postId, author.userId(), authorPageId, kind, body, effective,
-                    replySettings, command.allowReshare(), command.language(), simhash, now);
+                    replySettings, command.allowReshare(), command.language(), simhash, createdAt);
         } else if (eventId != null) {
             post = PostEntity.publishToEvent(postId, author.userId(), kind, body, effective, replySettings,
-                    command.allowReshare(), command.language(), simhash, eventId, now);
+                    command.allowReshare(), command.language(), simhash, eventId, createdAt);
         } else if (communityId == null) {
             post = PostEntity.publish(postId, author.userId(), kind, body, effective, replySettings,
-                    command.allowReshare(), command.language(), simhash, now);
+                    command.allowReshare(), command.language(), simhash, createdAt);
         } else {
             post = PostEntity.publishToCommunity(postId, author.userId(), kind, body, effective,
                     replySettings, command.allowReshare(), command.language(), simhash,
-                    communityId, heldForApproval, now);
+                    communityId, heldForApproval, createdAt);
         }
 
         applyLocation(post, command.location());
@@ -1807,11 +1808,12 @@ public class PostService implements com.nexora.posts.api.PostComposition,
 
     private PostView editResolved(NexoraPrincipal author, PostEntity post, EditPostCommand command) {
         UUID postId = post.getId();
-        Instant now = clock.instant();
-        if (!post.isScheduled() && !post.withinEditWindow(now, limits().postEditWindow())) {
+        Instant operationTime = clock.instant();
+        if (!post.isScheduled() && !post.withinEditWindow(operationTime, limits().postEditWindow())) {
             throw new NexoraException(ErrorCode.GONE,
                     "This post can no longer be edited.");
         }
+        Instant now = post.isScheduled() ? operationTime : persistedTransitionTime(operationTime);
 
         boolean bodyChange = command.body() != null;
         boolean locationChange = command.location() != null || command.clearLocation();
@@ -2020,7 +2022,7 @@ public class PostService implements com.nexora.posts.api.PostComposition,
         // An archive releases its pin slot. This also cleans a legacy hidden association on an
         // idempotent archive; no other post's pin is touched.
         retireCommunityPin(post);
-        Instant now = clock.instant();
+        Instant now = persistedTransitionTime(clock.instant());
         if (post.archive(now)) {
             posts.save(post);
             events.publish(new com.nexora.posts.api.PostEvents.PostArchived(
@@ -2051,6 +2053,16 @@ public class PostService implements com.nexora.posts.api.PostComposition,
             log.info("Post {} unarchived by {}", postId, author.userId());
         }
         return viewOf(author, post, entities.findByPostId(postId), null);
+    }
+
+    /**
+     * PostgreSQL stores post transition timestamps at microsecond precision, rounding the
+     * JDBC nanosecond value to nearest (including a carry across a second). Canonicalize
+     * these server-assigned values before assembling the receipt and transition event,
+     * without changing policy clocks or a user-supplied schedule.
+     */
+    private static Instant persistedTransitionTime(Instant time) {
+        return time.plusNanos(500).truncatedTo(java.time.temporal.ChronoUnit.MICROS);
     }
 
     private void retireCommunityPin(PostEntity post) {
