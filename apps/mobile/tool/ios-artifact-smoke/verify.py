@@ -71,14 +71,18 @@ def manifest(root):
     return digest.hexdigest()
 
 
-def inspect_simulated_entitlements(binary):
-    """Failure-only, read-only evidence for the simulator entitlement sections."""
-    labels = (
+SIMULATED_SECTION_FLAGS = (
         "supported-slices", "plist-section", "plist-dictionary",
         "application-id-exact", "own-single-group-exact", "exact-keyset",
         "der-section", "der-dictionary", "der-equivalent",
     )
-    flags = dict.fromkeys(labels, False)
+
+
+def inspect_simulated_entitlements(binary, signed_rights=None):
+    """Read-only exact simulator entitlement evidence for every supported slice."""
+    flags = dict.fromkeys(SIMULATED_SECTION_FLAGS, False)
+    if signed_rights is not None:
+        flags["signed-slices-exact"] = False
     limit = 65536
     expected_keys = {"application-identifier", "keychain-access-groups"}
 
@@ -155,6 +159,15 @@ def inspect_simulated_entitlements(binary):
             or not set(archs) <= {"arm64", "x86_64"}):
         return flags
     flags["supported-slices"] = True
+    if signed_rights is not None:
+        # The workflow already reads the native signed dictionary for the app.
+        # For a universal executable, verify each architecture independently;
+        # the default-architecture display cannot attest other signed slices.
+        flags["signed-slices-exact"] = len(archs) == 1 or all(
+            dictionary(capture(["/usr/bin/codesign", "-a", arch, "-d",
+                                "--entitlements", ":-", str(binary)])) == signed_rights
+            for arch in archs
+        )
     xml_sections, der_sections = [], []
     try:
         with tempfile.TemporaryDirectory(prefix="nexora-sim-sections-") as directory:
@@ -213,8 +226,14 @@ def verify_simulator_signature(app_path, details_path, entitlements_path):
     if any(line.startswith("Authority=") for line in details):
         raise ValueError("Unexpected certificate in simulator signature")
     entitlements = plistlib.loads(Path(entitlements_path).read_bytes())
-    if entitlements != {"application-identifier": SIMULATOR_APP_ID,
-                        "keychain-access-groups": [SIMULATOR_APP_ID]}:
+    exact = {"application-identifier": SIMULATOR_APP_ID,
+             "keychain-access-groups": [SIMULATOR_APP_ID]}
+    allowed_signed = type(entitlements) is dict and entitlements in ({}, exact)
+    simulated = inspect_simulated_entitlements(
+        app / "Runner", entitlements if allowed_signed else None)
+    required = set(SIMULATED_SECTION_FLAGS) | {"signed-slices-exact"}
+    if (not allowed_signed or set(simulated) != required
+            or not all(value is True for value in simulated.values())):
         # Failure-only fixed booleans; never print entitlement keys or values.
         rights = entitlements if isinstance(entitlements, dict) else {}
         flags = (
@@ -231,12 +250,11 @@ def verify_simulator_signature(app_path, details_path, entitlements_path):
         print("Simulator entitlement mismatch (not a pass): " +
               " ".join(f"{label}={int(value)}" for label, value in flags),
               file=sys.stderr, flush=True)
-        simulated = inspect_simulated_entitlements(app / "Runner")
         print("Simulated entitlement sections (not a pass): " +
               " ".join(f"{label}={int(value)}" for label, value in simulated.items()),
               file=sys.stderr, flush=True)
         raise ValueError("Unexpected simulator Keychain entitlement")
-    print("Exact ad-hoc simulator identity and own Keychain entitlement verified")
+    print("Exact ad-hoc simulator identity and own Keychain entitlement verified in every supported simulator section")
 
 
 def resolve_product(raw, root, runner=None):

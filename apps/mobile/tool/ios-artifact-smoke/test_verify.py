@@ -1,5 +1,7 @@
 """Offline guards for the installed-artifact smoke. All simulator commands are local mocks."""
 
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -364,7 +366,7 @@ class SmokeGuard(unittest.TestCase):
             exact_entitlements = {"application-identifier": app_id,
                                   "keychain-access-groups": [app_id]}
             def run(metadata=exact_info, signature=exact_details, rights=exact_entitlements,
-                    profile=False):
+                    profile=False, evidence=None):
                 info.write_bytes(plistlib.dumps(metadata))
                 details.write_text(signature)
                 entitlements.write_bytes(plistlib.dumps(rights))
@@ -373,16 +375,35 @@ class SmokeGuard(unittest.TestCase):
                     embedded.write_text("synthetic profile")
                 elif embedded.exists():
                     embedded.unlink()
-                return subprocess.run(
-                    ["python3", str(HERE / "verify.py"), "simulator-signature",
-                     str(app), str(details), str(entitlements)],
-                    capture_output=True, text=True,
-                )
+                if evidence is None:
+                    evidence = dict.fromkeys(
+                        (*verifier.SIMULATED_SECTION_FLAGS, "signed-slices-exact"), True)
+                out, err = io.StringIO(), io.StringIO()
+                status = 0
+                with mock.patch.object(verifier, "inspect_simulated_entitlements",
+                                       return_value=evidence), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    try:
+                        verifier.verify_simulator_signature(app, details, entitlements)
+                    except ValueError:
+                        status = 1
+                return subprocess.CompletedProcess([], status, out.getvalue(), err.getvalue())
             valid = run()
             self.assertEqual(valid.returncode, 0)
             self.assertIn("Exact ad-hoc simulator identity", valid.stdout)
             marker = "Simulator entitlement mismatch (not a pass): "
             self.assertNotIn(marker, valid.stderr)
+            self.assertEqual(run(rights={}).returncode, 0)
+            all_exact = dict.fromkeys(
+                (*verifier.SIMULATED_SECTION_FLAGS, "signed-slices-exact"), True)
+            for rights in ({}, exact_entitlements):
+                for key in all_exact:
+                    for failure in ({**all_exact, key: False},
+                                    {k: v for k, v in all_exact.items() if k != key}):
+                        with self.subTest(rights=rights, key=key):
+                            self.assertNotEqual(run(rights=rights, evidence=failure).returncode, 0)
+                for failure in ({**all_exact, "unrecognized": True},
+                                {**all_exact, "der-equivalent": 1}):
+                    self.assertNotEqual(run(rights=rights, evidence=failure).returncode, 0)
             for rights, expected in (
                 ({"application-identifier": app_id}, "1 1 1 0 0 0 0 0 0"),
                 ({**exact_entitlements, "keychain-access-groups": [app_id, "private.synthetic.group"]},
@@ -439,7 +460,8 @@ class SmokeGuard(unittest.TestCase):
             binary.write_bytes(original)
 
             def inspect(archs, rights, der_values, malformed=False, unavailable=False,
-                        oversized=False, thin_failure=False):
+                        oversized=False, thin_failure=False, signed_rights=None,
+                        signed_by_arch=None):
                 calls = []
                 private_outputs = []
 
@@ -469,6 +491,11 @@ class SmokeGuard(unittest.TestCase):
                             raise subprocess.CalledProcessError(1, command)
                         target.write_bytes(original)
                         return result(command)
+                    if command[:2] == ["/usr/bin/codesign", "-a"]:
+                        arch = command[2]
+                        self.assertEqual(command[3:], ["-d", "--entitlements", ":-", str(binary)])
+                        value = signed_by_arch.get(arch)
+                        return result(command, plistlib.dumps(value) if value is not None else b"")
                     if command[:2] == ["/usr/bin/xcrun", "segedit"]:
                         self.assertEqual(command[3:5], ["-extract", "__TEXT"])
                         slice_path, section, output = Path(command[2]), command[5], Path(command[6])
@@ -511,7 +538,7 @@ class SmokeGuard(unittest.TestCase):
                     self.fail("Unexpected native diagnostic tool")
 
                 with mock.patch.object(verifier.subprocess, "run", side_effect=fake_run):
-                    flags = verifier.inspect_simulated_entitlements(binary)
+                    flags = verifier.inspect_simulated_entitlements(binary, signed_rights)
                 self.assertEqual(binary.read_bytes(), original)
                 self.assertFalse(any(path.exists() for path in private_outputs))
                 self.assertTrue(calls)
@@ -528,6 +555,20 @@ class SmokeGuard(unittest.TestCase):
             self.assertTrue(all(positive.values()))
             self.assertTrue(all(inspect("arm64", {"arm64": exact},
                                         {"arm64": exact}).values()))
+            for signed in ({}, exact):
+                self.assertTrue(all(inspect("arm64", {"arm64": exact}, {"arm64": exact},
+                                            signed_rights=signed).values()))
+                for other in (signed, private_wrong, None, []):
+                    proof = inspect("arm64 x86_64", {"arm64": exact, "x86_64": exact},
+                                    {"arm64": exact, "x86_64": exact}, signed_rights=signed,
+                                    signed_by_arch={"arm64": signed, "x86_64": other})
+                    self.assertEqual(proof["signed-slices-exact"], other == signed)
+                    self.assertTrue(all(v for k, v in proof.items() if k != "signed-slices-exact"))
+                alternate = exact if not signed else {}
+                proof = inspect("arm64 x86_64", {"arm64": exact, "x86_64": exact},
+                                {"arm64": exact, "x86_64": exact}, signed_rights=signed,
+                                signed_by_arch={"arm64": signed, "x86_64": alternate})
+                self.assertFalse(proof["signed-slices-exact"])
             absent = inspect("arm64", {}, {})
             self.assertTrue(absent["supported-slices"])
             self.assertFalse(any(value for key, value in absent.items()
