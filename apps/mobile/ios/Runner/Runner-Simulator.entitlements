@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- Local ad-hoc simulator identity only. Never a physical-device or
+         App Store team/profile, and never a shared Keychain group. -->
+    <key>application-identifier</key>
+    <string>NXSIMULATR.com.nexora.nexoraMobile</string>
+    <key>keychain-access-groups</key>
+    <array>
+        <string>NXSIMULATR.com.nexora.nexoraMobile</string>
+    </array>
+</dict>
+</plist>

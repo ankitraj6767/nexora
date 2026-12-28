@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Invoke only after the unchanged, unsigned simulator build in the same checkout.
+# Invoke only after the verified ad-hoc simulator build in the same checkout.
 # No App Store action, signing, account, external fixture, screenshot export, or diagnostic upload.
 set -euo pipefail
 umask 077
@@ -259,7 +259,7 @@ trap 'exit 143' TERM
 
 [[ "$(git rev-parse HEAD)" == "${GITHUB_SHA:?}" ]] || fail 'Simulator checkout is not the expected commit.'
 proof="$(phase built-app-fingerprint 25 "$tool_dir/verify.py" manifest "$app")" ||
-  fail 'Not the expected unsigned Runner.app.'
+  fail 'Not the expected simulator Runner.app.'
 test -n "$proof" || fail 'Missing app fingerprint.'
 
 # This private project contains only a blank test host and XCTRunner. It has no Runner target or packages.
@@ -272,8 +272,8 @@ NEXORA_SMOKE_OBSERVE_BUILD=1 phase isolated-xctest-build 180 xcodebuild -project
 plan="$(phase isolated-xctest-plan 15 "$tool_dir/verify.py" test-config "$private/DerivedData/Build/Products")" ||
   fail 'The generated XCUI runner is not isolated from the built app.'
 checked="$(phase built-app-retained 25 "$tool_dir/verify.py" manifest "$app")" ||
-  fail 'Could not fingerprint the unsigned Runner.app after the isolated test build.'
-[[ "$checked" == "$proof" ]] || fail 'The isolated test build changed the unsigned Runner.app.'
+  fail 'Could not fingerprint the simulator Runner.app after the isolated test build.'
+[[ "$checked" == "$proof" ]] || fail 'The isolated test build changed the simulator Runner.app.'
 
 # Start the fresh simulator only after the isolated build has finished. Do not
 # contend with CoreSimulator first-boot migration for the hosted runner's resources.
@@ -344,7 +344,7 @@ if ! NEXORA_SMOKE_OBSERVE_NATIVE=1 phase native-first-screen 145 xcodebuild test
   else
     printf '%s\n' 'iOS smoke partial result summary: unavailable' >&2
   fi
-  fail 'The unsigned app did not pass the first-screen UI test.'
+  fail 'The simulator app did not pass the first-screen UI test.'
 fi
 summary="$(phase native-result-read 20 xcrun xcresulttool get test-results summary --path "$private/result.xcresult")" ||
   fail 'Could not read the first-screen test result.'

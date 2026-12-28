@@ -8,6 +8,7 @@ import re
 import sys
 
 BUNDLE_ID = "com.nexora.nexoraMobile"
+SIMULATOR_APP_ID = "NXSIMULATR." + BUNDLE_ID
 IOS = "com.apple.CoreSimulator.SimRuntime.iOS-"
 TYPE = "com.apple.CoreSimulator.SimDeviceType.iPhone-"
 
@@ -66,6 +67,31 @@ def manifest(root):
             raise ValueError("Unexpected application entry")
         digest.update(json.dumps(entry, ensure_ascii=True).encode() + b"\n")
     return digest.hexdigest()
+
+
+def verify_simulator_signature(app_path, details_path, entitlements_path):
+    """Require the exact disposable simulator identity, never an Apple profile/certificate."""
+    app = Path(app_path).resolve(strict=True)
+    info = plistlib.loads((app / "Info.plist").read_bytes())
+    if (info.get("CFBundleIdentifier") != BUNDLE_ID
+            or info.get("CFBundleSupportedPlatforms") != ["iPhoneSimulator"]
+            or info.get("CFBundleExecutable") != "Runner"
+            or not (app / "Runner").is_file()
+            or (app / "embedded.mobileprovision").exists()
+            or (app / "embedded.provisionprofile").exists()):
+        raise ValueError("Unexpected simulator signature target")
+    details = Path(details_path).read_text(encoding="utf-8").splitlines()
+    for key, expected in (("Identifier", BUNDLE_ID), ("Signature", "adhoc"),
+                          ("TeamIdentifier", "not set")):
+        if [line for line in details if line.startswith(key + "=")] != [key + "=" + expected]:
+            raise ValueError("Unexpected simulator signature identity")
+    if any(line.startswith("Authority=") for line in details):
+        raise ValueError("Unexpected certificate in simulator signature")
+    entitlements = plistlib.loads(Path(entitlements_path).read_bytes())
+    if entitlements != {"application-identifier": SIMULATOR_APP_ID,
+                        "keychain-access-groups": [SIMULATOR_APP_ID]}:
+        raise ValueError("Unexpected simulator Keychain entitlement")
+    print("Exact ad-hoc simulator identity and own Keychain entitlement verified")
 
 
 def resolve_product(raw, root, runner=None):
@@ -232,6 +258,8 @@ def main():
         print(*choose_device(json.load(sys.stdin)))
     elif command == "manifest":
         print(manifest(sys.argv[2]))
+    elif command == "simulator-signature":
+        verify_simulator_signature(*sys.argv[2:])
     elif command == "boot-state":
         print(boot_state(json.load(sys.stdin), sys.argv[2]))
     elif command == "summary":

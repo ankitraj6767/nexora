@@ -344,6 +344,56 @@ class SmokeGuard(unittest.TestCase):
                 self.assertNotIn("failed assertion", output)
                 self.assertNotIn("private synthetic detail", output)
 
+    def test_simulator_signature_requires_exact_owned_identity_and_group(self):
+        app_id = "NXSIMULATR.com.nexora.nexoraMobile"
+        bundle = "com.nexora.nexoraMobile"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            app = root / "Runner.app"
+            app.mkdir()
+            (app / "Runner").write_bytes(b"synthetic executable")
+            info = app / "Info.plist"
+            details = root / "details.txt"
+            entitlements = root / "entitlements.plist"
+            exact_info = {"CFBundleIdentifier": bundle, "CFBundleExecutable": "Runner",
+                          "CFBundleSupportedPlatforms": ["iPhoneSimulator"]}
+            exact_details = f"Identifier={bundle}\nSignature=adhoc\nTeamIdentifier=not set\n"
+            exact_entitlements = {"application-identifier": app_id,
+                                  "keychain-access-groups": [app_id]}
+            def run(metadata=exact_info, signature=exact_details, rights=exact_entitlements,
+                    profile=False):
+                info.write_bytes(plistlib.dumps(metadata))
+                details.write_text(signature)
+                entitlements.write_bytes(plistlib.dumps(rights))
+                embedded = app / "embedded.mobileprovision"
+                if profile:
+                    embedded.write_text("synthetic profile")
+                elif embedded.exists():
+                    embedded.unlink()
+                return subprocess.run(
+                    ["python3", str(HERE / "verify.py"), "simulator-signature",
+                     str(app), str(details), str(entitlements)],
+                    capture_output=True, text=True,
+                )
+            valid = run()
+            self.assertEqual(valid.returncode, 0)
+            self.assertIn("Exact ad-hoc simulator identity", valid.stdout)
+            for result in (
+                run({**exact_info, "CFBundleSupportedPlatforms": ["iPhoneOS"]}),
+                run({**exact_info, "CFBundleIdentifier": "wrong.bundle"}),
+                run(signature=exact_details.replace("Signature=adhoc", "Signature=CMS")),
+                run(signature=exact_details.replace("TeamIdentifier=not set", "TeamIdentifier=wrong")),
+                run(signature=exact_details + "Authority=synthetic certificate\n"),
+                run(signature=exact_details + f"Identifier={bundle}\n"),
+                run(rights={"application-identifier": app_id}),
+                run(rights={**exact_entitlements, "keychain-access-groups": [app_id, "wrong.group"]}),
+                run(rights={**exact_entitlements, "application-identifier": "wrong.app"}),
+                run(rights={**exact_entitlements, "aps-environment": "development"}),
+                run(profile=True),
+            ):
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("Exact ad-hoc simulator identity", result.stdout)
+
     def test_failed_summary_is_not_success(self):
         result, _ = self.execute("summary-fail")
         self.assertNotEqual(result.returncode, 0)
