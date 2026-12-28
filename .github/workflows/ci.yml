@@ -1773,13 +1773,16 @@ jobs:
               -destination 'generic/platform=iOS Simulator' \
               "BUILD_DIR=$build_dir" build
           )
+          # The direct build retains Xcode\'s configuration-specific directory;
+          # Flutter normally copies it to the configuration-neutral path after building.
+          test -d "$build_dir/Debug-iphonesimulator/Runner.app"
 
       - name: Verify the exact ad-hoc simulator signature
         if: steps.probe.outputs.found == 'true'
         run: |
           set -euo pipefail
           umask 077
-          app=apps/mobile/build/ios/iphonesimulator/Runner.app
+          app=apps/mobile/build/ios/Debug-iphonesimulator/Runner.app
           proof=$(mktemp -d "${RUNNER_TEMP:?}/nexora-simulator-signature.XXXXXXXX")
           trap 'rm -rf -- "$proof"' EXIT
           codesign --verify --deep --strict "$app"
@@ -1793,7 +1796,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ios-simulator-app
-          path: apps/mobile/build/ios/iphonesimulator/Runner.app
+          path: apps/mobile/build/ios/Debug-iphonesimulator/Runner.app
           retention-days: 7
           if-no-files-found: error
 

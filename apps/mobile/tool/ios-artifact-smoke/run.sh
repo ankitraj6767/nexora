@@ -11,7 +11,7 @@ fi
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 tool_dir="$PWD"
 repo="$(git rev-parse --show-toplevel)"
-app="$repo/apps/mobile/build/ios/iphonesimulator/Runner.app"
+app="$repo/apps/mobile/build/ios/Debug-iphonesimulator/Runner.app"
 private="$(mktemp -d "${RUNNER_TEMP:?}/nexora-first-screen.XXXXXXXX")"
 device=''
 # Leave time for bounded teardown before GitHub's eleven-minute timeout.

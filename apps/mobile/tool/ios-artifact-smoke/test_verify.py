@@ -62,7 +62,7 @@ elif tool == "xcrun":
             sys.exit(1)
     elif args[:2] == ["simctl", "install"]:
         assert args[2] == device
-        src = repo / "apps/mobile/build/ios/iphonesimulator/Runner.app"
+        src = repo / "apps/mobile/build/ios/Debug-iphonesimulator/Runner.app"
         assert Path(args[3]) == src
         installed = repo / "installed/Runner.app"
         shutil.copytree(src, installed)
@@ -135,7 +135,7 @@ class SmokeGuard(unittest.TestCase):
             dest = self.tools / name
             shutil.copyfile(HERE / name, dest)
             dest.chmod(0o755)
-        self.app = self.repo / "apps/mobile/build/ios/iphonesimulator/Runner.app"
+        self.app = self.repo / "apps/mobile/build/ios/Debug-iphonesimulator/Runner.app"
         (self.app / "Frameworks/App.framework").mkdir(parents=True)
         (self.app / "Info.plist").write_bytes(plistlib.dumps({
             "CFBundleIdentifier": "com.nexora.nexoraMobile", "CFBundleExecutable": "Runner"
