@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { loadOwnedPostMedia } from './actions';
+import { isUuid } from './post-receipt';
 import {
   activeOwnedThumbnail,
   nextOwnedThumbnailExpiry,
@@ -20,11 +21,13 @@ function label(choice: OwnedMediaChoice): string {
 /** A read-only chooser for the creator's own READY, unused assets. Unselecting never deletes an upload. */
 export function OwnedMediaPicker({
   selected,
+  owner,
   max,
   onChange,
   disabled = false,
 }: {
   selected: readonly OwnedMediaChoice[];
+  owner?: string;
   max: number;
   onChange: (value: OwnedMediaChoice[]) => void;
   disabled?: boolean;
@@ -36,8 +39,37 @@ export function OwnedMediaPicker({
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [previewRevision, setPreviewRevision] = useState(0);
+  const [libraryOwner, setLibraryOwner] = useState(owner);
+  const scope = useRef({ owner, generation: 0 });
+  if (scope.current.owner !== owner)
+    scope.current = { owner, generation: scope.current.generation + 1 };
+  const generation = scope.current.generation;
+  const mounted = useRef(true);
   useEffect(() => {
-    if (!open) return;
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const scopeMatches = () =>
+    mounted.current && scope.current.owner === owner && scope.current.generation === generation;
+  const currentOpen = isUuid(owner) && libraryOwner === owner && open;
+  const latestLibrary = useRef<{ open: boolean; choices: readonly OwnedMediaChoice[] }>({
+    open: false,
+    choices: [],
+  });
+  latestLibrary.current = { open: currentOpen, choices: currentOpen ? choices : [] };
+  useEffect(() => {
+    setLibraryOwner(owner);
+    setOpen(false);
+    setChoices([]);
+    setNextCursor(null);
+    setLoaded(false);
+    setError(null);
+    setLoading(false);
+  }, [owner]);
+  useEffect(() => {
+    if (!currentOpen) return;
     const now = Date.now(),
       next = nextOwnedThumbnailExpiry(choices, now);
     if (next === null) return;
@@ -46,14 +78,26 @@ export function OwnedMediaPicker({
       Math.min(next - now, 2147483647),
     );
     return () => clearTimeout(timer);
-  }, [open, choices, previewRevision]);
-  const loadingGate = useRef(false);
-  const selectionScope = useRef({ selected, disabled });
-  selectionScope.current = { selected, disabled };
+  }, [currentOpen, choices, previewRevision]);
+  const loadingGate = useRef<number | null>(null);
+  // The parent keys the Composer by actor. If a picker is ever reused across owners while
+  // the same selected array remains, keep that local draft intact but do not show or mix it.
+  const selectionOwner = useRef({ owner, selected });
+  if (selectionOwner.current.selected !== selected) selectionOwner.current = { owner, selected };
+  const selectionCurrent = selectionOwner.current.owner === owner;
+  const selectionScope = useRef({ selected, disabled, owner });
+  selectionScope.current = { selected, disabled, owner };
   function commitSelection(next: OwnedMediaChoice[]) {
-    if (disabled || selectionScope.current.disabled || selectionScope.current.selected !== selected)
+    if (
+      !scopeMatches() ||
+      !selectionCurrent ||
+      disabled ||
+      selectionScope.current.disabled ||
+      selectionScope.current.owner !== owner ||
+      selectionScope.current.selected !== selected
+    )
       return;
-    selectionScope.current = { selected: next, disabled };
+    selectionScope.current = { selected: next, disabled, owner };
     onChange(next);
   }
   function move(assetId: string, offset: -1 | 1) {
@@ -70,12 +114,21 @@ export function OwnedMediaPicker({
   }
 
   async function load(cursor: string | null, replace: boolean) {
-    if (loadingGate.current) return;
-    loadingGate.current = true;
+    if (!scopeMatches() || !isUuid(owner) || disabled || loadingGate.current === generation) return;
+    loadingGate.current = generation;
     setLoading(true);
     setError(null);
     try {
-      const result = await loadOwnedPostMedia(cursor);
+      const result = await loadOwnedPostMedia(owner, cursor);
+      if (!scopeMatches()) return;
+      if (result.retired || (result.page && result.ownerId !== owner)) {
+        latestLibrary.current = { ...latestLibrary.current, choices: [] };
+        setChoices([]);
+        setNextCursor(null);
+        setLoaded(false);
+        setError(result.error ?? 'Your media library identity could not be confirmed.');
+        return;
+      }
       if (!result.page) {
         setError(result.error ?? 'We could not confirm your media library.');
         return;
@@ -90,15 +143,30 @@ export function OwnedMediaPicker({
       setNextCursor(page.nextCursor);
       setLoaded(true);
     } catch {
-      setError('We could not reach your media library. Your selections are still here.');
+      if (scopeMatches()) {
+        latestLibrary.current = { ...latestLibrary.current, choices: [] };
+        setChoices([]);
+        setNextCursor(null);
+        setLoaded(false);
+        setError('We could not reach your media library. Your selections are still here.');
+      }
     } finally {
-      loadingGate.current = false;
-      setLoading(false);
+      if (scopeMatches()) {
+        loadingGate.current = null;
+        setLoading(false);
+      }
     }
   }
 
-  function toggle(choice: OwnedMediaChoice) {
-    if (disabled) return;
+  function toggle(choice: OwnedMediaChoice, fromLibrary = false) {
+    if (
+      disabled ||
+      !scopeMatches() ||
+      !selectionCurrent ||
+      (fromLibrary &&
+        (!latestLibrary.current.open || !latestLibrary.current.choices.includes(choice)))
+    )
+      return;
     if (selected.some((item) => item.assetId === choice.assetId)) {
       commitSelection(selected.filter((item) => item.assetId !== choice.assetId));
     } else if (selected.length < max) {
@@ -109,9 +177,15 @@ export function OwnedMediaPicker({
   return (
     <fieldset className="space-y-8" disabled={disabled}>
       <legend className="nx-label">
-        Media attachments ({selected.length}/{max})
+        Media attachments{' '}
+        {selectionCurrent ? `(${selected.length}/${max})` : '(draft needs review)'}
       </legend>
-      {selected.length > 0 ? (
+      {!selectionCurrent ? (
+        <p className="text-sm text-text-muted">
+          The previous draft is retained. Reopen your current composer before selecting media.
+        </p>
+      ) : null}
+      {selectionCurrent && selected.length > 0 ? (
         <ul className="flex flex-wrap gap-8" aria-label="Selected media">
           {selected.map((choice, index) => (
             <li
@@ -155,13 +229,15 @@ export function OwnedMediaPicker({
         <button
           type="button"
           className="nx-btn-secondary"
-          aria-expanded={open}
+          aria-expanded={currentOpen}
+          disabled={!isUuid(owner)}
           onClick={() => {
-            setOpen(!open);
-            if (!open && !loaded) void load(null, true);
+            if (!scopeMatches()) return;
+            setOpen(!currentOpen);
+            if (!currentOpen && !loaded) void load(null, true);
           }}
         >
-          {open ? 'Close media picker' : 'Choose media from library'}
+          {currentOpen ? 'Close media picker' : 'Choose media from library'}
         </button>
         <Link
           href="/library"
@@ -172,7 +248,12 @@ export function OwnedMediaPicker({
           Open media library
         </Link>
       </div>
-      {open ? (
+      {!isUuid(owner) ? (
+        <p className="text-sm text-text-muted">
+          Your current library identity needs verification. Your draft choices are retained.
+        </p>
+      ) : null}
+      {currentOpen ? (
         <div className="space-y-8 rounded-md border border-border p-12">
           <p className="text-sm text-text-muted">
             Choose from your ready, unused images, videos and GIFs. Removing a selection does not
@@ -202,7 +283,8 @@ export function OwnedMediaPicker({
             >
               {choices.map((choice) => {
                 const thumbnail = activeOwnedThumbnail(choice);
-                const checked = selected.some((item) => item.assetId === choice.assetId);
+                const checked =
+                  selectionCurrent && selected.some((item) => item.assetId === choice.assetId);
                 return (
                   <li key={choice.assetId}>
                     <label className="flex h-full cursor-pointer flex-col gap-4 rounded-md border border-border p-4">
@@ -223,8 +305,8 @@ export function OwnedMediaPicker({
                         <input
                           type="checkbox"
                           checked={checked}
-                          disabled={!checked && selected.length >= max}
-                          onChange={() => toggle(choice)}
+                          disabled={!selectionCurrent || (!checked && selected.length >= max)}
+                          onChange={() => toggle(choice, true)}
                         />
                         <span className="line-clamp-2">{label(choice)}</span>
                       </span>

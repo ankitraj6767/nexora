@@ -4,6 +4,7 @@ import { Children, isValidElement, type ReactElement, type ReactNode } from 'rea
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
 import ts from 'typescript';
 import { beforeEach, expect, it, vi } from 'vitest';
+import { isUuid } from './post-receipt';
 import * as mediaHelpers from './owned-media';
 import type { OwnedMediaChoice, OwnedMediaPage } from './owned-media';
 
@@ -19,8 +20,15 @@ type Props = {
   'aria-label'?: string;
 };
 
+const OWNER = '00000000-0000-4000-8000-000000000001';
+const OTHER = '00000000-0000-4000-8000-000000000002';
 const loadPage =
-  vi.fn<(cursor: string | null) => Promise<{ page?: OwnedMediaPage; error?: string }>>();
+  vi.fn<
+    (
+      owner: string,
+      cursor: string | null,
+    ) => Promise<{ page?: OwnedMediaPage; ownerId?: string; error?: string; retired?: true }>
+  >();
 const image: OwnedMediaChoice = {
   assetId: '00000000-0000-4000-8000-000000000010',
   kind: 'IMAGE',
@@ -66,6 +74,7 @@ function fixture(max = 2) {
   let at = 0;
   let selected: OwnedMediaChoice[] = [];
   let disabled = false;
+  let owner: string | undefined = OWNER;
   const hooks: unknown[] = [];
   const effects: (() => void)[] = [];
   const dependencies: Record<string, unknown> = {
@@ -73,6 +82,7 @@ function fixture(max = 2) {
     'next/link': 'a',
     './actions': { loadOwnedPostMedia: loadPage },
     './owned-media': mediaHelpers,
+    './post-receipt': { isUuid },
     react: {
       useState: (initial: unknown) => {
         const slot = at++;
@@ -118,6 +128,7 @@ function fixture(max = 2) {
     const nodes = elements(
       compiled.OwnedMediaPicker({
         selected,
+        owner,
         max,
         disabled,
         onChange: (value) => {
@@ -145,6 +156,9 @@ function fixture(max = 2) {
   }
   return {
     render,
+    setOwner(next: string | undefined) {
+      owner = next;
+    },
     block() {
       disabled = true;
     },
@@ -155,17 +169,23 @@ beforeEach(() => vi.resetAllMocks());
 
 it('loads only read-only owner pages, selects ordered files across pages, enforces the cap and never deletes on remove', async () => {
   const picker = fixture();
-  loadPage.mockResolvedValueOnce({ page: { choices: [image], nextCursor: 'older-page' } });
+  loadPage.mockResolvedValueOnce({
+    ownerId: OWNER,
+    page: { choices: [image], nextCursor: 'older-page' },
+  });
   picker.render().click('Choose media from library');
   await settle();
-  expect(loadPage).toHaveBeenCalledExactlyOnceWith(null);
+  expect(loadPage).toHaveBeenCalledExactlyOnceWith(OWNER, null);
   picker.render().choose(0);
   expect(picker.render().selected).toEqual([image]);
 
-  loadPage.mockResolvedValueOnce({ page: { choices: [video, gif], nextCursor: null } });
+  loadPage.mockResolvedValueOnce({
+    ownerId: OWNER,
+    page: { choices: [video, gif], nextCursor: null },
+  });
   picker.render().click('Load older uploads');
   await settle();
-  expect(loadPage).toHaveBeenNthCalledWith(2, 'older-page');
+  expect(loadPage).toHaveBeenNthCalledWith(2, OWNER, 'older-page');
   picker.render().choose(1);
   expect(picker.render().selected).toEqual([image, video]);
   expect(picker.render().checkboxes[2]?.props.disabled).toBe(true);
@@ -182,7 +202,7 @@ it('loads only read-only owner pages, selects ordered files across pages, enforc
 
 it('keeps the chosen asset when refreshing a media page fails', async () => {
   const picker = fixture();
-  loadPage.mockResolvedValueOnce({ page: { choices: [image], nextCursor: null } });
+  loadPage.mockResolvedValueOnce({ ownerId: OWNER, page: { choices: [image], nextCursor: null } });
   picker.render().click('Choose media from library');
   await settle();
   picker.render().choose(0);
@@ -196,7 +216,10 @@ it('keeps the chosen asset when refreshing a media page fails', async () => {
 
 it('explicitly reorders attachments without reads, uploads or removals and rejects stale controls', async () => {
   const picker = fixture(3);
-  loadPage.mockResolvedValueOnce({ page: { choices: [image, video, gif], nextCursor: null } });
+  loadPage.mockResolvedValueOnce({
+    ownerId: OWNER,
+    page: { choices: [image, video, gif], nextCursor: null },
+  });
   picker.render().click('Choose media from library');
   await settle();
   picker.render().choose(0);
@@ -222,7 +245,7 @@ it('explicitly reorders attachments without reads, uploads or removals and rejec
   picker.render();
   current.click('Move attachment 1 later');
   expect(picker.render().selected).toEqual([gif, image, video]);
-  expect(loadPage).toHaveBeenCalledExactlyOnceWith(null);
+  expect(loadPage).toHaveBeenCalledExactlyOnceWith(OWNER, null);
 });
 
 it('expired preview retires on timer without removing selected owner asset or reloading library', async () => {
@@ -235,7 +258,10 @@ it('expired preview retires on timer without removing selected owner asset or re
       thumbnail: 'https://storage.example.test/synthetic',
       thumbnailExpiresAt: '2026-12-25T12:00:01Z',
     };
-    loadPage.mockResolvedValueOnce({ page: { choices: [choice], nextCursor: null } });
+    loadPage.mockResolvedValueOnce({
+      ownerId: OWNER,
+      page: { choices: [choice], nextCursor: null },
+    });
     picker.render().click('Choose media from library');
     await settle();
     expect(picker.render().nodes.some((node) => node.type === 'img')).toBe(true);
@@ -246,8 +272,66 @@ it('expired preview retires on timer without removing selected owner asset or re
     expect(vi.getTimerCount()).toBe(0);
     expect(picker.render().nodes.some((node) => node.type === 'img')).toBe(false);
     expect(picker.render().selected).toEqual([choice]);
-    expect(loadPage).toHaveBeenCalledExactlyOnceWith(null);
+    expect(loadPage).toHaveBeenCalledExactlyOnceWith(OWNER, null);
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('retired owner and late page response cannot expose choices, replace newer page or mutate retained draft', async () => {
+  const picker = fixture();
+  loadPage.mockResolvedValueOnce({
+    ownerId: OWNER,
+    page: { choices: [image], nextCursor: 'older-page' },
+  });
+  picker.render().click('Choose media from library');
+  await settle();
+  picker.render().choose(0);
+  const prior = picker.render();
+  let complete!: (value: { ownerId: string; page: OwnedMediaPage }) => void;
+  loadPage.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        complete = resolve;
+      }),
+  );
+  prior.click('Load older uploads');
+  picker.setOwner(OTHER);
+  picker.render();
+  expect(picker.render().checkboxes).toHaveLength(0);
+  expect(picker.render().nodes.some((node) => node.props['aria-label'] === 'Selected media')).toBe(
+    false,
+  );
+  prior.choose(0);
+  expect(picker.render().selected).toEqual([image]);
+  loadPage.mockResolvedValueOnce({ ownerId: OTHER, page: { choices: [gif], nextCursor: null } });
+  picker.render().click('Choose media from library');
+  await settle();
+  expect(picker.render().checkboxes).toHaveLength(1);
+  expect(picker.render().checkboxes[0]?.props.disabled).toBe(true);
+  picker.render().choose(0);
+  expect(picker.render().selected).toEqual([image]);
+  complete({ ownerId: OWNER, page: { choices: [image, video], nextCursor: null } });
+  await settle();
+  expect(picker.render().checkboxes).toHaveLength(1);
+  expect(picker.render().selected).toEqual([image]);
+  expect(loadPage).toHaveBeenNthCalledWith(3, OTHER, null);
+});
+it('same owner identity unconfirmed retires library rows while preserving selected draft', async () => {
+  const picker = fixture();
+  loadPage.mockResolvedValueOnce({
+    ownerId: OWNER,
+    page: { choices: [image, video], nextCursor: null },
+  });
+  picker.render().click('Choose media from library');
+  await settle();
+  picker.render().choose(0);
+  const prior = picker.render();
+  loadPage.mockResolvedValueOnce({ retired: true, error: 'Identity changed' });
+  prior.click('Refresh media choices');
+  await settle();
+  expect(picker.render().checkboxes).toHaveLength(0);
+  prior.choose(1);
+  expect(picker.render().selected).toEqual([image]);
+  expect(picker.render().error).toBe('Identity changed');
 });

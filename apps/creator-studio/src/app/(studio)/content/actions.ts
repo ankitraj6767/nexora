@@ -62,15 +62,43 @@ async function readOwnedPage(cursor: string | null): Promise<OwnedMediaPage | nu
   );
 }
 
-export async function loadOwnedPostMedia(cursor: string | null = null): Promise<{
+export async function loadOwnedPostMedia(
+  owner: string,
+  cursor: string | null = null,
+): Promise<{
   page?: OwnedMediaPage;
+  ownerId?: string;
   error?: string;
+  retired?: true;
 }> {
+  if (!isUuid(owner))
+    return { error: 'Your media library identity could not be confirmed.', retired: true };
   if (!validLibraryCursor(cursor))
     return { error: 'That library page is unavailable. Start from the newest uploads.' };
   try {
+    const actor = ownAuthorId(
+      await api<unknown>('/api/v1/users/me', {
+        method: 'GET',
+        cache: 'no-store',
+        expectedStatus: 200,
+      }),
+    );
+    if (actor !== owner)
+      return {
+        error: 'Your account changed. Open the current media library again.',
+        retired: true,
+      };
+  } catch {
+    return {
+      error: 'Your media library identity could not be confirmed. Your draft is still here.',
+      retired: true,
+    };
+  }
+  try {
     const page = await readOwnedPage(cursor);
-    return page ? { page } : { error: 'We could not confirm this media library page.' };
+    return page
+      ? { page, ownerId: owner }
+      : { error: 'We could not confirm this media library page.' };
   } catch (error) {
     return {
       error: error instanceof ApiError ? error.readable : 'We could not reach your media library.',

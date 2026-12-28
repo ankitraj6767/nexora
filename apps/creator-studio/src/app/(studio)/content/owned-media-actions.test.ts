@@ -87,21 +87,25 @@ describe('owner-only library selection', () => {
         ],
       },
     };
-    vi.mocked(api).mockResolvedValueOnce({
-      items: [
-        image,
-        { ...row(OTHER), attachedToType: 'POST', attachedToId: POST },
-        row(OTHER, 'IMAGE', 'PROCESSING'),
-        row(OTHER, 'IMAGE', 'REJECTED'),
-        row(OTHER, 'AUDIO'),
-        row('not-a-uuid'),
-        row(VIDEO, 'VIDEO'),
-        row(IMAGE),
-      ],
-      nextCursor: 'older-page',
-    });
-    const result = await loadOwnedPostMedia();
-    expect(api).toHaveBeenCalledExactlyOnceWith('/api/v1/media/mine?limit=48', read);
+    vi.mocked(api)
+      .mockResolvedValueOnce(profile)
+      .mockResolvedValueOnce({
+        items: [
+          image,
+          { ...row(OTHER), attachedToType: 'POST', attachedToId: POST },
+          row(OTHER, 'IMAGE', 'PROCESSING'),
+          row(OTHER, 'IMAGE', 'REJECTED'),
+          row(OTHER, 'AUDIO'),
+          row('not-a-uuid'),
+          row(VIDEO, 'VIDEO'),
+          row(IMAGE),
+        ],
+        nextCursor: 'older-page',
+      });
+    const result = await loadOwnedPostMedia(USER);
+    expect(api).toHaveBeenNthCalledWith(1, '/api/v1/users/me', read);
+    expect(api).toHaveBeenNthCalledWith(2, '/api/v1/media/mine?limit=48', read);
+    expect(result.ownerId).toBe(USER);
     expect(result.page?.choices).toEqual([
       {
         assetId: IMAGE,
@@ -118,22 +122,19 @@ describe('owner-only library selection', () => {
   });
 
   it('passes a signed library cursor through a bounded read, not a client-selected owner', async () => {
-    vi.mocked(api).mockResolvedValueOnce(olderPage);
-    expect((await loadOwnedPostMedia('older-page')).page?.choices[0]?.sourceCursor).toBe(
+    vi.mocked(api).mockResolvedValueOnce(profile).mockResolvedValueOnce(olderPage);
+    expect((await loadOwnedPostMedia(USER, 'older-page')).page?.choices[0]?.sourceCursor).toBe(
       'older-page',
     );
-    expect(api).toHaveBeenCalledExactlyOnceWith(
-      '/api/v1/media/mine?limit=48&cursor=older-page',
-      read,
-    );
+    expect(api).toHaveBeenNthCalledWith(2, '/api/v1/media/mine?limit=48&cursor=older-page', read);
     expect(
       parseOwnedMediaPage({ ...olderPage, nextCursor: 'older-page' }, 'older-page'),
     ).toBeNull();
   });
 
   it('does not request an empty or unbounded cursor', async () => {
-    expect((await loadOwnedPostMedia('')).error).toBeTruthy();
-    expect((await loadOwnedPostMedia('x'.repeat(4097))).error).toBeTruthy();
+    expect((await loadOwnedPostMedia(USER, '')).error).toBeTruthy();
+    expect((await loadOwnedPostMedia(USER, 'x'.repeat(4097))).error).toBeTruthy();
     expect(api).not.toHaveBeenCalled();
   });
 });
@@ -334,4 +335,19 @@ it('exact current native thumbnail kind, static MIME, expiry and safe URL; inval
   expect(pick('VIDEO', [good])?.thumbnail).toBeUndefined();
   expect(pick('VIDEO', [{ ...good, variant: 'POSTER' }])?.thumbnail).toBe(good.url);
   expect(pick('IMAGE', [{ ...good, variant: 'POSTER' }])?.thumbnail).toBeUndefined();
+});
+
+it('media page read requires exact current draft actor; changed or unconfirmed identity retires without media query', async () => {
+  expect((await loadOwnedPostMedia('not-a-uuid')).retired).toBe(true);
+  expect(api).not.toHaveBeenCalled();
+  for (const actor of [
+    { ...profile, userId: OTHER },
+    { ...profile, isSelf: false },
+    { userId: USER },
+  ]) {
+    vi.mocked(api).mockResolvedValueOnce(actor);
+    expect((await loadOwnedPostMedia(USER, 'older-page')).retired).toBe(true);
+  }
+  expect(api).toHaveBeenCalledTimes(3);
+  expect(vi.mocked(api).mock.calls.every(([path]) => path === '/api/v1/users/me')).toBe(true);
 });

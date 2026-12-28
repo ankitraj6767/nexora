@@ -600,6 +600,7 @@ export function Composer({
       {mediaMax > 0 || selectedMedia.length > 0 ? (
         <OwnedMediaPicker
           key={pickerEpoch}
+          owner={draftOwner}
           selected={selectedMedia}
           max={mediaMax}
           onChange={setSelectedMedia}
