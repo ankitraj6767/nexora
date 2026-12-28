@@ -2,12 +2,14 @@ import { readFileSync } from 'node:fs';
 import { compileFunction } from 'node:vm';
 import { Children, isValidElement, type ReactElement, type ReactNode } from 'react';
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
+import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, api } from '@/lib/api';
 import { createPost, type ComposerState } from './actions';
 import * as scheduleCopy from './schedule-copy';
 import * as storageHelpers from './draft-storage';
+import * as previewHelpers from './draft-preview';
 import * as placeHelpers from './place-draft';
 import * as privacyHelpers from './post-privacy';
 import * as pollHelpers from './poll-draft';
@@ -143,6 +145,7 @@ function fixture(owner?: string, storage?: Storage) {
     './poll-draft': pollHelpers,
     './post-privacy': privacyHelpers,
     './place-draft': placeHelpers,
+    './draft-preview': previewHelpers,
     './draft-storage': { ...storageHelpers, tabDraftStorage: () => storage ?? null },
     './useComposerSuggestions': {
       useComposerSuggestions: () => ({
@@ -211,6 +214,14 @@ function fixture(owner?: string, storage?: Storage) {
     };
     return {
       beginSubmit,
+      previewToggle: () =>
+        nodes
+          .find(
+            ({ props }) =>
+              props.children === 'Preview draft' || props.children === 'Close draft preview',
+          )
+          ?.props.onClick?.(),
+      previewContent: nodes.find(({ props }) => props.id === 'composer-draft-preview'),
       place: nodes.find(({ props }) => props.name === 'postLocationName')?.props.value,
       enterPlace: (value: string) =>
         nodes
@@ -764,4 +775,28 @@ it('typed place label is optional, owner-persisted and invalid over-limit blocks
   restored.render().removePlace();
   expect(restored.render().place).toBeUndefined();
   expect(restored.render().submitDisabled).toBe(false);
+});
+
+it('explicit local preview shows current intent without submitting or fetching media and closes deliberately', () => {
+  const f = fixture(ACCOUNT_ID, tabStorage());
+  f.render().enter('Synthetic private preview');
+  f.render().choose('PRIVATE');
+  f.render().enterPlace('Synthetic plaza');
+  f.render().reply('NO_ONE');
+  f.render().reshare(false);
+  expect(f.render().previewContent).toBeUndefined();
+  f.render().previewToggle();
+  const node = f.render().previewContent;
+  if (!node) throw Error('preview missing');
+  const html = renderToStaticMarkup(node);
+  expect(html).toContain('Synthetic private preview');
+  expect(html).toContain('Only me');
+  expect(html).toContain('Synthetic plaza');
+  expect(html).toContain('No other people');
+  expect(html).toContain('Not allowed');
+  expect(html).toContain('Nothing is published');
+  expect(api).not.toHaveBeenCalled();
+  f.render().previewToggle();
+  expect(f.render().previewContent).toBeUndefined();
+  expect(f.render().postBody).toBe('Synthetic private preview');
 });

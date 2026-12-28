@@ -5,6 +5,7 @@ import { useActionState, useCallback, useEffect, useRef, useState } from 'react'
 import { createPost, type ComposerState } from './actions';
 import { OwnedMediaPicker } from './OwnedMediaPicker';
 import { useComposerSuggestions } from './useComposerSuggestions';
+import { draftPreview } from './draft-preview';
 import { finalizedPlaceName } from './place-draft';
 import {
   checkedPrivacy,
@@ -97,6 +98,7 @@ export function Composer({
   const [poll, setPoll] = useState<PollDraft | null>(null);
   const [privacy, setPrivacy] = useState<PostPrivacy | null>(null);
   const [placeName, setPlaceName] = useState('');
+  const [previewOpen, setPreviewOpen] = useState(false);
   const validPlace = finalizedPlaceName(placeName) !== null;
   const selectedPrivacy = privacy ?? DEFAULT_PRIVACY;
   const [pickerEpoch, setPickerEpoch] = useState('draft');
@@ -168,6 +170,31 @@ export function Composer({
     (schedule && !scheduleInstant) ||
     (reviewRequired && !readbackChecked);
 
+  const preview = previewOpen
+    ? draftPreview({
+        body,
+        identity: asPage
+          ? (pages.find((page) => page.pageId === authorPageId)?.name ??
+            'Publishing page needs review')
+          : storageKey
+            ? 'Personal account'
+            : 'Personal account needs verification',
+        audience: asPage
+          ? 'Public (page post)'
+          : (AUDIENCE_OPTIONS.find((option) => option.value === audience)?.label ??
+            'Audience needs review'),
+        asPage,
+        scheduling,
+        scheduleInstant,
+        selected: selectedMedia,
+        poll,
+        pollLimit,
+        privacy: selectedPrivacy,
+        placeName,
+        blocked,
+      })
+    : null;
+
   useEffect(() => {
     if (!storageKey) return;
     const result = readDraft(tabDraftStorage(), storageKey);
@@ -229,6 +256,7 @@ export function Composer({
         setPoll(null);
         setPrivacy(null);
         setPlaceName('');
+        setPreviewOpen(false);
         setSelectedMedia([]);
         setPickerEpoch(state.createdId);
         setAudience('PUBLIC');
@@ -302,6 +330,7 @@ export function Composer({
     setPoll(null);
     setPrivacy(null);
     setPlaceName('');
+    setPreviewOpen(false);
     setAudience('PUBLIC');
     setAuthorPageId('');
     setScheduling(false);
@@ -884,11 +913,110 @@ export function Composer({
             </button>
           </div>
         ) : null}
+        <button
+          type="button"
+          className="nx-btn-secondary"
+          disabled={!ready || invalidDraft}
+          aria-expanded={previewOpen}
+          aria-controls="composer-draft-preview"
+          onClick={() => setPreviewOpen(!previewOpen)}
+        >
+          {previewOpen ? 'Close draft preview' : 'Preview draft'}
+        </button>
         <button type="submit" className="nx-btn-primary ml-auto" disabled={blocked}>
           {pending ? (schedule ? 'Scheduling…' : 'Posting…') : schedule ? 'Schedule' : 'Post'}
         </button>
       </div>
 
+      {preview ? (
+        <section
+          id="composer-draft-preview"
+          aria-labelledby="composer-preview-title"
+          className="space-y-8 rounded-md border border-border bg-surface-raised p-16"
+        >
+          <h2 id="composer-preview-title" className="text-base font-semibold text-text">
+            Draft preview
+          </h2>
+          <p className="text-xs text-text-muted">
+            This is a local review of your current draft, not the final public post. Nothing is
+            published or uploaded by previewing.
+          </p>
+          <dl className="grid gap-8 text-sm sm:grid-cols-2">
+            <div>
+              <dt className="text-text-muted">Publishing as</dt>
+              <dd>{preview.identity}</dd>
+            </div>
+            <div>
+              <dt className="text-text-muted">Audience</dt>
+              <dd>{preview.audience}</dd>
+            </div>
+            <div>
+              <dt className="text-text-muted">Timing</dt>
+              <dd>{preview.timing}</dd>
+            </div>
+            <div>
+              <dt className="text-text-muted">Replies</dt>
+              <dd>{preview.reply}</dd>
+            </div>
+            <div>
+              <dt className="text-text-muted">Resharing</dt>
+              <dd>{preview.sharing}</dd>
+            </div>
+            {preview.place ? (
+              <div>
+                <dt className="text-text-muted">Place name</dt>
+                <dd className="break-words">{preview.place}</dd>
+              </div>
+            ) : null}
+          </dl>
+          {preview.body ? (
+            <p className="whitespace-pre-wrap break-words text-base text-text">{preview.body}</p>
+          ) : (
+            <p className="text-sm text-text-muted">No caption entered.</p>
+          )}
+          {preview.attachments.length ? (
+            <div>
+              <p className="nx-label">Selected attachments in order</p>
+              <ol className="list-decimal space-y-4 pl-24">
+                {preview.attachments.map((attachment, index) => (
+                  <li key={index} className="break-words">
+                    {attachment.label}
+                    {attachment.altText ? ' · ' + attachment.altText : ''}
+                  </li>
+                ))}
+              </ol>
+              <p className="text-xs text-text-muted">Attachment labels only. No media fetched.</p>
+            </div>
+          ) : null}
+          {preview.poll ? (
+            <div>
+              <p className="nx-label">
+                Poll · {preview.poll.multipleChoice ? 'Multiple choices' : 'Single choice'}
+              </p>
+              {preview.poll.question ? (
+                <p className="break-words">{preview.poll.question}</p>
+              ) : null}
+              <ol className="list-decimal space-y-4 pl-24">
+                {preview.poll.options.map((option, index) => (
+                  <li key={index} className="break-words">
+                    {option}
+                  </li>
+                ))}
+              </ol>
+              <p className="text-xs text-text-muted">
+                Voting duration: {preview.poll.durationSeconds} seconds
+              </p>
+            </div>
+          ) : preview.pollIncomplete ? (
+            <p className="text-sm text-text-muted">Poll options need review.</p>
+          ) : null}
+          {preview.blocked ? (
+            <p className="text-sm text-text-muted">
+              This draft is not ready to publish. Review the composer before continuing.
+            </p>
+          ) : null}
+        </section>
+      ) : null}
       {schedule ? (
         <div id="composer-schedule" className="flex flex-wrap items-end gap-8">
           <div>
