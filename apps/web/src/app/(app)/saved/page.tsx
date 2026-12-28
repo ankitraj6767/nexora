@@ -5,6 +5,7 @@ import { getViewer } from '@/lib/viewer';
 import { PostCard } from '../PostCard';
 import { UnsaveButton } from './UnsaveButton';
 import { SavedOwnerScope } from './SavedOwnerScope';
+import { SavedCollectionRenameScope } from './SavedCollectionRenameScope';
 import { readSavedPage, savedOwner, type SavedCollection } from '@/lib/saved-page';
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -59,13 +60,8 @@ export default async function SavedPage({
       }).toString()}`
     : null;
 
-  const content = (
+  const listContent = (
     <div className="space-y-16">
-      <header>
-        <h1 className="text-xl">{t('saved.title')}</h1>
-        <p className="mt-4 text-sm text-text-muted">{t('saved.lead')}</p>
-      </header>
-
       {showCollections ? (
         <>
           <nav aria-label={t('saved.collections')} className="flex flex-wrap gap-8">
@@ -186,6 +182,26 @@ export default async function SavedPage({
       ) : page && page.items.length > 0 ? (
         <p className="pb-32 text-center text-sm text-text-muted">{t('saved.end')}</p>
       ) : null}
+    </div>
+  );
+  const content = (
+    <div className="space-y-16">
+      <header>
+        <h1 className="text-xl">{t('saved.title')}</h1>
+        <p className="mt-4 text-sm text-text-muted">{t('saved.lead')}</p>
+      </header>
+      {read.kind === 'ready' && viewerId && collection ? (
+        <SavedCollectionRenameScope
+          key={`${viewerId}:${collection}`}
+          viewerId={viewerId}
+          from={collection}
+          names={namedCollections.map((row) => row.name)}
+        >
+          {listContent}
+        </SavedCollectionRenameScope>
+      ) : (
+        listContent
+      )}
     </div>
   );
   return viewerId ? (

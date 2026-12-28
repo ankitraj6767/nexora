@@ -1,6 +1,8 @@
 import { api, ApiError } from './api';
 import { canonicalInboxBefore, canonicalInboxCursor } from './inbox-navigation';
 import type { PostView, ProfileView } from './types';
+import { savedCollectionName } from './saved-collection-name';
+export { savedCollectionName } from './saved-collection-name';
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 export function savedOwner(value: unknown): value is string {
   return typeof value === 'string' && UUID.test(value);
@@ -9,34 +11,6 @@ const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 const count = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
-function javaBlank(value: string): boolean {
-  return Array.from(value).every((char) => {
-    const c = char.charCodeAt(0);
-    return (
-      (c >= 9 && c <= 13) ||
-      (c >= 28 && c <= 32) ||
-      c === 0x1680 ||
-      (c >= 0x2000 && c <= 0x2006) ||
-      (c >= 0x2008 && c <= 0x200a) ||
-      c === 0x2028 ||
-      c === 0x2029 ||
-      c === 0x205f ||
-      c === 0x3000
-    );
-  });
-}
-/** Native collection labels preserve case and Java trim, and the URL's explicit empty value is
- * the unlabelled collection. Do not reinterpret arbitrary whitespace or a repeated query. */
-export function savedCollectionName(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    value.length > 0 &&
-    value.length <= 60 &&
-    value.charCodeAt(0) > 32 &&
-    value.charCodeAt(value.length - 1) > 32 &&
-    !javaBlank(value)
-  );
-}
 export type SavedCollection = { name: string | null; count: number; isDefault: boolean };
 export function exactSavedCollections(value: unknown): SavedCollection[] | null {
   if (!Array.isArray(value) || value.length > 51) return null;

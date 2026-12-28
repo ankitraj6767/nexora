@@ -10,6 +10,7 @@ import en from '@/i18n/messages/en.json';
 import hi from '@/i18n/messages/hi.json';
 import { createTranslator } from '@/i18n/translate';
 import { canonicalInboxBefore, canonicalInboxCursor } from '@/lib/inbox-navigation';
+import { savedCollectionName } from '@/lib/saved-collection-name';
 
 type Page = typeof import('./page').default;
 const collection = 'Read later & learn + एक';
@@ -130,6 +131,9 @@ function fixture({
     '../PostCard': {
       PostCard: ({ post }: { post: typeof knownPost }) => createElement('p', null, post.body),
     },
+    './SavedCollectionRenameScope': {
+      SavedCollectionRenameScope: ({ children }: { children: ReactNode }) => children,
+    },
     './SavedOwnerScope': { SavedOwnerScope: ({ children }: { children: ReactNode }) => children },
     './UnsaveButton': {
       UnsaveButton: ({ postId }: { postId: string }) => {
@@ -142,6 +146,7 @@ function fixture({
   loadHelper(helper, (name) => {
     if (name === './api') return dependencies['@/lib/api'];
     if (name === './inbox-navigation') return { canonicalInboxBefore, canonicalInboxCursor };
+    if (name === './saved-collection-name') return { savedCollectionName };
     throw Error('Unexpected Saved helper dependency');
   });
   dependencies['@/lib/saved-page'] = helper;
