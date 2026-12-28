@@ -1,5 +1,6 @@
 import { checkedCommentGif } from '@/lib/comment-gif-preview';
 import type { Audience, CommentView, PostInsights, ReactionState } from '@/lib/types';
+import { readPlaceLabel } from '../place-read';
 import { readPollSummary, type PollRead } from '../poll-read';
 import { checkedPostMedia, type PostMediaRead } from '@/lib/post-media-preview';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -46,6 +47,7 @@ export function checkedPost(
   reactionCount: number;
   attachments: PostMediaRead;
   poll?: PollRead;
+  placeLabel?: string;
 } | null {
   const p = object(raw);
   if (
@@ -59,6 +61,7 @@ export function checkedPost(
   )
     return null;
   const poll = readPollSummary(p);
+  const placeLabel = readPlaceLabel(p.location);
   return {
     id: p.id,
     body: typeof p.body === 'string' && p.body.length > 0 ? p.body : undefined,
@@ -67,6 +70,7 @@ export function checkedPost(
     reactionCount: p.reactionCount,
     attachments: checkedPostMedia(p.media),
     ...(poll ? { poll } : {}),
+    ...(placeLabel ? { placeLabel } : {}),
   };
 }
 export function checkedInsights(raw: unknown, postId: string): PostInsights | null {

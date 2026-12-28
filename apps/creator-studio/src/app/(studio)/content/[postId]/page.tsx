@@ -124,6 +124,9 @@ export default async function PostInsightsPage({
           </p>
         )}
         {post.poll ? <PollCard poll={post.poll} /> : null}
+        {post.placeLabel ? (
+          <p className="mt-8 break-words text-sm text-text-muted">{post.placeLabel}</p>
+        ) : null}
         <PostMediaPreview media={post.attachments} />
       </article>
 

@@ -158,6 +158,10 @@ it('unavailable page byline is explicitly withheld and cannot offer deletion; va
     Row({ post: { ...data, pageUnavailable: false, canDelete: true } }),
   );
   expect(known).toContain('Synthetic delete control');
+  const place = renderToStaticMarkup(
+    Row({ post: { ...data, placeLabel: 'Place: Synthetic plaza' } }),
+  );
+  expect(place).toContain('Place: Synthetic plaza');
   const pending = renderToStaticMarkup(Row({ post: { ...data, canDelete: true }, pending: true }));
   expect(pending).toContain('Under review');
   expect(pending).not.toContain('Synthetic delete control');

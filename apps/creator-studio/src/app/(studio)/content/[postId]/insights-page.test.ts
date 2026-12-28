@@ -318,3 +318,14 @@ it('only exact current personal published owner within native edit window mounts
   expect(foreign.html).not.toContain('Synthetic caption editor');
   expect(foreign.api).toHaveBeenCalledTimes(3);
 });
+
+it('authorized current place shows only the exact textual name, never attached coordinates', async () => {
+  const { html } = await renderPost([
+    { ...post, location: { name: 'Synthetic plaza', lat: 12.345, lon: 98.765 } },
+    insights,
+    { total: 0, breakdown: {} },
+  ]);
+  expect(html).toContain('Place: Synthetic plaza');
+  expect(html).not.toContain('12.345');
+  expect(html).not.toContain('98.765');
+});

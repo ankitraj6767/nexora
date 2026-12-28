@@ -1,4 +1,5 @@
 import { api, ApiError, redirectUnauthenticated } from '@/lib/api';
+import { readPlaceLabel } from './place-read';
 import { readPollSummary, type PollRead } from './poll-read';
 import type { Audience } from '@/lib/types';
 import { archiveSnapshot, type ArchiveSnapshot } from './archive/archive-receipt';
@@ -22,6 +23,7 @@ export interface OwnContentRow {
   edited: boolean;
   body: string;
   poll?: PollRead;
+  placeLabel?: string;
   reactionCount: number;
   commentCount: number;
   shareCount: number;
@@ -91,6 +93,7 @@ export function checkedOwnContent(
     const pageUnavailable = p.authorId == null && !authorPage;
     const archiveTarget = !pending ? archiveSnapshot(p, owner, p.id) : null;
     const poll = readPollSummary(p);
+    const placeLabel = readPlaceLabel(p.location);
     seen.add(p.id.toLowerCase());
     rows.push({
       id: p.id,
@@ -103,6 +106,7 @@ export function checkedOwnContent(
       edited: p.editedAt != null,
       body: typeof p.body === 'string' ? p.body : '',
       ...(poll ? { poll } : {}),
+      ...(placeLabel ? { placeLabel } : {}),
       reactionCount: p.reactionCount,
       commentCount: p.commentCount,
       shareCount: p.shareCount,

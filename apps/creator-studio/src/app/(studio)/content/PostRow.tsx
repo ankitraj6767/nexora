@@ -31,6 +31,7 @@ export type PostRowData = {
   edited: boolean;
   body: string;
   poll?: PollRead;
+  placeLabel?: string;
   reactionCount: number;
   commentCount: number;
   shareCount: number;
@@ -113,6 +114,9 @@ export function CreatorPostRow({
           (!post.poll ? <span className="text-text-subtle">(media post, no caption)</span> : null)}
       </p>
       {post.poll ? <PollCard poll={post.poll} /> : null}
+      {post.placeLabel ? (
+        <p className="mt-8 break-words text-sm text-text-muted">{post.placeLabel}</p>
+      ) : null}
 
       <div className="mt-12 flex items-center gap-16 text-sm text-text-muted">
         <span title="Reactions">
