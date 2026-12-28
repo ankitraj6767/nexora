@@ -232,3 +232,29 @@ This supplements the historical baselines above. Do not transfer earlier job res
   the existing log-mail/SMS and OAuth lanes independently. Real provider credentials, live
   configured staging and device acceptance remain operator gates. No deployment or release
   activation occurred.
+
+## 10. Current-source launch journey inventory — 29 December 2026, 00:57 IST
+
+Source reviewed: [cfa430b](https://github.com/ankitraj6767/nexora/commit/cfa430bd11e1641002edae69d74462bf4a336e32).
+This appendix updates the **specification inventory**, not the historical execution results in §2.
+The following explicitly named browser journeys now exist in that source:
+
+- Friends and followers: `apps/web/e2e/friendship-lifecycle.spec.ts` sends friend requests from
+  visible profile controls, checks the persisted outgoing/incoming trays, accepts one request and
+  declines another, and checks the resulting reciprocal friend lists through the native API.
+  This is a browser specification for the request lifecycle, not an installed Flutter journey.
+- Reporting and appeal: `apps/admin/e2e/report-appeal-lifecycle.spec.ts` covers report intake, an
+  authorized warning and independent appeal review with a terminal outcome. It uses native API
+  calls and controlled synthetic case setup as well as browser staff controls; it is not proof
+  that the entire consumer report-to-appeal flow was performed through public-web or native UI.
+- Notification read and navigation: `apps/web/e2e/notification-request-link.spec.ts`,
+  `notification-community-invite.spec.ts` and `notification-event-links.spec.ts` cover a friend
+  request, community invitation and event invitation/cancellation, respectively, with matching
+  owned notification navigation. Each explicitly requires an isolated synthetic API fixture and
+  skips an external browser/API target. A skipped job or case is not a pass.
+
+These are source observations, not newly executed tests. This review does not establish a
+successful exact-revision hosted browser run, installed Android or iOS runtime acceptance,
+real-provider delivery, configured staging, measured load capacity or deployment readiness.
+Retain the historical results in their original scope and record actual exact-revision
+execution evidence separately before any launch or freeze decision.
