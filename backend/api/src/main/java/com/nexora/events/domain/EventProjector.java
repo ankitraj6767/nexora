@@ -1,6 +1,7 @@
 package com.nexora.events.domain;
 
 import com.nexora.events.api.EventAttendeeView;
+import com.nexora.events.api.EventState;
 import com.nexora.events.api.EventView;
 import com.nexora.events.api.RsvpStatus;
 import com.nexora.events.infrastructure.EventAttendeeRepository;
@@ -13,6 +14,7 @@ import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -56,8 +58,8 @@ public class EventProjector {
 
     /** One event. Written in terms of {@link #projectAll} so the two cannot answer differently. */
     @Transactional(readOnly = true)
-    public EventView project(NexoraPrincipal viewer, EventEntity event) {
-        List<EventView> projected = projectAll(viewer, List.of(event));
+    public EventView project(NexoraPrincipal viewer, EventEntity event, Instant now) {
+        List<EventView> projected = projectAll(viewer, List.of(event), now);
         return projected.isEmpty() ? null : projected.getFirst();
     }
 
@@ -69,7 +71,7 @@ public class EventProjector {
      * {@link EventGate#visible} before this is reached.
      */
     @Transactional(readOnly = true)
-    public List<EventView> projectAll(NexoraPrincipal viewer, List<EventEntity> events) {
+    public List<EventView> projectAll(NexoraPrincipal viewer, List<EventEntity> events, Instant now) {
         if (events.isEmpty()) {
             return List.of();
         }
@@ -105,6 +107,10 @@ public class EventProjector {
             // person has not committed, and the whole point of the restriction is that a link handed to everybody
             // who clicked a button is a link handed to everybody.
             boolean mayJoin = manages || rsvp == RsvpStatus.GOING;
+            // The completion worker persists this fact asynchronously. A read can already
+            // report it without mutating the row or replacing a cancellation.
+            EventState state = event.getState() == EventState.SCHEDULED && event.hasFinished(now)
+                    ? EventState.COMPLETED : event.getState();
 
             out.add(new EventView(
                     event.getId(),
@@ -131,7 +137,7 @@ public class EventProjector {
                     event.getLocationLon(),
                     event.getGoingCount(),
                     event.getInterestedCount(),
-                    event.getState(),
+                    state,
                     event.getCancelReason(),
                     eventCohosts.size() > COHOST_CEILING.max()
                             ? eventCohosts.subList(0, COHOST_CEILING.max())

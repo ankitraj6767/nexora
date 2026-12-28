@@ -55,7 +55,7 @@ class EventCursorPrivacyTest {
                 now.plusSeconds(i + 1), null, "UTC", false, null, null, null, null, now)).toList();
         when(events.findUpcoming(eq(now), any(), any(), eq(Limit.of(50)))).thenReturn(candidates);
         when(gate.visible(eq(viewer), any())).thenReturn(List.of());
-        when(projector.projectAll(viewer, List.of())).thenReturn(List.of());
+        when(projector.projectAll(viewer, List.of(), now)).thenReturn(List.of());
 
         EventService service = new EventService(events, mock(EventAttendeeRepository.class),
                 mock(EventInviteRepository.class), mock(EventCohostRepository.class),

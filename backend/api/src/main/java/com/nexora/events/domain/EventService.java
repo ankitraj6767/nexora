@@ -240,7 +240,7 @@ public class EventService implements EventAccess {
         // clearAutomatically, so the entity above is detached and still carries goingCount = 0 — the
         // host's own attendance would be written to the database and missing from the response that
         // reports it. The row is in the persistence context's way, so this is a cheap load.
-        return projector.project(actor, events.findAnyById(eventId).orElseThrow());
+        return projector.project(actor, events.findAnyById(eventId).orElseThrow(), clock.instant());
     }
 
     /**
@@ -314,7 +314,7 @@ public class EventService implements EventAccess {
         EventEntity event = events.findAnyById(eventId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.EVENT_NOT_FOUND));
         gate.enforce(viewer, event);
-        return projector.project(viewer, event);
+        return projector.project(viewer, event, clock.instant());
     }
 
     /**
@@ -339,7 +339,7 @@ public class EventService implements EventAccess {
                 rows -> gate.visible(viewer, rows),
                 EventService::eventBoundary);
 
-        return Page.of(projector.projectAll(viewer, page.items()),
+        return Page.of(projector.projectAll(viewer, page.items(), now),
                 nextCursor(page.next(), viewerId, ENDPOINT_DISCOVERY, filterHash));
     }
 
@@ -380,6 +380,7 @@ public class EventService implements EventAccess {
             String endpoint, String filter, java.util.function.BiFunction<ListBoundary, Integer, List<EventEntity>> fetch,
             java.util.function.Predicate<EventView> ownsContext) {
         List<EventView> visible = new ArrayList<>(size + 1);
+        Instant now = clock.instant();
         int scanned = 0;
         while (scanned < OWN_EVENT_SCAN_MAX) {
             int take = Math.min(OWN_EVENT_SCAN_BATCH, OWN_EVENT_SCAN_MAX - scanned);
@@ -389,7 +390,7 @@ public class EventService implements EventAccess {
             if (window.isEmpty()) {
                 return Page.last(visible);
             }
-            for (EventView item : projector.projectAll(actor, gate.visible(actor, window))) {
+            for (EventView item : projector.projectAll(actor, gate.visible(actor, window), now)) {
                 if (ownsContext.test(item)) {
                     visible.add(item);
                     if (visible.size() > size) {
@@ -421,9 +422,10 @@ public class EventService implements EventAccess {
         if (!communities.canReadContent(communityId, viewerId)) {
             throw NexoraException.notFound(ErrorCode.COMMUNITY_NOT_FOUND);
         }
-        List<EventEntity> rows = events.findUpcomingInCommunity(communityId, clock.instant(),
+        Instant now = clock.instant();
+        List<EventEntity> rows = events.findUpcomingInCommunity(communityId, now,
                 Limit.of(DISCOVERY_PAGE_MAX));
-        return projector.projectAll(viewer, gate.visible(viewer, rows));
+        return projector.projectAll(viewer, gate.visible(viewer, rows), now);
     }
 
     /**
@@ -483,7 +485,7 @@ public class EventService implements EventAccess {
                 row -> new ListBoundary(row.getStartsAt().truncatedTo(java.time.temporal.ChronoUnit.MILLIS),
                         row.getId()));
 
-        return Page.of(projector.projectAll(viewer, page.items()),
+        return Page.of(projector.projectAll(viewer, page.items(), now),
                 nextCursor(page.next(), viewerId, EventSearchQuery.ENDPOINT, filterHash));
     }
 
@@ -703,7 +705,7 @@ public class EventService implements EventAccess {
             log.info("Event {} rescheduled by {} (timeChanged={}, venueChanged={})",
                     eventId, actor.userId(), timeChanged, venueChanged);
         }
-        return projector.project(actor, event);
+        return projector.project(actor, event, clock.instant());
     }
 
     /**
@@ -717,7 +719,7 @@ public class EventService implements EventAccess {
     public EventView cancel(NexoraPrincipal actor, UUID eventId, String reason) {
         EventEntity event = requireLockedManageable(actor, eventId);
         if (event.isCancelled()) {
-            return projector.project(actor, event);
+            return projector.project(actor, event, clock.instant());
         }
         Instant now = clock.instant();
         try {
@@ -737,7 +739,7 @@ public class EventService implements EventAccess {
                 event.getHostId(), notify, now));
         log.info("Event {} cancelled by {}; {} attendee(s) to notify", eventId, actor.userId(),
                 notify.size());
-        return projector.project(actor, event);
+        return projector.project(actor, event, clock.instant());
     }
 
     // ------------------------------------------------------------------ rsvp
@@ -759,17 +761,17 @@ public class EventService implements EventAccess {
         }
         gate.enforce(actor, event);
 
-        if (!event.getState().acceptsAttendance()) {
+        Instant now = clock.instant();
+        if (!event.getState().acceptsAttendance() || event.hasFinished(now)) {
             throw NexoraException.validation("state", "CLOSED",
                     event.isCancelled() ? "This event was cancelled." : "This event has finished.");
         }
 
         UUID userId = actor.userId();
-        Instant now = clock.instant();
         Optional<EventAttendeeEntity> existing = attendees.find(eventId, userId);
         RsvpStatus previous = existing.map(EventAttendeeEntity::getStatus).orElse(null);
         if (previous == status) {
-            return projector.project(actor, event);
+            return projector.project(actor, event, clock.instant());
         }
 
         if (existing.isPresent()) {
@@ -794,7 +796,7 @@ public class EventService implements EventAccess {
         }
 
         log.debug("Event {} RSVP by {}: {} -> {}", eventId, userId, previous, status);
-        return projector.project(actor, events.findAnyById(eventId).orElseThrow());
+        return projector.project(actor, events.findAnyById(eventId).orElseThrow(), clock.instant());
     }
 
     /**
@@ -835,8 +837,9 @@ public class EventService implements EventAccess {
      */
     @Transactional
     public List<UUID> invite(NexoraPrincipal actor, UUID eventId, List<UUID> inviteeIds) {
-        EventEntity event = requireManageable(actor, eventId);
-        if (!event.getState().acceptsAttendance()) {
+        EventEntity event = requireLockedManageable(actor, eventId);
+        Instant now = clock.instant();
+        if (!event.getState().acceptsAttendance() || event.hasFinished(now)) {
             throw NexoraException.validation("state", "CLOSED",
                     "This event is no longer accepting invitations.");
         }
@@ -849,7 +852,6 @@ public class EventService implements EventAccess {
         }
 
         UUID inviterId = actor.userId();
-        Instant now = clock.instant();
         List<UUID> invited = new ArrayList<>();
 
         for (UUID inviteeId : new LinkedHashSet<>(inviteeIds)) {
@@ -906,7 +908,7 @@ public class EventService implements EventAccess {
             throw new NexoraException(ErrorCode.UNPROCESSABLE);
         }
         if (cohosts.isCohost(eventId, userId)) {
-            return projector.project(actor, event);
+            return projector.project(actor, event, clock.instant());
         }
         if (cohosts.findCohostIds(eventId, Limit.of(MAX_COHOSTS + 1)).size() >= MAX_COHOSTS) {
             throw NexoraException.conflict(ErrorCode.CONFLICT);
@@ -921,7 +923,7 @@ public class EventService implements EventAccess {
 
         cohosts.save(EventCohostEntity.of(eventId, userId, clock.instant()));
         log.info("Event {} co-host {} added by {}", eventId, userId, actor.userId());
-        return projector.project(actor, event);
+        return projector.project(actor, event, clock.instant());
     }
 
     /** Removes a co-host. Host only, or the co-host removing themselves. */
@@ -942,10 +944,10 @@ public class EventService implements EventAccess {
             if (isHost || cohosts.isCohost(eventId, actor.userId())) {
                 throw NexoraException.conflict(ErrorCode.CONFLICT);
             }
-            return projector.project(actor, event);
+            return projector.project(actor, event, clock.instant());
         }
         cohosts.find(eventId, userId).ifPresent(cohosts::delete);
-        return projector.project(actor, event);
+        return projector.project(actor, event, clock.instant());
     }
 
     // ------------------------------------------------------------------ EventAccess
