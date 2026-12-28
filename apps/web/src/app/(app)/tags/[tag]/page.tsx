@@ -1,12 +1,13 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
-import { api, ApiError } from '@/lib/api';
-import type { HashtagSummary, Page, PostView, SearchResults, Trending } from '@/lib/types';
-import { normaliseTag, tagPath } from '@/lib/hashtags';
+import { tagPath } from '@/lib/hashtags';
+import { readTagPage, routeTag, tagViewer } from '@/lib/tag-page';
+import { getViewer } from '@/lib/viewer';
 import { getT } from '@/i18n/server';
 import { PostCard } from '../../PostCard';
 import { HashtagFollowButton } from './HashtagFollowButton';
+import { TagOwnerScope } from './TagOwnerScope';
 
 export async function generateMetadata({
   params,
@@ -14,7 +15,7 @@ export async function generateMetadata({
   params: Promise<{ tag: string }>;
 }): Promise<Metadata> {
   const { tag } = await params;
-  const normalised = normaliseTag(decodeURIComponent(tag));
+  const normalised = routeTag(tag);
   // Inside `(app)`, so noindex is inherited; the title is only the tag the reader asked for.
   return { title: normalised ? `#${normalised}` : (await getT())('tags.metaTitle') };
 }
@@ -37,154 +38,134 @@ export async function generateMetadata({
  * server decides it. Related tags are the hashtag search's prefix matches for this tag, minus the tag itself.
  */
 
-const LIMIT = 20;
-
-/**
- * A cursor is the server's signed, opaque token (base64url, `SignedCursor`); only its size and alphabet are
- * checked before it is forwarded. Anything else is treated as the first page.
- */
-const CURSOR = /^[A-Za-z0-9_\-=]{1,1024}$/;
-
 export default async function TagPage({
   params,
   searchParams,
 }: {
   params: Promise<{ tag: string }>;
-  searchParams: Promise<{ cursor?: string }>;
+  searchParams: Promise<{ cursor?: string | string[] }>;
 }) {
   const { tag: raw } = await params;
   const { cursor: rawCursor } = await searchParams;
-  const tag = normaliseTag(decodeURIComponent(raw));
-  if (!tag) {
-    notFound();
+  const tag = routeTag(raw);
+  if (!tag) notFound();
+  const [t, viewer] = await Promise.all([getT(), getViewer().catch(() => null)]);
+  const viewerId =
+    viewer?.kind === 'signed-in' && tagViewer(viewer.me?.userId) ? viewer.me.userId : undefined;
+  const read = await readTagPage(viewerId, tag, rawCursor);
+  if (read.kind === 'denied') notFound();
+  if (read.kind !== 'ready') {
+    return (
+      <div className="space-y-16">
+        <h1 className="text-xl font-bold text-text">#{tag}</h1>
+        <div role="alert" className="nx-card p-24 text-center space-y-8">
+          <p>{t(read.kind === 'invalid-cursor' ? 'tags.invalidCursor' : 'tags.loadError')}</p>
+          <a href={read.reviewHref} className="nx-btn-secondary">
+            {t('tags.newest')}
+          </a>
+        </div>
+      </div>
+    );
   }
-  const cursor = rawCursor && CURSOR.test(rawCursor) ? rawCursor : undefined;
-  const t = await getT();
-  const encoded = encodeURIComponent(tag);
-
-  const timelineQuery = new URLSearchParams({ limit: String(LIMIT) });
-  if (cursor) {
-    timelineQuery.set('cursor', cursor);
-  }
-
-  const [summary, timeline, trending, related] = await Promise.all([
-    api<HashtagSummary>(`/api/v1/hashtags/${encoded}`).catch((caught: unknown) =>
-      caught instanceof ApiError && caught.status === 404 ? ('blocked' as const) : null,
-    ),
-    api<Page<PostView>>(`/api/v1/hashtags/${encoded}/posts?${timelineQuery.toString()}`).catch(
-      (caught: unknown) =>
-        caught instanceof ApiError && caught.status === 404 ? ('blocked' as const) : null,
-    ),
-    // Context only; the first page is where it belongs.
-    cursor
-      ? Promise.resolve(null)
-      : api<Trending>('/api/v1/search/trending?limit=20').catch(() => null),
-    !cursor && Array.from(tag).length >= 2
-      ? api<SearchResults>(`/api/v1/search/hashtags?q=${encoded}&limit=8`).catch(() => null)
-      : Promise.resolve(null),
-  ]);
-
-  if (summary === 'blocked' || timeline === 'blocked') {
-    notFound();
-  }
-
-  const trendingTerm = trending?.terms.find((term) => normaliseTag(term.term) === tag);
-  const relatedTags = (related?.results ?? [])
-    .map((hit) => normaliseTag(hit.title))
-    .filter((value): value is string => value !== null && value !== tag);
-  const posts = timeline?.items ?? null;
+  const { summary, timeline, trending: trendingTerm, related: relatedTags, cursor } = read;
+  const posts = timeline.items;
 
   return (
-    <div className="space-y-16">
-      <header className="nx-card flex flex-wrap items-start justify-between gap-12 p-16">
-        <div className="min-w-0">
-          <h1 className="text-xl font-bold text-text">#{tag}</h1>
-          <p className="mt-4 text-sm text-text-muted">{t('tags.lead', { tag })}</p>
-          {summary ? (
+    <TagOwnerScope key={JSON.stringify([read.viewerId, tag])} viewerId={read.viewerId} tag={tag}>
+      <div className="space-y-16">
+        <header className="nx-card flex flex-wrap items-start justify-between gap-12 p-16">
+          <div className="min-w-0">
+            <h1 className="text-xl font-bold text-text">#{tag}</h1>
+            <p className="mt-4 text-sm text-text-muted">{t('tags.lead', { tag })}</p>
             <p className="mt-4 text-xs text-text-muted">
               {t('tags.postCount', { count: summary.postCount })}
             </p>
-          ) : null}
-          {trendingTerm ? (
-            <p className="mt-8 inline-flex rounded-full bg-accent-subtle px-8 py-2 text-xs font-medium text-accent-text">
-              {t('tags.trendingNow', { count: trendingTerm.volume })}
+            <p className="text-xs text-text-muted">{t('tags.countHint')}</p>
+            {trendingTerm !== null ? (
+              <p className="mt-8 inline-flex rounded-full bg-accent-subtle px-8 py-2 text-xs font-medium text-accent-text">
+                {t('tags.trendingNow', { count: trendingTerm })}
+              </p>
+            ) : null}
+            <p className="mt-8">
+              <Link
+                href={`/search?q=${encodeURIComponent(`#${tag}`)}`}
+                className="nx-focusable rounded-sm text-xs text-accent-text hover:underline"
+              >
+                {t('tags.searchAll', { tag })}
+              </Link>
             </p>
-          ) : null}
-          <p className="mt-8">
-            <Link
-              href={`/search?q=${encodeURIComponent(`#${tag}`)}`}
-              className="nx-focusable rounded-sm text-xs text-accent-text hover:underline"
-            >
-              {t('tags.searchAll', { tag })}
-            </Link>
-          </p>
-        </div>
-        {/* Absent for an anonymous caller, so the button only exists where following can work. */}
-        {summary?.following !== undefined ? (
-          <HashtagFollowButton tag={tag} initialFollowing={summary.following} />
+          </div>
+          <HashtagFollowButton
+            key={JSON.stringify([read.viewerId, tag])}
+            tag={tag}
+            viewerId={read.viewerId}
+            initialFollowing={summary.following}
+          />
+        </header>
+
+        {relatedTags.length > 0 ? (
+          <nav aria-label={t('tags.related')} className="flex flex-wrap items-center gap-8">
+            <span className="text-xs font-medium text-text-muted">{t('tags.related')}:</span>
+            {relatedTags.map((value) => (
+              <Link
+                key={value}
+                href={tagPath(value)}
+                className="nx-focusable rounded-full border border-border px-8 py-2 text-xs text-accent-text hover:bg-surface-hover"
+              >
+                #{value}
+              </Link>
+            ))}
+          </nav>
         ) : null}
-      </header>
 
-      {relatedTags.length > 0 ? (
-        <nav aria-label={t('tags.related')} className="flex flex-wrap items-center gap-8">
-          <span className="text-xs font-medium text-text-muted">{t('tags.related')}:</span>
-          {relatedTags.map((value) => (
-            <Link
-              key={value}
-              href={tagPath(value)}
-              className="nx-focusable rounded-full border border-border px-8 py-2 text-xs text-accent-text hover:bg-surface-hover"
-            >
-              #{value}
-            </Link>
-          ))}
-        </nav>
-      ) : null}
-
-      {posts === null ? (
-        <div role="alert" className="nx-card p-24 text-center">
-          <p className="text-base text-text">{t('tags.loadError')}</p>
-          <Link href={tagPath(tag)} className="nx-btn-secondary mt-16">
-            {t('common.retry')}
-          </Link>
-        </div>
-      ) : posts.length === 0 && !timeline?.nextCursor ? (
-        <p className="nx-card p-32 text-center text-sm text-text-muted">
-          {cursor ? t('tags.end', { tag }) : t('tags.empty', { tag })}
-        </p>
-      ) : (
-        <>
-          {posts.length > 0 ? (
-            <ul className="space-y-16">
-              {posts.map((post) => (
-                <li key={post.id}>
-                  <PostCard post={post} />
-                </li>
-              ))}
-            </ul>
-          ) : null}
-          {/*
+        {posts.length === 0 && !timeline.nextCursor ? (
+          <div className="nx-card space-y-8 p-32 text-center text-sm text-text-muted">
+            <p>{cursor ? t('tags.end', { tag }) : t('tags.empty', { tag })}</p>
+            {cursor ? (
+              <a href={tagPath(tag)} className="nx-btn-ghost">
+                {t('tags.newest')}
+              </a>
+            ) : null}
+          </div>
+        ) : (
+          <>
+            {posts.length > 0 ? (
+              <ul className="space-y-16">
+                {posts.map((post) => (
+                  <li key={post.id}>
+                    <PostCard post={post} />
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="nx-card p-24 text-center text-sm text-text-muted">
+                {t('tags.emptyPage')}
+              </p>
+            )}
+            {/*
             A page can be shorter than the limit — even empty — while `nextCursor` still points to more,
             because every post is gated after the fetch. So the link follows the cursor, not the count.
           */}
-          <div className="flex flex-wrap justify-center gap-8 pb-32">
-            {cursor ? (
-              <Link href={tagPath(tag)} className="nx-btn-ghost">
-                {t('tags.newest')}
-              </Link>
-            ) : null}
-            {timeline?.nextCursor ? (
-              <Link
-                href={`${tagPath(tag)}?${new URLSearchParams({ cursor: timeline.nextCursor }).toString()}`}
-                className="nx-btn-secondary"
-              >
-                {t('tags.showOlder')}
-              </Link>
-            ) : (
-              <p className="text-center text-sm text-text-muted">{t('tags.end', { tag })}</p>
-            )}
-          </div>
-        </>
-      )}
-    </div>
+            <div className="flex flex-wrap justify-center gap-8 pb-32">
+              {cursor ? (
+                <a href={tagPath(tag)} className="nx-btn-ghost">
+                  {t('tags.newest')}
+                </a>
+              ) : null}
+              {timeline.nextCursor ? (
+                <a
+                  href={`${tagPath(tag)}?${new URLSearchParams({ cursor: timeline.nextCursor }).toString()}`}
+                  className="nx-btn-secondary"
+                >
+                  {t('tags.showOlder')}
+                </a>
+              ) : (
+                <p className="text-center text-sm text-text-muted">{t('tags.end', { tag })}</p>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    </TagOwnerScope>
   );
 }

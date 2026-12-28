@@ -208,26 +208,37 @@ test.describe('profile, graph lists, tags and insights', () => {
     const account = await createVerifiedAccount('e2etagf');
     const tag = `nxtag${Date.now().toString(36)}`;
     const body = `Trying out #${tag} today`;
-    await apiAs(await tokenFor(account), 'POST', '/api/v1/posts', { body, audience: 'PUBLIC' });
+    const token = await tokenFor(account);
+    await apiAs(token, 'POST', '/api/v1/posts', { body, audience: 'PUBLIC' });
+    const summary = () =>
+      apiAs<{ tag: string; following: boolean }>(token, 'GET', `/api/v1/hashtags/${tag}`);
 
     await signIn(page, account);
     await page.goto(`/tags/${tag}`);
-    await expect(page.getByRole('heading', { level: 1, name: `#${tag}` })).toBeVisible();
+    const main = page.locator('main#main');
+    await expect(
+      main.getByRole('heading', { level: 1, name: `#${tag}`, exact: true }),
+    ).toBeVisible();
     // Retried with a reload in case the tag is recorded after the publish returns.
     await expect(async () => {
       await page.reload();
-      await expect(page.getByText(body)).toBeVisible({ timeout: 2_000 });
+      await expect(main.getByText(body, { exact: true })).toBeVisible({ timeout: 2_000 });
     }).toPass({ timeout: 30_000 });
 
-    const follow = page.getByRole('button', { name: `Follow #${tag}` });
+    const follow = main.getByRole('button', { name: `Follow #${tag}`, exact: true });
     await expect(follow).toHaveAttribute('aria-pressed', 'false');
+    expect(await summary()).toMatchObject({ tag, following: false });
     await follow.click();
     await expect(follow).toHaveAttribute('aria-pressed', 'true');
+    expect(await summary()).toMatchObject({ tag, following: true });
     await page.reload();
-    await expect(page.getByRole('button', { name: `Follow #${tag}` })).toHaveAttribute(
+    await expect(main.getByRole('button', { name: `Follow #${tag}`, exact: true })).toHaveAttribute(
       'aria-pressed',
       'true',
     );
+    await follow.click();
+    await expect(follow).toHaveAttribute('aria-pressed', 'false');
+    expect(await summary()).toMatchObject({ tag, following: false });
   });
 
   test('post insights are shown to the author and to nobody else', async ({ page }) => {

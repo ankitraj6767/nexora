@@ -1140,9 +1140,15 @@
   },
   "tags": {
     "title": "#{tag}",
+    "countHint": "Approximate lifetime usage, not a count of posts you can see.",
+    "invalidCursor": "This older-post link is no longer available. Review the newest posts for this tag.",
+    "statusUnavailable": "We couldn’t check your current tag view. Review the newest posts.",
+    "followUnconfirmed": "We couldn’t confirm your follow change. Review this tag before trying again.",
+    "reviewFollow": "Review current tag",
+    "emptyPage": "No visible posts on this page. You can continue to older posts.",
     "lead": "Public posts and posts you can see that use #{tag}.",
-    "trendingNow": "Trending now, with {count} recent posts.",
-    "empty": "No posts you can see use #{tag} yet.",
+    "trendingNow": "Trending now, used by {count} accounts recently.",
+    "empty": "No visible posts were returned for #{tag}.",
     "loadError": "We could not load posts for this tag.",
     "related": "Related tags",
     "searchAll": "Search everything for #{tag}",
@@ -1155,7 +1161,7 @@
     "followFailed": "That didn't go through. Try again.",
     "showOlder": "Show older posts",
     "newest": "Back to newest",
-    "end": "That's every post you can see with #{tag}.",
+    "end": "No more visible posts were returned for #{tag}.",
     "metaTitle": "Tag"
   },
   "onboarding": {
