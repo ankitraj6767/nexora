@@ -11,15 +11,15 @@ import {
 
 type Result = { snapshot?: CaptionSnapshot; error?: string; check?: true };
 const READ = { method: 'GET', cache: 'no-store', expectedStatus: 200 } as const;
-async function readOwned(postId: string): Promise<CaptionSnapshot | null> {
-  if (!isUuid(postId)) return null;
+async function readOwned(ownerId: string, postId: string): Promise<CaptionSnapshot | null> {
+  if (!isUuid(ownerId) || !isUuid(postId)) return null;
   const authorId = ownAuthorId(await api<unknown>('/api/v1/users/me', READ));
-  if (!authorId) return null;
+  if (authorId !== ownerId) return null;
   return captionSnapshot(await api<unknown>(`/api/v1/posts/${postId}`, READ), postId, authorId);
 }
-export async function readScheduledCaption(postId: string): Promise<Result> {
+export async function readScheduledCaption(ownerId: string, postId: string): Promise<Result> {
   try {
-    const snapshot = await readOwned(postId);
+    const snapshot = await readOwned(ownerId, postId);
     return snapshot
       ? { snapshot }
       : {
@@ -41,11 +41,16 @@ export async function editScheduledCaption(
 ): Promise<Result> {
   const body = captionBody(draft);
   if (!body) return { error: 'Enter a nonempty caption of up to 5,000 characters.' };
-  if (!previous || !isUuid(previous.postId) || !Array.isArray(previous.mediaIds))
+  if (
+    !previous ||
+    !isUuid(previous.authorId) ||
+    !isUuid(previous.postId) ||
+    !Array.isArray(previous.mediaIds)
+  )
     return { error: 'Open the scheduled post again first.' };
   let latest: CaptionSnapshot | null;
   try {
-    latest = await readOwned(previous.postId);
+    latest = await readOwned(previous.authorId, previous.postId);
   } catch {
     return { error: 'We could not check the current post. No change was attempted.' };
   }

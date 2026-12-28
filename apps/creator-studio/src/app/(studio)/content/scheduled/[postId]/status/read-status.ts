@@ -1,4 +1,5 @@
 import { api, ApiError } from '@/lib/api';
+import { ownAuthorId } from '../../../post-receipt';
 import { canonicalScheduledPostId } from '../../status-copy';
 import { validScheduledInstant } from '../../scheduled-receipt';
 
@@ -18,20 +19,31 @@ export async function readScheduledStatusDetail(postId: string): Promise<Schedul
   if (!id) return { status: 'unavailable' };
 
   try {
+    const read = { method: 'GET', cache: 'no-store', expectedStatus: 200 } as const;
+    const owner = ownAuthorId(await api<unknown>('/api/v1/users/me', read));
+    if (!owner) return { status: 'unavailable' };
     const post = await api<{
       id?: unknown;
       isOwn?: unknown;
+      authorId?: unknown;
+      authorPage?: unknown;
+      communityId?: unknown;
+      eventId?: unknown;
       state?: unknown;
       scheduledFor?: unknown;
       archivedAt?: unknown;
       pendingApproval?: unknown;
-    } | null>(`/api/v1/posts/${id}`, { method: 'GET', cache: 'no-store', expectedStatus: 200 });
+    } | null>(`/api/v1/posts/${id}`, read);
 
     if (
       !post ||
       typeof post.id !== 'string' ||
       post.id.toLowerCase() !== id ||
-      post.isOwn !== true
+      post.isOwn !== true ||
+      post.authorId !== owner ||
+      post.authorPage != null ||
+      post.communityId != null ||
+      post.eventId != null
     ) {
       return { status: 'unavailable' };
     }

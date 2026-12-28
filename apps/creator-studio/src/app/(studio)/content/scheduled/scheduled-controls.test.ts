@@ -9,12 +9,14 @@ import type { ScheduledMutationReceipt } from './scheduled-receipt';
 import * as scheduleCopy from '../schedule-copy';
 import * as statusCopy from './status-copy';
 
+const OWNER = '22222222-2222-4222-8222-222222222222';
 const POST = '11111111-1111-4111-8111-111111111111';
 const BEFORE = '2040-12-13T10:00:00.000Z';
 
-const move = vi.fn<(id: string, instant: string) => Promise<ScheduleActionResult>>();
-const publish = vi.fn<(id: string) => Promise<ScheduleActionResult>>();
-const cancel = vi.fn<(id: string) => Promise<ScheduleActionResult>>();
+const move =
+  vi.fn<(ownerId: string, id: string, instant: string) => Promise<ScheduleActionResult>>();
+const publish = vi.fn<(ownerId: string, id: string) => Promise<ScheduleActionResult>>();
+const cancel = vi.fn<(ownerId: string, id: string) => Promise<ScheduleActionResult>>();
 
 type Component = typeof import('./ScheduledPostControls').ScheduledPostControls;
 type Props = {
@@ -99,7 +101,12 @@ function fixture() {
   function render() {
     at = 0;
     const nodes = elements(
-      compiled.ScheduledPostControls({ postId: POST, scheduledFor: BEFORE, onReceipt }),
+      compiled.ScheduledPostControls({
+        ownerId: OWNER,
+        postId: POST,
+        scheduledFor: BEFORE,
+        onReceipt,
+      }),
     );
     const button = (label: string) =>
       nodes.find(({ type, props }) => type === 'button' && props.children === label);
@@ -147,7 +154,7 @@ describe('scheduled controls recovery states', () => {
     });
     view.render().choose(local);
     await view.render().submit();
-    expect(move).toHaveBeenCalledExactlyOnceWith(POST, instant);
+    expect(move).toHaveBeenCalledExactlyOnceWith(OWNER, POST, instant);
     const uncertain = view.render();
     expect(uncertain.error).toBe('Synthetic uncertain move');
     expect(uncertain.requestedFor).toBe(instant);
@@ -176,7 +183,7 @@ describe('scheduled controls recovery states', () => {
     const confirm = view.render();
     const first = confirm.click('Publish now');
     const second = confirm.click('Publish now');
-    expect(publish).toHaveBeenCalledExactlyOnceWith(POST);
+    expect(publish).toHaveBeenCalledExactlyOnceWith(OWNER, POST);
     settle({ success: 'Published to the selected audience.' });
     await Promise.all([first, second]);
     expect(view.render().success).toBe('Published to the selected audience.');
@@ -187,7 +194,7 @@ describe('scheduled controls recovery states', () => {
     publish.mockRejectedValueOnce(new Error('Synthetic browser transport loss'));
     await view.render().click('Publish now');
     await view.render().click('Publish now');
-    expect(publish).toHaveBeenCalledExactlyOnceWith(POST);
+    expect(publish).toHaveBeenCalledExactlyOnceWith(OWNER, POST);
     const uncertain = view.render();
     expect(uncertain.error).toContain('could not confirm publication');
     expect(uncertain.recovery?.href).toBe(`/content/scheduled/${POST}/status`);
@@ -231,7 +238,7 @@ describe('scheduled controls recovery states', () => {
     cancel.mockResolvedValueOnce({ error: 'Synthetic uncertain cancel', checkStatus: true });
     await view.render().click('Delete');
     await view.render().click('Delete');
-    expect(cancel).toHaveBeenCalledExactlyOnceWith(POST);
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(OWNER, POST);
     expect(view.render().recovery).toMatchObject({ href: `/content/scheduled/${POST}/status` });
     expect(view.render().recovery?.target).toBeUndefined();
     expect(view.render().hasDelete).toBe(false);
@@ -283,6 +290,7 @@ it('updates the real scheduled card locally from the exact move/publish receipt 
     hookAt = 0;
     return elements(
       exports.ScheduledPostCard({
+        ownerId: OWNER,
         postId: POST,
         body: 'Synthetic body',
         audience: 'PRIVATE',

@@ -22,6 +22,7 @@ const formatter = new Intl.DateTimeFormat('en', {
 
 /** Retains the acknowledged state locally until the creator explicitly refreshes the queue. */
 export function ScheduledPostCard({
+  ownerId,
   postId,
   body,
   audience,
@@ -30,6 +31,7 @@ export function ScheduledPostCard({
   mediaLabel,
   placeLabel,
 }: {
+  ownerId: string;
   postId: string;
   body: string;
   audience: string;
@@ -68,12 +70,14 @@ export function ScheduledPostCard({
       </div>
       {editing && !published ? (
         <ScheduledCaptionEditor
+          ownerId={ownerId}
           postId={postId}
           onSaved={setCaption}
           onClose={() => setEditing(false)}
         />
       ) : currentTime ? (
         <ScheduledPostControls
+          ownerId={ownerId}
           postId={postId}
           scheduledFor={currentTime}
           onReceipt={setReceipt}

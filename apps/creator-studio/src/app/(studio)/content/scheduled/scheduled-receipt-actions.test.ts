@@ -36,16 +36,16 @@ describe('scheduled owner receipt', () => {
   it.each(['', '2040-12-13T10:00', '2040-02-31T10:00:00Z', '2040-12-13T10:00:00.000001Z'])(
     'does not write an invalid, non-absolute or silently rounded schedule (%s)',
     async (when) => {
-      expect((await reschedulePost(id, when)).error).toBeTruthy();
+      expect((await reschedulePost(authorId, id, when)).error).toBeTruthy();
       expect(api).not.toHaveBeenCalled();
     },
   );
 
   it('does not write an invalid post reference or unverified account', async () => {
-    expect((await publishNow('invalid')).error).toBeTruthy();
+    expect((await publishNow(authorId, 'invalid')).error).toBeTruthy();
     expect(api).not.toHaveBeenCalled();
     vi.mocked(api).mockResolvedValueOnce({ ...profile, isSelf: false });
-    expect((await publishNow(id)).error).toContain('No change was attempted');
+    expect((await publishNow(authorId, id)).error).toContain('No change was attempted');
     expect(api).toHaveBeenCalledExactlyOnceWith('/api/v1/users/me', read);
   });
 
@@ -62,7 +62,7 @@ describe('scheduled owner receipt', () => {
     'does not attempt a mutation unless the current post is an exact owned schedule (%s)',
     async (response) => {
       vi.mocked(api).mockResolvedValueOnce(profile).mockResolvedValueOnce(response);
-      const result = await publishNow(id);
+      const result = await publishNow(authorId, id);
       expect(result.success).toBeUndefined();
       expect(result.checkStatus).toBe(true);
       expect(result.error).toContain('No change was attempted');
@@ -74,7 +74,7 @@ describe('scheduled owner receipt', () => {
   it('accepts exactly the requested new instant and does not change the private audience', async () => {
     prepare();
     vi.mocked(api).mockResolvedValueOnce({ ...current, scheduledFor: '2040-12-13T12:00:00Z' });
-    expect(await reschedulePost(id, after)).toEqual({
+    expect(await reschedulePost(authorId, id, after)).toEqual({
       success: 'Moved.',
       receipt: { postId: id, state: 'SCHEDULED', audience: 'PRIVATE', scheduledFor: after },
     });
@@ -91,7 +91,7 @@ describe('scheduled owner receipt', () => {
   it('confirms immediate publication only for the exact private post with no remaining schedule', async () => {
     prepare();
     vi.mocked(api).mockResolvedValueOnce({ ...current, state: 'PUBLISHED', scheduledFor: null });
-    expect(await publishNow(id)).toEqual({
+    expect(await publishNow(authorId, id)).toEqual({
       success: 'Published to the selected audience.',
       receipt: { postId: id, state: 'PUBLISHED', audience: 'PRIVATE' },
     });
@@ -118,7 +118,7 @@ describe('uncertain scheduled writes', () => {
     async (response) => {
       prepare();
       vi.mocked(api).mockResolvedValueOnce(response);
-      const result = await reschedulePost(id, after);
+      const result = await reschedulePost(authorId, id, after);
       expect(result).toMatchObject({
         checkStatus: true,
         recoveryKind: 'move',
@@ -139,7 +139,7 @@ describe('uncertain scheduled writes', () => {
   ])('does not claim an invalid publication receipt (%s)', async (response) => {
     prepare();
     vi.mocked(api).mockResolvedValueOnce(response);
-    const result = await publishNow(id);
+    const result = await publishNow(authorId, id);
     expect(result).toMatchObject({ checkStatus: true, recoveryKind: 'publish' });
     expect(result.success).toBeUndefined();
     expect(api).toHaveBeenCalledTimes(3);
@@ -156,7 +156,7 @@ describe('uncertain scheduled writes', () => {
   ])('does not replay publish or claim a success after an ambiguous write (%s)', async (error) => {
     prepare();
     vi.mocked(api).mockRejectedValueOnce(error);
-    const result = await publishNow(id);
+    const result = await publishNow(authorId, id);
     expect(result.checkStatus).toBe(true);
     expect(result.success).toBeUndefined();
     expect(api).toHaveBeenCalledTimes(3);
@@ -168,9 +168,20 @@ describe('uncertain scheduled writes', () => {
     vi.mocked(api).mockRejectedValueOnce(
       new ApiError(403, { error: { code: 'FORBIDDEN', message: 'Denied' } }, ''),
     );
-    const result = await publishNow(id);
+    const result = await publishNow(authorId, id);
     expect(result.error).toContain('can still delete scheduled posts');
     expect(result.checkStatus).toBeUndefined();
     expect(api).toHaveBeenCalledTimes(3);
   });
+});
+
+it('originating queue account must match current exact self before any move or publish post read', async () => {
+  vi.mocked(api).mockResolvedValue({ userId: other, isSelf: true });
+  expect((await publishNow(authorId, id)).error).toContain('No change was attempted');
+  expect((await reschedulePost(authorId, id, after)).error).toContain('No change was attempted');
+  expect((await publishNow('invalid', id)).error).toContain('No change was attempted');
+  expect(vi.mocked(api).mock.calls).toEqual([
+    ['/api/v1/users/me', read],
+    ['/api/v1/users/me', read],
+  ]);
 });

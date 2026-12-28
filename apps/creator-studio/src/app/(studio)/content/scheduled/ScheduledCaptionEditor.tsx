@@ -5,10 +5,12 @@ import { editScheduledCaption, readScheduledCaption } from './caption-actions';
 import { captionBody, sameCaptionContext, type CaptionSnapshot } from './caption-receipt';
 
 export function ScheduledCaptionEditor({
+  ownerId,
   postId,
   onSaved,
   onClose,
 }: {
+  ownerId: string;
   postId: string;
   onSaved: (body: string) => void;
   onClose: () => void;
@@ -22,10 +24,10 @@ export function ScheduledCaptionEditor({
   const gate = useRef(false);
   useEffect(() => {
     let active = true;
-    void readScheduledCaption(postId)
+    void readScheduledCaption(ownerId, postId)
       .then((result) => {
         if (!active) return;
-        if (result.snapshot) {
+        if (result.snapshot?.authorId === ownerId && result.snapshot.postId === postId) {
           setBase(result.snapshot);
           setDraft(result.snapshot.body);
         } else setError(result.error ?? 'The caption could not be read.');
@@ -39,7 +41,7 @@ export function ScheduledCaptionEditor({
     return () => {
       active = false;
     };
-  }, [postId]);
+  }, [ownerId, postId]);
   function saved(snapshot: CaptionSnapshot) {
     setBase(snapshot);
     setDraft(snapshot.body);
@@ -55,10 +57,11 @@ export function ScheduledCaptionEditor({
     setMessage(null);
     try {
       const result = await editScheduledCaption(base, draft);
-      if (result.snapshot) saved(result.snapshot);
+      if (result.snapshot?.authorId === ownerId && result.snapshot.postId === postId)
+        saved(result.snapshot);
       else {
         setError(result.error ?? 'The caption could not be confirmed.');
-        setUncertain(Boolean(result.check));
+        setUncertain(Boolean(result.check ?? result.snapshot));
       }
     } catch {
       setError(
@@ -77,7 +80,7 @@ export function ScheduledCaptionEditor({
     setError(null);
     setMessage(null);
     try {
-      const result = await readScheduledCaption(postId);
+      const result = await readScheduledCaption(ownerId, postId);
       const latest = result.snapshot;
       if (!latest || !sameCaptionContext(base, latest))
         setError(

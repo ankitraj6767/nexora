@@ -25,11 +25,13 @@ type Confirming = 'publish' | 'delete' | null;
  * browser knows the creator's zone.
  */
 export function ScheduledPostControls({
+  ownerId,
   postId,
   scheduledFor,
   onReceipt,
   onEditCaption,
 }: {
+  ownerId: string;
   postId: string;
   scheduledFor: string;
   onReceipt?: (receipt: ScheduledMutationReceipt) => void;
@@ -94,7 +96,7 @@ export function ScheduledPostControls({
 
   async function cancelPost(): Promise<ScheduleActionResult> {
     try {
-      return await deleteScheduled(postId);
+      return await deleteScheduled(ownerId, postId);
     } catch {
       // Browser-to-Server-Action transport can fail after the API accepts the request.
       // Offer a separate read, never replay the cancellation or claim it worked.
@@ -107,7 +109,7 @@ export function ScheduledPostControls({
 
   function movePost() {
     const requestedFor = localToInstant(when);
-    run(() => reschedulePost(postId, requestedFor), false, {
+    run(() => reschedulePost(ownerId, postId, requestedFor), false, {
       error:
         'We could not confirm the new scheduled time. Check this post’s status before trying again.',
       checkStatus: true,
@@ -117,7 +119,7 @@ export function ScheduledPostControls({
   }
 
   function publishPost() {
-    run(() => publishNow(postId), true, {
+    run(() => publishNow(ownerId, postId), true, {
       error: 'We could not confirm publication. Check this post’s status before trying again.',
       checkStatus: true,
       recoveryKind: 'publish',

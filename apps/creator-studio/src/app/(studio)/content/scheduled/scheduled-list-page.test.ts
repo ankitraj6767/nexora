@@ -7,6 +7,7 @@ import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 import type { ScheduledListRead } from './scheduled-list';
 type Page = typeof import('./page').default;
+const ownerId = '00000000-0000-4000-8000-000000000001';
 const source = ts.transpileModule(readFileSync(new URL('./page.tsx', import.meta.url), 'utf8'), {
   fileName: 'page.tsx',
   compilerOptions: {
@@ -40,6 +41,7 @@ async function render(result: ScheduledListRead, cursor?: string) {
     './ScheduledPostCard': {
       ScheduledPostCard: ({
         postId,
+        ownerId,
         scheduledFor,
         body,
         privacyLabel,
@@ -47,6 +49,7 @@ async function render(result: ScheduledListRead, cursor?: string) {
         placeLabel,
       }: {
         postId: string;
+        ownerId: string;
         scheduledFor: string;
         body: string;
         privacyLabel: string;
@@ -55,7 +58,7 @@ async function render(result: ScheduledListRead, cursor?: string) {
       }) =>
         createElement(
           'li',
-          { 'data-id': postId },
+          { 'data-id': postId, 'data-owner': ownerId },
           `${body} ${scheduledFor} ${privacyLabel} ${mediaLabel} ${placeLabel ?? ''}`,
         ),
     },
@@ -82,10 +85,12 @@ it('exact queue rows and cursor display correct target and timestamp, existing c
   };
   const result = await render({
     status: 'ready',
+    ownerId,
     page: { items: [post], nextCursor: 'later_cursor' },
   });
   expect(result.html).toContain('Synthetic caption 2026-12-30T00:00:00Z');
   expect(result.html).toContain(post.postId);
+  expect(result.html).toContain('data-owner="' + ownerId + '"');
   expect(result.html).toContain(post.privacyLabel);
   expect(result.html).toContain(post.mediaLabel);
   expect(result.html).toContain(post.placeLabel);
@@ -104,10 +109,11 @@ it('unknown stale cursor shows recovery, not false empty or scheduled controls',
   expect(result.html).not.toContain('Scheduled posts waiting');
 });
 it('genuine empty, filtered next-page, and native denial are distinct', async () => {
-  const empty = await render({ status: 'ready', page: { items: [], nextCursor: null } });
+  const empty = await render({ status: 'ready', ownerId, page: { items: [], nextCursor: null } });
   expect(empty.html).toContain('Nothing scheduled');
   const filtered = await render({
     status: 'ready',
+    ownerId,
     page: { items: [], nextCursor: 'later_cursor' },
   });
   expect(filtered.html).toContain('No scheduled posts on this page');

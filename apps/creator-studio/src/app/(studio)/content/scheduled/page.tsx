@@ -82,18 +82,21 @@ export default async function ScheduledPostsPage({
       ) : (
         <>
           <ul className="space-y-12" aria-label="Scheduled posts">
-            {page?.items.map((post) => (
-              <ScheduledPostCard
-                key={post.postId}
-                postId={post.postId}
-                audience={post.audience}
-                body={post.body}
-                scheduledFor={post.scheduledFor}
-                privacyLabel={post.privacyLabel}
-                mediaLabel={post.mediaLabel}
-                placeLabel={post.placeLabel}
-              />
-            ))}
+            {result.status === 'ready'
+              ? result.page.items.map((post) => (
+                  <ScheduledPostCard
+                    key={result.ownerId + ':' + post.postId}
+                    ownerId={result.ownerId}
+                    postId={post.postId}
+                    audience={post.audience}
+                    body={post.body}
+                    scheduledFor={post.scheduledFor}
+                    privacyLabel={post.privacyLabel}
+                    mediaLabel={post.mediaLabel}
+                    placeLabel={post.placeLabel}
+                  />
+                ))
+              : null}
           </ul>
           <nav aria-label="Pagination" className="mt-16 flex items-center gap-8">
             {cursor ? (

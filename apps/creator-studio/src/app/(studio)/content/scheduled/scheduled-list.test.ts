@@ -24,6 +24,7 @@ it('native exact own profile and scheduled page, body/cursor unchanged', async (
   vi.mocked(api).mockResolvedValueOnce({ userId: owner, isSelf: true }).mockResolvedValueOnce(page);
   expect(await readScheduledList('previous_cursor')).toEqual({
     status: 'ready',
+    ownerId: owner,
     page: {
       items: [
         {

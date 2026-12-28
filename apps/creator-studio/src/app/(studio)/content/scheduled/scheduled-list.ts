@@ -81,7 +81,7 @@ export function checkedScheduledPage(raw: unknown, owner: string): SchedulePage 
   return { items, nextCursor: typeof p.nextCursor === 'string' ? p.nextCursor : null };
 }
 export type ScheduledListRead =
-  | { status: 'ready'; page: SchedulePage }
+  | { status: 'ready'; ownerId: string; page: SchedulePage }
   | { status: 'denied' | 'unavailable'; error: string };
 const unavailable: ScheduledListRead = {
   status: 'unavailable',
@@ -104,7 +104,7 @@ export async function readScheduledList(cursor: unknown): Promise<ScheduledListR
       owner,
     );
     return page && (page.nextCursor === null || page.nextCursor !== cursor)
-      ? { status: 'ready', page }
+      ? { status: 'ready', ownerId: owner, page }
       : unavailable;
   } catch (error) {
     if (error instanceof ApiError) {

@@ -2,7 +2,7 @@
 
 import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
-import { ownAuthorId } from '../post-receipt';
+import { isUuid, ownAuthorId } from '../post-receipt';
 import {
   absoluteInstant,
   currentOwnedSchedule,
@@ -77,6 +77,7 @@ function uncertain(kind: 'move' | 'publish', requestedFor?: string): ScheduleAct
 }
 
 async function prepare(
+  ownerId: string,
   postId: string,
   kind: 'move' | 'publish',
   requestedFor?: string,
@@ -90,7 +91,7 @@ async function prepare(
         cache: 'no-store',
       }),
     );
-    if (!authorId) {
+    if (authorId !== ownerId) {
       return {
         refusal: {
           error: 'We could not confirm your publishing identity. No change was attempted.',
@@ -155,17 +156,22 @@ function writeFailure(
 
 /** @param scheduledFor an ISO instant, converted in the browser from its local time. */
 export async function reschedulePost(
+  ownerId: string,
   postId: string,
   scheduledFor: string,
 ): Promise<ScheduleActionResult> {
   if (!UUID.test(postId)) {
     return { error: 'That is not a post.' };
   }
+  if (!isUuid(ownerId))
+    return {
+      error: 'The original publishing identity could not be confirmed. No change was attempted.',
+    };
   const requestedFor = absoluteInstant(scheduledFor);
   if (!requestedFor) {
     return { error: 'Choose a date and time.', timeError: 'Choose a date and time.' };
   }
-  const preparation = await prepare(postId, 'move', requestedFor);
+  const preparation = await prepare(ownerId, postId, 'move', requestedFor);
   if ('refusal' in preparation) return preparation.refusal;
   let raw: unknown;
   try {
@@ -184,11 +190,15 @@ export async function reschedulePost(
   return { receipt, success: 'Moved.' };
 }
 
-export async function publishNow(postId: string): Promise<ScheduleActionResult> {
+export async function publishNow(ownerId: string, postId: string): Promise<ScheduleActionResult> {
   if (!UUID.test(postId)) {
     return { error: 'That is not a post.' };
   }
-  const preparation = await prepare(postId, 'publish');
+  if (!isUuid(ownerId))
+    return {
+      error: 'The original publishing identity could not be confirmed. No change was attempted.',
+    };
+  const preparation = await prepare(ownerId, postId, 'publish');
   if ('refusal' in preparation) return preparation.refusal;
   let raw: unknown;
   try {
@@ -205,9 +215,33 @@ export async function publishNow(postId: string): Promise<ScheduleActionResult> 
   return { receipt, success: 'Published to the selected audience.' };
 }
 
-export async function deleteScheduled(postId: string): Promise<ScheduleActionResult> {
+export async function deleteScheduled(
+  ownerId: string,
+  postId: string,
+): Promise<ScheduleActionResult> {
   if (!UUID.test(postId)) {
     return { error: 'That is not a post.' };
+  }
+  if (!isUuid(ownerId))
+    return {
+      error: 'The original publishing identity could not be confirmed. No change was attempted.',
+    };
+  try {
+    const current = ownAuthorId(
+      await api<unknown>('/api/v1/users/me', {
+        method: 'GET',
+        expectedStatus: 200,
+        cache: 'no-store',
+      }),
+    );
+    if (current !== ownerId)
+      return {
+        error: 'The original publishing identity could not be confirmed. No change was attempted.',
+      };
+  } catch {
+    return {
+      error: 'The original publishing identity could not be confirmed. No change was attempted.',
+    };
   }
   try {
     await api<void>(`/api/v1/posts/${encodeURIComponent(postId)}/schedule`, {

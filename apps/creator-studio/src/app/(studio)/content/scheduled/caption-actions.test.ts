@@ -30,7 +30,7 @@ beforeEach(() => vi.resetAllMocks());
 
 it('loads exact owner current scheduled caption and preserves attachment order', async () => {
   prep();
-  expect(await readScheduledCaption(id)).toEqual({ snapshot: expected });
+  expect(await readScheduledCaption(author, id)).toEqual({ snapshot: expected });
   expect(vi.mocked(api).mock.calls).toEqual([
     ['/api/v1/users/me', { method: 'GET', cache: 'no-store', expectedStatus: 200 }],
     [`/api/v1/posts/${id}`, { method: 'GET', cache: 'no-store', expectedStatus: 200 }],
@@ -81,7 +81,9 @@ it('does not replay an ambiguous PATCH; separate read verifies exact new state',
   prep().mockRejectedValueOnce(Error('network'));
   expect(await editScheduledCaption(expected, 'After')).toHaveProperty('check', true);
   prep(updated);
-  expect(await readScheduledCaption(id)).toEqual({ snapshot: { ...expected, body: 'After' } });
+  expect(await readScheduledCaption(author, id)).toEqual({
+    snapshot: { ...expected, body: 'After' },
+  });
   expect(
     vi.mocked(api).mock.calls.filter(([, options]) => options?.method === 'PATCH'),
   ).toHaveLength(1);
@@ -90,4 +92,13 @@ it('rejects blank and overlong edits before requests', async () => {
   expect(await editScheduledCaption(expected, '  ')).toHaveProperty('error');
   expect(await editScheduledCaption(expected, 'x'.repeat(5001))).toHaveProperty('error');
   expect(api).not.toHaveBeenCalled();
+});
+
+it('does not return a newly signed-in account caption to the originating queue or edit draft', async () => {
+  vi.mocked(api).mockResolvedValue({ userId: another, isSelf: true });
+  expect(await readScheduledCaption(author, id)).not.toHaveProperty('snapshot');
+  expect(await editScheduledCaption(expected, 'After')).not.toHaveProperty('snapshot');
+  expect(await readScheduledCaption('invalid', id)).not.toHaveProperty('snapshot');
+  expect(api).toHaveBeenCalledTimes(2);
+  expect(vi.mocked(api).mock.calls.every(([path]) => path === '/api/v1/users/me')).toBe(true);
 });
