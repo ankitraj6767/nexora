@@ -55,6 +55,10 @@ function fixture(collection?: string) {
   const dependencies: Record<string, unknown> = {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
     react: {
+      useId() {
+        const i = cursor++;
+        return `synthetic-filing-${i}`;
+      },
       useRef(initial: unknown) {
         const i = cursor++;
         if (!(i in slots)) slots[i] = { current: initial };
@@ -264,4 +268,19 @@ it('filing dialog and removal cannot overlap, even stale same-render events; can
   f.actor(viewerId);
   expect(f.html()).toContain('saved.statusUnavailable');
   expect(f.html()).not.toContain('saved.removed');
+});
+
+it('both destination selects use distinct explicit labels with no option text inside the label', () => {
+  const f = fixture();
+  void f.render();
+  f.button('saved.filing.open')?.onClick?.();
+  f.select('existing');
+  const html = f.html();
+  const destination = /<label for="([^"]+)">saved\.filing\.destination<\/label>/.exec(html)?.[1];
+  const existing = /<label for="([^"]+)">saved\.filing\.existingName<\/label>/.exec(html)?.[1];
+  expect(destination).toBeTruthy();
+  expect(existing).toBeTruthy();
+  expect(destination).not.toBe(existing);
+  expect(html).toContain(`<select id="${destination}"`);
+  expect(html).toContain(`<select id="${existing}"`);
 });

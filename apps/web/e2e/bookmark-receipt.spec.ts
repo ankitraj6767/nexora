@@ -106,14 +106,25 @@ test('ordinary stale Save preserves a separately filed bookmark, reload shows it
   await expect(row.getByRole('alert')).toContainText(
     'We couldn’t confirm this change to your saved posts.',
   );
-  await expect(remove).toBeDisabled();
+  await expect(row.getByText(text, { exact: true })).toBeVisible();
+  await expect(remove).toHaveCount(0);
+  await expect(row.getByRole('button', { name: 'Save to collection', exact: true })).toHaveCount(0);
   await expect(row.getByText('Removed from saved.', { exact: true })).toHaveCount(0);
   expect(
     (await apiAs<{ viewerBookmarked: boolean }>(token, 'GET', `/api/v1/posts/${post.id}`))
       .viewerBookmarked,
   ).toBe(false);
   expect(writes).toBe(1);
-  await row.getByRole('button', { name: 'Review saved posts' }).click();
+  const reviewLink = row.getByRole('link', { name: 'Review saved posts', exact: true });
+  await expect(reviewLink).toHaveAttribute('href', '/saved');
+  const reviewRead = page.waitForResponse(
+    (response) =>
+      response.request().isNavigationRequest() &&
+      new URL(response.url()).pathname === '/saved' &&
+      response.status() === 200,
+  );
+  await reviewLink.click();
+  await reviewRead;
   await expect(
     main.getByRole('heading', { name: 'No visible saved posts here', exact: true }),
   ).toBeVisible();

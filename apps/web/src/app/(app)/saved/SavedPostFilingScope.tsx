@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useReactionViewer } from '@/app/_post/reactions';
 import { useT } from '@/i18n/client';
 import { canonicalCollectionDraft } from '@/lib/saved-collection-name';
@@ -32,6 +32,8 @@ export function SavedPostFilingScope({
 }) {
   const t = useT(),
     active = useReactionViewer();
+  const destinationId = useId(),
+    existingId = useId();
   const original = useRef({ viewerId, postId, collection }),
     retired = useRef(false),
     activeRef = useRef(active);
@@ -232,9 +234,10 @@ export function SavedPostFilingScope({
       >
         {stage === 'editing' ? (
           <div className="space-y-12">
-            <label className="block space-y-4 text-sm font-medium">
-              {t('saved.filing.destination')}
+            <div className="space-y-4 text-sm font-medium">
+              <label htmlFor={destinationId}>{t('saved.filing.destination')}</label>
               <select
+                id={destinationId}
                 value={mode}
                 onChange={(event) => {
                   const value = event.target.value;
@@ -257,11 +260,12 @@ export function SavedPostFilingScope({
                 ) : null}
                 <option value="new">{t('saved.filing.new')}</option>
               </select>
-            </label>
+            </div>
             {mode === 'existing' ? (
-              <label className="block space-y-4 text-sm font-medium">
-                {t('saved.filing.existingName')}
+              <div className="space-y-4 text-sm font-medium">
+                <label htmlFor={existingId}>{t('saved.filing.existingName')}</label>
                 <select
+                  id={existingId}
                   value={name}
                   onChange={(event) => setName(event.target.value)}
                   className="nx-input w-full"
@@ -273,7 +277,7 @@ export function SavedPostFilingScope({
                     </option>
                   ))}
                 </select>
-              </label>
+              </div>
             ) : mode === 'new' ? (
               <label className="block space-y-4 text-sm font-medium">
                 {t('saved.filing.newName')}
