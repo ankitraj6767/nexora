@@ -1577,7 +1577,7 @@
   "deleteAccountScreenRecoveryHelp": "Need a password?",
   "deleteAccountScreenRecoveryInstructions": "If you never set a password for this account or don’t know it, you can request a reset using an email already verified on this account. Before signing out, make sure you can receive mail at that address and can sign back into this account. In Settings, sign out, then choose “Forgot password?” on the sign-in screen. Completing the reset signs you out on every device. Sign back into the same account and return here. Resetting a password doesn’t request deletion.",
   "deleteAccountScreenDeleteSubtitle": "Scheduled after a grace period, then permanent",
-  "accountDataScreenRequestedMessage": "Export requested. Come back in a few minutes.",
+  "accountDataScreenRequestedMessage": "Export requested. Check your requests for updates.",
   "accountDataScreenConfirmPassword": "Confirm your password",
   "accountDataScreenPasswordBody": "This archive contains everything on your account. Enter your password to get a download link.",
   "accountDataScreenLinkReady": "Download link ready",
@@ -4550,5 +4550,9 @@
   "deleteAccountScreenStatusUnavailable": "Current deletion status could not be confirmed. Check again before taking an account action.",
   "deleteAccountScreenCancelUnconfirmed": "Cancellation was not confirmed. Review the current deletion status before acting again.",
   "deleteAccountScreenCancelUnavailable": "This deletion can no longer be cancelled.",
-  "deleteAccountScreenDeactivateUnconfirmed": "Account deactivation was not confirmed. Sign in again to review your account; do not repeat the request from this screen."
+  "deleteAccountScreenDeactivateUnconfirmed": "Account deactivation was not confirmed. Sign in again to review your account; do not repeat the request from this screen.",
+  "accountDataScreenExistingRequest": "Your existing export request is still open.",
+  "accountDataScreenRequestUnconfirmed": "The export request was not confirmed. Review current requests; no new request will be sent from this screen.",
+  "accountDataScreenRequestNotListed": "The export request was confirmed, but its current history entry is unavailable. Review current requests.",
+  "accountDataScreenReviewRequests": "Review current requests"
 }

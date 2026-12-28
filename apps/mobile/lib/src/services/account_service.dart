@@ -910,10 +910,13 @@ class AccountService {
   /// Status for the normal export screen only. An unreadable history is not an empty history.
   Future<List<DataRequest>?> ownExportStatus() async {
     try {
+      var complete = false;
       final payload = await _api.readExactSession(
         '/api/v1/users/me/data-requests',
+        fresh: true,
+        onHeaders: (h) => complete = _deletionJson(h),
       );
-      if (payload is! List) return null;
+      if (!complete || payload is! List) return null;
       final exports = <DataRequest>[];
       final seen = <String>{};
       for (final item in payload) {
@@ -995,10 +998,34 @@ class AccountService {
     'CANCELLED',
   };
 
-  /// Requests a data export. Produced asynchronously by a worker; poll [dataRequests] for readiness.
-  Future<DataRequest> requestExport() async {
-    final json = await _api.post('/api/v1/users/me/export');
-    return DataRequest.fromJson(json as Map<String, dynamic>);
+  /// Exact native accepted receipt. Existing queued exports can be returned
+  /// with created=false; no fabricated history row or completion estimate.
+  Future<({String requestId, String status, bool created})?>
+  requestExport() async {
+    try {
+      var complete = false;
+      final raw = await _api.postExactSession(
+        '/api/v1/users/me/export',
+        expectedStatus: 202,
+        maxResponseBytes: 2048,
+        onHeaders: (h) => complete = _deletionJson(h),
+      );
+      if (!complete || raw is! Map<String, dynamic>) return null;
+      final id = raw['requestId'],
+          status = raw['status'],
+          created = raw['created'];
+      if (id is! String ||
+          !_ownDataRequestId.hasMatch(id) ||
+          status is! String ||
+          !const {'RECEIVED', 'VERIFIED', 'IN_PROGRESS'}.contains(status) ||
+          created is! bool ||
+          (created && status != 'VERIFIED')) {
+        return null;
+      }
+      return (requestId: id, status: status, created: created);
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Exchanges a password for a short-lived signed download URL.

@@ -924,7 +924,7 @@
   "deleteAccountScreenRecoveryHelp": "هل تحتاج إلى كلمة مرور؟",
   "deleteAccountScreenRecoveryInstructions": "إذا لم تعيّن كلمة مرور لهذا الحساب من قبل أو لم تعد تعرفها، يمكنك طلب إعادة تعيينها باستخدام بريد إلكتروني سبق التحقق منه لهذا الحساب. قبل تسجيل الخروج، تأكد من أنك تستطيع تلقي الرسائل على ذلك العنوان وتسجيل الدخول مجددًا إلى هذا الحساب. سجّل الخروج من الإعدادات، ثم اختر «نسيت كلمة المرور؟» على شاشة تسجيل الدخول. إكمال إعادة التعيين يسجّل خروجك من كل الأجهزة. سجّل الدخول مجددًا إلى الحساب نفسه ثم عُد إلى هنا. إعادة تعيين كلمة المرور لا ترسل طلب حذف.",
   "deleteAccountScreenDeleteSubtitle": "يُجدول بعد فترة سماح، ثم يصبح نهائيًا",
-  "accountDataScreenRequestedMessage": "طُلب التصدير. عُد بعد بضع دقائق.",
+  "accountDataScreenRequestedMessage": "تم طلب تصدير البيانات. راجع طلباتك لمعرفة التحديثات.",
   "accountDataScreenConfirmPassword": "أكّد كلمة المرور",
   "accountDataScreenPasswordBody": "يحتوي هذا الأرشيف على كل ما في حسابك. أدخل كلمة المرور للحصول على رابط التنزيل.",
   "accountDataScreenLinkReady": "رابط التنزيل جاهز",
@@ -2457,5 +2457,9 @@
   "deleteAccountScreenStatusUnavailable": "تعذّر تأكيد حالة حذف الحساب الحالية. تحقق مجددًا قبل اتخاذ إجراء على الحساب.",
   "deleteAccountScreenCancelUnconfirmed": "لم يُؤكَّد الإلغاء. راجع حالة الحذف الحالية قبل اتخاذ إجراء آخر.",
   "deleteAccountScreenCancelUnavailable": "لم يعد بالإمكان إلغاء طلب الحذف هذا.",
-  "deleteAccountScreenDeactivateUnconfirmed": "لم يُؤكَّد تعطيل الحساب. سجّل الدخول مجددًا لمراجعة حسابك؛ لا تكرر الطلب من هذه الشاشة."
+  "deleteAccountScreenDeactivateUnconfirmed": "لم يُؤكَّد تعطيل الحساب. سجّل الدخول مجددًا لمراجعة حسابك؛ لا تكرر الطلب من هذه الشاشة.",
+  "accountDataScreenExistingRequest": "لا يزال طلب التصدير الحالي مفتوحًا.",
+  "accountDataScreenRequestUnconfirmed": "لم يُؤكَّد طلب التصدير. راجع الطلبات الحالية؛ لن يُرسل طلب جديد من هذه الشاشة.",
+  "accountDataScreenRequestNotListed": "تأكد طلب التصدير، لكن إدخاله في السجل الحالي غير متاح. راجع الطلبات الحالية.",
+  "accountDataScreenReviewRequests": "مراجعة الطلبات الحالية"
 }

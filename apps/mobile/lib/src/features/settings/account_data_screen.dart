@@ -36,6 +36,10 @@ class _AccountDataScreenState extends State<AccountDataScreen> {
   Object? _error;
   bool _loading = true;
   bool _requesting = false;
+  bool _requestReview = false;
+  String? _confirmedRequestId;
+  Route<dynamic>? _dialog;
+  NavigatorState? _dialogNavigator;
   int _statusGeneration = 0;
   bool _downloadBusy = false;
   late final Services _services;
@@ -45,18 +49,30 @@ class _AccountDataScreenState extends State<AccountDataScreen> {
   late bool _scopeValidated;
   StreamSubscription<void>? _credentials;
 
-  bool get _ownsScope => _scopeOwner != null &&
+  bool get _ownsScope =>
+      _scopeOwner != null &&
       _scopeOwner == _services.session.profileCacheOwner &&
-      _services.session.isValidated && _services.session.status == AuthStatus.signedIn &&
-      _services.api.hasSession && _scopeSession == _services.api.sessionGeneration &&
+      _services.session.isValidated &&
+      _services.session.status == AuthStatus.signedIn &&
+      _services.api.hasSession &&
+      _scopeSession == _services.api.sessionGeneration &&
       _scopeEpoch == _services.api.credentialEpoch;
 
   void _syncScope() {
     final owner = _services.session.profileCacheOwner;
     final session = _services.api.sessionGeneration;
     final epoch = _services.api.credentialEpoch;
-    final validated = _services.session.isValidated && _services.session.status == AuthStatus.signedIn;
-    if (!mounted || (_scopeOwner == owner && _scopeSession == session && _scopeEpoch == epoch && _scopeValidated == validated)) return;
+    final validated =
+        _services.session.isValidated &&
+        _services.session.status == AuthStatus.signedIn;
+    if (!mounted ||
+        (_scopeOwner == owner &&
+            _scopeSession == session &&
+            _scopeEpoch == epoch &&
+            _scopeValidated == validated)) {
+      return;
+    }
+    _retireDialog();
     _scopeOwner = owner;
     _scopeSession = session;
     _scopeEpoch = epoch;
@@ -67,6 +83,8 @@ class _AccountDataScreenState extends State<AccountDataScreen> {
       _error = null;
       _loading = _ownsScope;
       _requesting = false;
+      _requestReview = false;
+      _confirmedRequestId = null;
       _downloadBusy = false;
     });
     if (_ownsScope) _load();
@@ -79,9 +97,13 @@ class _AccountDataScreenState extends State<AccountDataScreen> {
     _scopeOwner = _services.session.profileCacheOwner;
     _scopeSession = _services.api.sessionGeneration;
     _scopeEpoch = _services.api.credentialEpoch;
-    _scopeValidated = _services.session.isValidated && _services.session.status == AuthStatus.signedIn;
+    _scopeValidated =
+        _services.session.isValidated &&
+        _services.session.status == AuthStatus.signedIn;
     _services.session.addListener(_syncScope);
-    _credentials = _services.api.credentialEpochChanges.listen((_) => _syncScope());
+    _credentials = _services.api.credentialEpochChanges.listen(
+      (_) => _syncScope(),
+    );
     _load();
   }
 
@@ -89,10 +111,12 @@ class _AccountDataScreenState extends State<AccountDataScreen> {
   void dispose() {
     _services.session.removeListener(_syncScope);
     _credentials?.cancel();
+    _retireDialog();
     super.dispose();
   }
 
   Future<void> _load() async {
+    _retireDialog();
     final services = _services;
     final epoch = services.api.credentialEpoch;
     final caller = services.session.me?.userId;
@@ -105,13 +129,16 @@ class _AccountDataScreenState extends State<AccountDataScreen> {
         services.session.status == AuthStatus.signedIn &&
         services.session.isValidated &&
         caller != null &&
-        caller == services.session.profileCacheOwner && _ownsScope;
+        caller == services.session.profileCacheOwner &&
+        _ownsScope;
     setState(() {
       _loading = true;
       _error = null;
       _requests = const [];
     });
-    final requests = current() ? await services.account.ownExportStatus() : null;
+    final requests = current()
+        ? await services.account.ownExportStatus()
+        : null;
     if (!mounted || generation != _statusGeneration) return;
     setState(() {
       _loading = false;
@@ -119,26 +146,86 @@ class _AccountDataScreenState extends State<AccountDataScreen> {
         _error = const FormatException();
       } else {
         _requests = requests;
+        final confirmed = _confirmedRequestId;
+        if (confirmed != null &&
+            requests.any((r) => r.requestId == confirmed)) {
+          _requestReview = false;
+          _confirmedRequestId = null;
+        }
       }
     });
   }
 
+  void _retireDialog() {
+    final route = _dialog, navigator = _dialogNavigator;
+    _dialog = null;
+    _dialogNavigator = null;
+    if (route == null || navigator == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (navigator.mounted && route.isActive) navigator.removeRoute(route);
+    });
+  }
+
+  Future<T?> _showScopedDialog<T>(
+    bool Function() current,
+    WidgetBuilder builder,
+  ) async {
+    if (!current() || _dialog != null) return null;
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final route = DialogRoute<T>(
+      context: context,
+      themes: InheritedTheme.capture(from: context, to: navigator.context),
+      builder: (ctx) => current() ? builder(ctx) : const SizedBox.shrink(),
+    );
+    _dialog = route;
+    _dialogNavigator = navigator;
+    final result = await navigator.push(route);
+    if (_dialog == route) {
+      _dialog = null;
+      _dialogNavigator = null;
+    }
+    return current() ? result : null;
+  }
+
   Future<void> _request() async {
-    if (!_ownsScope || _requesting || _downloadBusy) return;
-    final owner = _scopeOwner;
-    final session = _scopeSession;
-    final epoch = _scopeEpoch;
-    bool current() => mounted && _ownsScope && owner == _scopeOwner &&
-        session == _scopeSession && epoch == _scopeEpoch;
+    if (!_ownsScope ||
+        _requesting ||
+        _downloadBusy ||
+        _loading ||
+        _error != null ||
+        _requestReview) {
+      return;
+    }
+    final owner = _scopeOwner, session = _scopeSession, epoch = _scopeEpoch;
+    bool current() =>
+        mounted &&
+        _ownsScope &&
+        owner == _scopeOwner &&
+        session == _scopeSession &&
+        epoch == _scopeEpoch;
     final l10n = L10n.of(context);
     setState(() => _requesting = true);
     try {
-      await _services.account.requestExport();
+      final receipt = await _services.account.requestExport();
       if (!current()) return;
-      await _load();
-      if (mounted && current()) showMessage(context, l10n.accountDataScreenRequestedMessage);
-    } catch (error) {
-      if (mounted && current()) showMessage(context, describeError(error), isError: true);
+      setState(() {
+        _requestReview = true;
+        _confirmedRequestId = receipt?.requestId;
+      });
+      // Whether the request is confirmed or not, do not repeat it. A
+      // current history read may display a confirmed row but not infer
+      // an absent request failed (the history is bounded).
+      if (receipt != null) {
+        await _load();
+        if (mounted && current()) {
+          showMessage(
+            context,
+            receipt.created
+                ? l10n.accountDataScreenRequestedMessage
+                : l10n.accountDataScreenExistingRequest,
+          );
+        }
+      }
     } finally {
       if (current()) setState(() => _requesting = false);
     }
@@ -148,22 +235,38 @@ class _AccountDataScreenState extends State<AccountDataScreen> {
   /// history generation and credential before both password exchange and
   /// handing the capability to another app or the explicit clipboard action.
   Future<void> _download(DataRequest request, {int? part}) async {
-    if (!_ownsScope || _downloadBusy || _requesting || !_requests.contains(request)) return;
+    if (!_ownsScope ||
+        _downloadBusy ||
+        _requesting ||
+        !_requests.contains(request)) {
+      return;
+    }
     final owner = _scopeOwner;
     final session = _scopeSession;
     final epoch = _scopeEpoch;
     final generation = _statusGeneration;
-    bool current() => mounted && _ownsScope && owner == _scopeOwner &&
-        session == _scopeSession && epoch == _scopeEpoch && generation == _statusGeneration;
+    bool current() =>
+        mounted &&
+        _ownsScope &&
+        owner == _scopeOwner &&
+        session == _scopeSession &&
+        epoch == _scopeEpoch &&
+        generation == _statusGeneration;
     final l10n = L10n.of(context);
     setState(() => _downloadBusy = true);
     try {
-      final password = await showDialog<String>(
-        context: context,
-        builder: (context) => const _PasswordDialog(),
+      final password = await _showScopedDialog<String>(
+        current,
+        (context) => const _PasswordDialog(),
       );
-      if (!mounted || !current() || password == null || password.isEmpty) return;
-      final receipt = await _services.account.exportDownload(request, password: password, part: part);
+      if (!mounted || !current() || password == null || password.isEmpty) {
+        return;
+      }
+      final receipt = await _services.account.exportDownload(
+        request,
+        password: password,
+        part: part,
+      );
       if (!mounted || !current()) return;
       if (receipt == null || !receipt.isUsableAt(DateTime.now())) {
         showMessage(context, l10n.accountDataScreenNoLink, isError: true);
@@ -171,13 +274,16 @@ class _AccountDataScreenState extends State<AccountDataScreen> {
       }
       // Keep the bearer capability off the clipboard and screen unless the
       // current owner explicitly chooses an action.
-      final action = await showDialog<String>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
+      final action = await _showScopedDialog<String>(
+        current,
+        (dialogContext) => AlertDialog(
           title: Text(l10n.accountDataScreenLinkReady),
           content: Text(l10n.accountDataScreenLinkSensitive),
           actions: [
-            TextButton(onPressed: () => Navigator.of(dialogContext).pop(), child: Text(l10n.actionCancel)),
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: Text(l10n.actionCancel),
+            ),
             TextButton(
               key: const Key('export-copy-confirmed-link'),
               onPressed: () => Navigator.of(dialogContext).pop('copy'),
@@ -203,13 +309,20 @@ class _AccountDataScreenState extends State<AccountDataScreen> {
         }
       } else if (action == 'copy') {
         await Clipboard.setData(ClipboardData(text: receipt.rawUrl));
-        if (mounted && current()) showMessage(context, l10n.accountDataScreenLinkCopied);
+        if (mounted && current()) {
+          showMessage(context, l10n.accountDataScreenLinkCopied);
+        }
       }
     } catch (error) {
-      if (mounted && current()) showMessage(context, describeError(error), isError: true);
+      if (mounted && current()) {
+        showMessage(context, describeError(error), isError: true);
+      }
     } finally {
-      if (mounted && _ownsScope && owner == _scopeOwner &&
-          session == _scopeSession && epoch == _scopeEpoch) {
+      if (mounted &&
+          _ownsScope &&
+          owner == _scopeOwner &&
+          session == _scopeSession &&
+          epoch == _scopeEpoch) {
         setState(() => _downloadBusy = false);
       }
     }
@@ -219,7 +332,9 @@ class _AccountDataScreenState extends State<AccountDataScreen> {
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
     final colors = context.colors;
-    final dateFormat = DateFormat.yMMMd(Localizations.localeOf(context).toLanguageTag());
+    final dateFormat = DateFormat.yMMMd(
+      Localizations.localeOf(context).toLanguageTag(),
+    );
     final exports = _ownsScope ? _requests : const <DataRequest>[];
 
     return Scaffold(
@@ -229,105 +344,179 @@ class _AccountDataScreenState extends State<AccountDataScreen> {
           : _loading
           ? const LoadingState()
           : _error != null
-              ? ErrorStateView(error: _error!, onRetry: _load)
-              : RefreshIndicator(
-                  onRefresh: _load,
-                  child: ListView(
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.all(Space.x16),
-                        child: Text(
-                          l10n.accountDataScreenIntro(Brand.name),
-                          style: TextStyle(color: colors.textMuted, fontSize: 13, height: 1.45),
-                        ),
+          ? _requestReview
+                ? EmptyStateView(
+                    title: l10n.settingsData,
+                    message: _confirmedRequestId == null
+                        ? l10n.accountDataScreenRequestUnconfirmed
+                        : l10n.accountDataScreenRequestNotListed,
+                    action: OutlinedButton(
+                      onPressed: _load,
+                      child: Text(l10n.accountDataScreenReviewRequests),
+                    ),
+                  )
+                : ErrorStateView(error: _error!, onRetry: _load)
+          : RefreshIndicator(
+              onRefresh: _load,
+              child: ListView(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.all(Space.x16),
+                    child: Text(
+                      l10n.accountDataScreenIntro(Brand.name),
+                      style: TextStyle(
+                        color: colors.textMuted,
+                        fontSize: 13,
+                        height: 1.45,
                       ),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: Space.x16),
-                        child: FilledButton.icon(
-                          onPressed: _requesting || _downloadBusy ? null : _request,
-                          icon: const Icon(Icons.download_outlined, size: 18),
-                          label: Text(
-                            _requesting ? l10n.accountDataScreenRequesting : l10n.settingsExportData,
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: Space.x16),
+                    child: FilledButton.icon(
+                      onPressed: _requesting || _downloadBusy || _requestReview
+                          ? null
+                          : _request,
+                      icon: const Icon(Icons.download_outlined, size: 18),
+                      label: Text(
+                        _requesting
+                            ? l10n.accountDataScreenRequesting
+                            : l10n.settingsExportData,
+                      ),
+                    ),
+                  ),
+                  if (_requestReview)
+                    Padding(
+                      padding: const EdgeInsets.all(Space.x16),
+                      child: Column(
+                        children: [
+                          Text(
+                            _confirmedRequestId == null
+                                ? l10n.accountDataScreenRequestUnconfirmed
+                                : l10n.accountDataScreenRequestNotListed,
                           ),
-                        ),
+                          OutlinedButton(
+                            onPressed: _requesting || _downloadBusy
+                                ? null
+                                : _load,
+                            child: Text(l10n.accountDataScreenReviewRequests),
+                          ),
+                        ],
                       ),
-                      if (exports.isNotEmpty)
-                        SettingsSection(
-                          title: l10n.accountDataScreenYourRequests,
-                          footnote: l10n.accountDataScreenRequestsFootnote,
-                          children: [
-                            for (final request in exports) ...[
-                              ListTile(
-                                leading: Icon(
-                                  request.isReady
-                                      ? Icons.folder_zip_outlined
-                                      : _failed(request)
-                                          ? Icons.error_outline
-                                          : Icons.hourglass_top,
-                                  color: request.isReady
-                                      ? colors.success
-                                      : _failed(request)
-                                          ? colors.danger
-                                          : colors.textMuted,
-                                ),
-                                title: Text(
-                                  _statusLabel(l10n, request),
-                                  style: const TextStyle(fontSize: 14),
-                                ),
-                                subtitle: Text(
-                                  [
-                                    if (request.requestedAt != null)
-                                      l10n.accountDataScreenRequestedAgo(relativeTime(request.requestedAt)),
-                                    if (request.expiresAt != null)
-                                      l10n.accountDataScreenAvailableUntil(
-                                        dateFormat.format(request.expiresAt!.toLocal()),
-                                      ),
-                                  ].join(' · '),
-                                  style: TextStyle(color: colors.textMuted, fontSize: 12),
-                                ),
-                                trailing: request.isReady && request.downloadParts.length == 1
-                                    ? TextButton(
-                                        onPressed: _downloadBusy || _requesting ? null : () => _download(request),
-                                        child: Text(l10n.accountDataScreenDownload),
-                                      )
-                                    : null,
+                    ),
+                  if (exports.isNotEmpty)
+                    SettingsSection(
+                      title: l10n.accountDataScreenYourRequests,
+                      footnote: l10n.accountDataScreenRequestsFootnote,
+                      children: [
+                        for (final request in exports) ...[
+                          ListTile(
+                            leading: Icon(
+                              request.isReady
+                                  ? Icons.folder_zip_outlined
+                                  : _failed(request)
+                                  ? Icons.error_outline
+                                  : Icons.hourglass_top,
+                              color: request.isReady
+                                  ? colors.success
+                                  : _failed(request)
+                                  ? colors.danger
+                                  : colors.textMuted,
+                            ),
+                            title: Text(
+                              _statusLabel(l10n, request),
+                              style: const TextStyle(fontSize: 14),
+                            ),
+                            subtitle: Text(
+                              [
+                                if (request.requestedAt != null)
+                                  l10n.accountDataScreenRequestedAgo(
+                                    relativeTime(request.requestedAt),
+                                  ),
+                                if (request.expiresAt != null)
+                                  l10n.accountDataScreenAvailableUntil(
+                                    dateFormat.format(
+                                      request.expiresAt!.toLocal(),
+                                    ),
+                                  ),
+                              ].join(' · '),
+                              style: TextStyle(
+                                color: colors.textMuted,
+                                fontSize: 12,
                               ),
-                              // A multi-part archive: one action per part, because each part is its own
-                              // password-checked link on the server.
-                              if (request.isReady && request.downloadParts.length > 1)
-                                Padding(
-                                  padding: const EdgeInsetsDirectional.fromSTEB(
-                                      Space.x16, 0, Space.x16, Space.x8),
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
+                            ),
+                            trailing:
+                                request.isReady &&
+                                    request.downloadParts.length == 1
+                                ? TextButton(
+                                    onPressed: _downloadBusy || _requesting
+                                        ? null
+                                        : () => _download(request),
+                                    child: Text(l10n.accountDataScreenDownload),
+                                  )
+                                : null,
+                          ),
+                          // A multi-part archive: one action per part, because each part is its own
+                          // password-checked link on the server.
+                          if (request.isReady &&
+                              request.downloadParts.length > 1)
+                            Padding(
+                              padding: const EdgeInsetsDirectional.fromSTEB(
+                                Space.x16,
+                                0,
+                                Space.x16,
+                                Space.x8,
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    l10n.accountDataScreenPartsIntro(
+                                      request.downloadParts.length,
+                                    ),
+                                    style: TextStyle(
+                                      color: colors.textMuted,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                  Wrap(
+                                    spacing: Space.x8,
                                     children: [
-                                      Text(
-                                        l10n.accountDataScreenPartsIntro(request.downloadParts.length),
-                                        style: TextStyle(color: colors.textMuted, fontSize: 12),
-                                      ),
-                                      Wrap(
-                                        spacing: Space.x8,
-                                        children: [
-                                          for (final part in request.downloadParts)
-                                            OutlinedButton.icon(
-                                              key: Key('export-part-${request.requestId}-$part'),
-                                              onPressed: _downloadBusy || _requesting ? null : () => _download(request, part: part),
-                                              icon: const Icon(Icons.download_outlined, size: 18),
-                                              label: Text(l10n.accountDataScreenDownloadPart(
-                                                  part, request.downloadParts.length)),
+                                      for (final part in request.downloadParts)
+                                        OutlinedButton.icon(
+                                          key: Key(
+                                            'export-part-${request.requestId}-$part',
+                                          ),
+                                          onPressed:
+                                              _downloadBusy || _requesting
+                                              ? null
+                                              : () => _download(
+                                                  request,
+                                                  part: part,
+                                                ),
+                                          icon: const Icon(
+                                            Icons.download_outlined,
+                                            size: 18,
+                                          ),
+                                          label: Text(
+                                            l10n.accountDataScreenDownloadPart(
+                                              part,
+                                              request.downloadParts.length,
                                             ),
-                                        ],
-                                      ),
+                                          ),
+                                        ),
                                     ],
                                   ),
-                                ),
-                            ],
-                          ],
-                        ),
-                      const SizedBox(height: Space.x32),
-                    ],
-                  ),
-                ),
+                                ],
+                              ),
+                            ),
+                        ],
+                      ],
+                    ),
+                  const SizedBox(height: Space.x32),
+                ],
+              ),
+            ),
     );
   }
 
@@ -340,7 +529,8 @@ class _AccountDataScreenState extends State<AccountDataScreen> {
       'RECEIVED' || 'VERIFIED' => l10n.accountDataScreenStatusQueued,
       'IN_PROGRESS' => l10n.accountDataScreenStatusRunning,
       // A status read cannot establish why an archive cannot be downloaded.
-      'COMPLETED' || 'PARTIALLY_FULFILLED' => l10n.accountDataScreenStatusUnavailable,
+      'COMPLETED' ||
+      'PARTIALLY_FULFILLED' => l10n.accountDataScreenStatusUnavailable,
       'REJECTED' => l10n.accountDataScreenStatusFailed,
       'CANCELLED' => l10n.accountDataScreenStatusCancelled,
       _ => l10n.accountDataScreenStatusUnavailable,
