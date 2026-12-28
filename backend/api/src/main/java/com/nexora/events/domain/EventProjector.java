@@ -5,9 +5,12 @@ import com.nexora.events.api.EventState;
 import com.nexora.events.api.EventView;
 import com.nexora.events.api.RsvpStatus;
 import com.nexora.events.infrastructure.EventAttendeeRepository;
+import com.nexora.events.infrastructure.EventAttendanceReadRow;
 import com.nexora.events.infrastructure.EventCohostRepository;
 import com.nexora.events.infrastructure.EventInviteRepository;
 import com.nexora.platform.security.NexoraPrincipal;
+import com.nexora.platform.error.ErrorCode;
+import com.nexora.platform.error.NexoraException;
 import com.nexora.profiles.api.ProfileSummaries;
 import com.nexora.profiles.api.ProfileSummary;
 import org.springframework.data.domain.Limit;
@@ -66,7 +69,7 @@ public class EventProjector {
     /**
      * A page of events for one viewer, in a fixed number of queries.
      *
-     * <p>Five loads regardless of page size: co-hosts, the viewer's own RSVPs, the viewer's invitations, host
+     * <p>Five loads regardless of page size: co-hosts, current counts with the viewer's own RSVP, the viewer's invitations, host
      * summaries, and nothing else. Every input appears in the output — filtering happens in
      * {@link EventGate#visible} before this is reached.
      */
@@ -83,11 +86,13 @@ public class EventProjector {
                 .computeIfAbsent(row.getEventId(), key -> new ArrayList<>())
                 .add(row.getUserId()));
 
-        Map<UUID, RsvpStatus> myRsvp = new LinkedHashMap<>();
+        // A concurrent answer may commit after the candidate EventEntity was loaded.
+        // The counters and the answer must come from the same statement.
+        Map<UUID, EventAttendanceReadRow> attendance = new LinkedHashMap<>();
+        attendees.readAttendanceSnapshots(viewerId, eventIds)
+                .forEach(row -> attendance.put(row.eventId(), row));
         Set<UUID> myInvites = new HashSet<>();
         if (viewerId != null) {
-            attendees.findForViewer(viewerId, eventIds)
-                    .forEach(row -> myRsvp.put(row.getEventId(), row.getStatus()));
             myInvites.addAll(invites.findInvitedAmong(viewerId, eventIds));
         }
 
@@ -100,7 +105,13 @@ public class EventProjector {
             List<UUID> eventCohosts = cohostsByEvent.getOrDefault(event.getId(), List.of());
             boolean manages = viewerId != null
                     && (viewerId.equals(event.getHostId()) || eventCohosts.contains(viewerId));
-            RsvpStatus rsvp = myRsvp.get(event.getId());
+            EventAttendanceReadRow current = attendance.get(event.getId());
+            if (current == null) {
+                // A concurrent erasure can remove the event between the candidate read
+                // and the scalar snapshot. Do not render stale or invented attendance.
+                throw new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+            }
+            RsvpStatus rsvp = current.status() == null ? null : RsvpStatus.valueOf(current.status());
             ProfileSummary host = hosts.get(event.getHostId());
 
             // The join link: managers, and people who said they are going. Not "interested" — an interested
@@ -135,8 +146,8 @@ public class EventProjector {
                     event.getLocationName(),
                     event.getLocationLat(),
                     event.getLocationLon(),
-                    event.getGoingCount(),
-                    event.getInterestedCount(),
+                    current.goingCount(),
+                    current.interestedCount(),
                     state,
                     event.getCancelReason(),
                     eventCohosts.size() > COHOST_CEILING.max()

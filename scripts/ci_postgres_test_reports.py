@@ -50,6 +50,7 @@ REQUIRED = {
     "com.nexora.events.domain.EventCursorPrivacyDbTest": 3,
     "com.nexora.events.domain.EventCompletionWorkerDbTest": 4,
     "com.nexora.events.domain.EventManagerWriteDbTest": 6,
+    "com.nexora.events.domain.EventProjectionDbTest": 6,
     "com.nexora.events.domain.EventReminderWorkerDbTest": 5,
     "com.nexora.events.domain.EventRsvpWriteDbTest": 7,
     "com.nexora.events.domain.EventTimeDbTest": 9,

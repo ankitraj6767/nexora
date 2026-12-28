@@ -55,6 +55,17 @@ public interface EventAttendeeRepository
             """)
     List<UUID> findNotifiable(@Param("eventId") UUID eventId, Limit limit);
 
+    /** Current event counters and the viewer's own answer from one statement snapshot. */
+    @Query("""
+            SELECT new com.nexora.events.infrastructure.EventAttendanceReadRow(
+                e.id, e.goingCount, e.interestedCount, a.status)
+            FROM EventEntity e
+            LEFT JOIN EventAttendeeEntity a ON a.eventId = e.id AND a.userId = :viewerId
+            WHERE e.id IN :eventIds
+            """)
+    List<EventAttendanceReadRow> readAttendanceSnapshots(@Param("viewerId") UUID viewerId,
+                                                         @Param("eventIds") Collection<UUID> eventIds);
+
     /** The caller's answers across a set of events, in one query. Keeps a discovery page from being N+1. */
     @Query("SELECT a FROM EventAttendeeEntity a "
             + "WHERE a.userId = :userId AND a.eventId IN :eventIds")
