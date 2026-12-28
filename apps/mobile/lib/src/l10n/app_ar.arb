@@ -2450,5 +2450,6 @@
   "onboardingPrivacyReviewChanged": "تغيّرت إعدادات خصوصيتك الحالية أو تعذّر التحقق منها. راجع الإعداد الافتراضي الحالي قبل المتابعة.",
   "onboardingPrivacyReviewUnknown": "لم يُؤكَّد الجمهور الافتراضي المطلوب. راجع الاختيار الحالي؛ لن يتكرر أي طلب تلقائيًا.",
   "onboardingPrivacyReviewCurrent": "مراجعة الجمهور الافتراضي الحالي",
-  "savedReloadPosts": "إعادة تحميل المنشورات المحفوظة"
+  "savedReloadPosts": "إعادة تحميل المنشورات المحفوظة",
+  "pageListReloadPages": "إعادة تحميل الصفحات من البداية"
 }

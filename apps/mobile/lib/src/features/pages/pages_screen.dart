@@ -266,7 +266,7 @@ class _PageBrowsePaneState extends State<_PageBrowsePane> {
   List<PageProfile> _rows = const [];
   String? _next;
   final _consumed = <String>{};
-  bool _loading = true, _more = false;
+  bool _loading = true, _more = false, _restartRequired = false;
   Object? _error, _moreError;
   int _generation = 0;
   bool _current(int generation) =>
@@ -288,6 +288,7 @@ class _PageBrowsePaneState extends State<_PageBrowsePane> {
       _consumed.clear();
       _loading = true;
       _more = false;
+      _restartRequired = false;
       _error = null;
       _moreError = null;
     });
@@ -311,7 +312,9 @@ class _PageBrowsePaneState extends State<_PageBrowsePane> {
 
   Future<void> _loadMore() async {
     final cursor = _next, generation = _generation;
-    if (cursor == null || _more || !_current(generation)) return;
+    if (cursor == null || _more || _restartRequired || !_current(generation)) {
+      return;
+    }
     setState(() {
       _more = true;
       _moreError = null;
@@ -337,6 +340,17 @@ class _PageBrowsePaneState extends State<_PageBrowsePane> {
           _next = null;
           _error = e;
         });
+      } else if (e is ApiException &&
+          e.status == 400 &&
+          e.code == 'INVALID_CURSOR') {
+        // The server has rejected this exact signed position. Do not retry
+        // it or turn it into an empty/end-of-list receipt. The current owner
+        // can explicitly restart the same tab/query from its first page.
+        setState(() {
+          _next = null;
+          _restartRequired = true;
+          _moreError = null;
+        });
       } else {
         setState(() => _moreError = e);
       }
@@ -350,7 +364,7 @@ class _PageBrowsePaneState extends State<_PageBrowsePane> {
     final l = L10n.of(context), generation = _generation;
     if (_loading) return const LoadingState();
     if (_error != null) return ErrorStateView(error: _error!, onRetry: _load);
-    if (_rows.isEmpty && _next == null) {
+    if (_rows.isEmpty && _next == null && !_restartRequired) {
       return EmptyStateView(
         title: widget.emptyTitle,
         message: widget.emptyMessage,
@@ -376,7 +390,16 @@ class _PageBrowsePaneState extends State<_PageBrowsePane> {
               currentOwner: widget.owner,
               scopeCurrent: () => _current(generation) && _rows.contains(row),
             ),
-          if (_next != null)
+          if (_restartRequired)
+            Padding(
+              padding: const EdgeInsets.all(Space.x16),
+              child: OutlinedButton(
+                key: const Key('page-list-reload-first'),
+                onPressed: _more ? null : _load,
+                child: Text(l.pageListReloadPages),
+              ),
+            )
+          else if (_next != null)
             Padding(
               padding: const EdgeInsets.all(Space.x16),
               child: OutlinedButton(

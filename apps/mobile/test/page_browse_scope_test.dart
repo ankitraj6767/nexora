@@ -391,4 +391,186 @@ void main() {
       expect(find.text(l.pageListFollowingEmptyTitle), findsOneWidget);
     },
   );
+  for (final tab in [mine, following]) {
+    testWidgets(
+      'current own $tab rejected signed cursor requires explicit first-page reload',
+      (t) async {
+        final h = await harness();
+        var firstReads = 0;
+        final row = tab == mine
+            ? privateRow(name: 'Current reload row')
+            : {...publicRow(name: 'Current reload row'), 'viewerFollows': true};
+        h.backend.on('GET', tab, (r) {
+          if (r.url.queryParameters['cursor'] == null) {
+            return ++firstReads == 1
+                ? page(next: 'retired+cursor/opaque=')
+                : page(items: [row]);
+          }
+          expect(r.url.queryParameters['cursor'], 'retired+cursor/opaque=');
+          return FakeBackend.json({
+            'error': {'code': 'INVALID_CURSOR'},
+          }, 400);
+        });
+        await open(t, h);
+        final l = await english();
+        await t.tap(
+          find.widgetWithText(
+            Tab,
+            tab == mine ? l.eventListTabYours : l.feedFollowing,
+          ),
+        );
+        await t.pumpAndSettle();
+        await t.tap(find.text(l.pageListLoadMore));
+        await t.pumpAndSettle();
+        expect(find.text(l.pageListReloadPages), findsOneWidget);
+        expect(find.text(l.pageListLoadMore), findsNothing);
+        expect(find.text(l.pageListMineEmptyTitle), findsNothing);
+        expect(find.text(l.pageListFollowingEmptyTitle), findsNothing);
+        expect(
+          h.backend
+              .calls('GET', tab)
+              .map((r) => r.url.queryParameters['cursor']),
+          [null, 'retired+cursor/opaque='],
+        );
+        await t.pump(const Duration(seconds: 2));
+        expect(h.backend.calls('GET', tab), hasLength(2));
+        await t.tap(find.text(l.pageListReloadPages));
+        await t.pumpAndSettle();
+        expect(find.text('Current reload row'), findsOneWidget);
+        expect(find.text(l.pageListReloadPages), findsNothing);
+        expect(
+          h.backend
+              .calls('GET', tab)
+              .map((r) => r.url.queryParameters['cursor']),
+          [null, 'retired+cursor/opaque=', null],
+        );
+      },
+    );
+  }
+
+  testWidgets(
+    'following honors exact current order across short and empty continuation, no creation-time sort',
+    (t) async {
+      final h = await harness();
+      h.backend.on(
+        'GET',
+        following,
+        (r) => switch (r.url.queryParameters['cursor']) {
+          null => page(
+            items: [
+              {
+                ...privateRow(name: 'First current followed'),
+                'viewerFollows': true,
+              },
+            ],
+            next: 'first',
+          ),
+          'first' => page(next: 'second'),
+          'second' => page(
+            items: [
+              {
+                ...publicRow(name: 'Last current followed'),
+                'viewerFollows': true,
+              },
+            ],
+          ),
+          _ => throw StateError('Unexpected cursor'),
+        },
+      );
+      await open(t, h);
+      final l = await english();
+      await t.tap(find.widgetWithText(Tab, l.feedFollowing));
+      await t.pumpAndSettle();
+      expect(find.text('First current followed'), findsOneWidget);
+      await t.tap(find.text(l.pageListLoadMore));
+      await t.pumpAndSettle();
+      expect(find.text('First current followed'), findsOneWidget);
+      await t.tap(find.text(l.pageListLoadMore));
+      await t.pumpAndSettle();
+      expect(find.text('Last current followed'), findsOneWidget);
+      expect(
+        t.getTopLeft(find.text('First current followed')).dy,
+        lessThan(t.getTopLeft(find.text('Last current followed')).dy),
+      );
+      expect(find.text(l.pageListLoadMore), findsNothing);
+      expect(
+        h.backend
+            .calls('GET', following)
+            .map((r) => r.url.queryParameters['cursor']),
+        [null, 'first', 'second'],
+      );
+    },
+  );
+
+  testWidgets(
+    'other bad request does not discard an otherwise unconfirmed continuation',
+    (t) async {
+      final h = await harness();
+      var calls = 0;
+      h.backend.on('GET', browse, (r) {
+        if (r.url.queryParameters['cursor'] == null) {
+          return page(next: 'current');
+        }
+        return ++calls == 1
+            ? FakeBackend.json({
+                'error': {'code': 'VALIDATION_FAILED'},
+              }, 400)
+            : page(items: [publicRow()]);
+      });
+      await open(t, h);
+      final l = await english();
+      await t.tap(find.text(l.pageListLoadMore));
+      await t.pumpAndSettle();
+      expect(find.text(l.stateLoadMoreFailed), findsOneWidget);
+      expect(find.text(l.pageListReloadPages), findsNothing);
+      await t.tap(find.text(l.stateLoadMoreFailed));
+      await t.pumpAndSettle();
+      expect(find.text('Synthetic discover'), findsOneWidget);
+      expect(
+        h.backend
+            .calls('GET', browse)
+            .map((r) => r.url.queryParameters['cursor']),
+        [null, 'current', 'current'],
+      );
+    },
+  );
+
+  testWidgets(
+    'late invalid-cursor response cannot affect replacement owner list',
+    (t) async {
+      final h = await harness(), delayed = Completer<Object?>();
+      h.backend.on(
+        'GET',
+        mine,
+        (r) => r.url.queryParameters['cursor'] == null
+            ? page(next: 'old-cursor')
+            : delayed.future,
+      );
+      await open(t, h);
+      final l = await english();
+      await t.tap(find.widgetWithText(Tab, l.eventListTabYours));
+      await t.pumpAndSettle();
+      await t.tap(find.text(l.pageListLoadMore));
+      await t.pump();
+      expect(h.backend.calls('GET', mine), hasLength(2));
+      h.backend.on('GET', mine, (_) => page());
+      await replace(h);
+      delayed.complete(
+        FakeBackend.json({
+          'error': {'code': 'INVALID_CURSOR'},
+        }, 400),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.widgetWithText(Tab, l.eventListTabYours));
+      await t.pumpAndSettle();
+      expect(find.text(l.pageListMineEmptyTitle), findsOneWidget);
+      expect(find.text(l.pageListReloadPages), findsNothing);
+      expect(
+        h.backend
+            .calls('GET', mine)
+            .map((r) => r.url.queryParameters['cursor']),
+        [null, 'old-cursor', null],
+      );
+    },
+  );
 }

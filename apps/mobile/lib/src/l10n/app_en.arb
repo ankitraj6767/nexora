@@ -4543,5 +4543,6 @@
   "onboardingPrivacyReviewChanged": "Your current privacy settings changed or could not be checked. Review the current default before continuing.",
   "onboardingPrivacyReviewUnknown": "Your requested default audience is unconfirmed. Review the current choice; no request is automatically repeated.",
   "onboardingPrivacyReviewCurrent": "Review current default audience",
-  "savedReloadPosts": "Reload saved posts"
+  "savedReloadPosts": "Reload saved posts",
+  "pageListReloadPages": "Reload pages from the start"
 }
