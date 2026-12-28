@@ -268,31 +268,39 @@ export async function unreact(postId: string): Promise<ActionResult> {
   return { ok: true };
 }
 
-/**
- * Hides a post, or tells the feed the viewer is not interested.
- *
- * Both have real effect server-side — `HIDE_POST` is a hard filter applied before ranking, and
- * `NOT_INTERESTED` feeds the repetition penalty. Neither is a placeholder, which is why they are
- * offered in the UI at all.
- */
-export async function feedSignal(
-  signal: 'NOT_INTERESTED' | 'HIDE_POST' | 'HIDE_AUTHOR',
+/** An explicit current-viewer feed hide. The native service rechecks visibility and non-self. */
+export async function hidePostFromFeed(
   postId: string,
+  expectedViewerId: string,
 ): Promise<ActionResult> {
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const scope = { expectedStatus: 200, rejectRedirect: true, noRetry: true };
+  if (!uuid.test(postId) || !uuid.test(expectedViewerId))
+    return { ok: false, code: 'FEED_HIDE_SCOPE_CHANGED' };
   try {
-    await api<void>(`/api/v1/feed/signals/${signal}`, {
+    const me = await api<ProfileView>('/api/v1/users/me', scope);
+    if (me?.userId !== expectedViewerId) return { ok: false, code: 'FEED_HIDE_SCOPE_CHANGED' };
+    const post = await api<PostView>(`/api/v1/posts/${postId}`, scope);
+    if (post?.id !== postId || post.isOwn !== false)
+      return { ok: false, code: 'FEED_HIDE_SCOPE_CHANGED' };
+  } catch {
+    return { ok: false, code: 'FEED_HIDE_SCOPE_CHANGED' };
+  }
+  try {
+    const receipt = await api<unknown>('/api/v1/feed/signals/HIDE_POST', {
       method: 'POST',
       body: { postId, feedKind: 'HOME' },
+      ...scope,
+      expectedStatus: 204,
     });
-  } catch (error) {
-    if (error instanceof ApiError) {
-      return { ok: false, error: error.message, code: error.code };
-    }
-    return { ok: false, error: 'We could not record that. Try again.' };
+    if (receipt !== undefined) return { ok: false, code: 'FEED_HIDE_UNCONFIRMED' };
+    const me = await api<ProfileView>('/api/v1/users/me', scope);
+    if (me?.userId !== expectedViewerId) return { ok: false, code: 'FEED_HIDE_UNCONFIRMED' };
+    // A confirmed local dismissal is independent of a competing feed Flight refresh.
+    return { ok: true };
+  } catch {
+    return { ok: false, code: 'FEED_HIDE_UNCONFIRMED' };
   }
-
-  revalidatePath('/feed');
-  return { ok: true };
 }
 
 export interface AudienceCandidate {

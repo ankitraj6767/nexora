@@ -27,8 +27,7 @@ import { verifyCurrentStepUpScope } from '../settings/security/step-up-actions';
  * patches the client tree, and since a dismissal removes the candidate from the live set *immediately*
  * server-side, the row is gone from the new render — which unmounts the very component that was about to say
  * "Hidden." So the user gets a row that silently vanishes, and no acknowledgement that their "not interested"
- * landed. `PostCard`'s hide control has the same latent problem through `feedSignal`; it is simply not asserted
- * anywhere.
+ * landed. PostCard's separate feed hide also settles locally after an exact native receipt.
  *
  * The expensive reason: `RecommendationService.forDomain` regenerates a whole candidate set on a cache miss, and
  * a dismissal that empties a domain causes exactly that miss. So revalidating on every dismissal turns a single

@@ -1,6 +1,6 @@
 'use client';
 
-import { useTransition, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import type { PostView } from '@/lib/types';
 import { relativeTime, absoluteTime, audienceText } from '@/lib/format';
@@ -10,7 +10,8 @@ import { removalReasonText } from '@/lib/community-removal';
 import { useLocale } from '@/i18n/client';
 import { PostBody } from './PostBody';
 import { PostMedia } from './PostMedia';
-import { feedSignal } from './actions';
+import { hidePostFromFeed } from './actions';
+import { useReactionViewer } from '../_post/reactions';
 import { PostActions } from '../_post/PostActions';
 import { PollCard } from '../_post/PollCard';
 import { SharedPostCard } from '../_post/SharedPostCard';
@@ -32,41 +33,76 @@ import { Translatable } from '../_post/Translatable';
  * False for an anonymous reader on a public profile or community: every control here needs an account, so
  * the card shows counts and one sign-in link instead of buttons that would 401.
  */
-export function PostCard({ post, interactive = true }: { post: PostView; interactive?: boolean }) {
+type PostCardProps = { post: PostView; interactive?: boolean };
+
+export function PostCard({ post, interactive = true }: PostCardProps) {
+  const viewerId = useReactionViewer();
+  return (
+    <ScopedPostCard
+      key={`${viewerId ?? 'anonymous'}:${post.id}:${post.isOwn}:${interactive}`}
+      post={post}
+      interactive={interactive}
+      viewerId={viewerId}
+    />
+  );
+}
+
+function ScopedPostCard({
+  post,
+  interactive = true,
+  viewerId,
+}: PostCardProps & { viewerId?: string }) {
   const { t, formatLocale } = useLocale();
-  const [isPending, startTransition] = useTransition();
-  const [error, setError] = useState<string | null>(null);
+  const [isPending, setPending] = useState(false);
+  const [unconfirmed, setUnconfirmed] = useState(false);
   const [dismissed, setDismissed] = useState(false);
+  const [mounted, setMounted] = useState(false);
+  const visit = useRef(0);
+  const locked = useRef(false);
+  const article = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    setMounted(true);
+    return () => {
+      visit.current += 1;
+    };
+  }, []);
 
   const byline = postByline(post);
   const contextLine = postContextLine(t, post);
   // The API omits the body on valid polls, reposts and media-only posts.
   const body = post.body ?? '';
 
-  function hide() {
-    setError(null);
-    startTransition(async () => {
-      const result = await feedSignal('HIDE_POST', post.id);
-      if (result.ok) {
-        setDismissed(true);
-      } else {
-        setError(result.error ?? t('post.hideFailed'));
-      }
-    });
+  async function hide() {
+    if (!mounted || !interactive || !viewerId || post.isOwn !== false || locked.current) return;
+    locked.current = true;
+    const epoch = visit.current;
+    const current = () => visit.current === epoch && article.current?.isConnected;
+    setPending(true);
+    try {
+      const result = await hidePostFromFeed(post.id, viewerId);
+      if (!current()) return;
+      if (result?.ok === true) setDismissed(true);
+      else setUnconfirmed(true);
+    } catch {
+      if (current()) setUnconfirmed(true);
+    } finally {
+      if (current()) setPending(false);
+      // The same attempt may not be repeated, even when its response was lost.
+    }
   }
 
   if (dismissed) {
     // Confirmed, not assumed — this only renders after the server accepted. The undo is honest
     // about not existing rather than offering a button that does nothing.
     return (
-      <article className="nx-card p-16 text-sm text-text-muted" aria-live="polite">
+      <article className="nx-card p-16 text-sm text-text-muted" role="status">
         {t('post.hidden')}
       </article>
     );
   }
 
   return (
-    <article className="nx-card p-16">
+    <article ref={article} className="nx-card p-16">
       <header className="mb-12 flex items-start justify-between gap-8">
         <div className="flex min-w-0 items-center gap-8">
           {/*
@@ -199,24 +235,29 @@ export function PostCard({ post, interactive = true }: { post: PostView; interac
         </p>
       ) : null}
 
-      {error ? (
-        <p role="alert" className="mt-12 text-xs text-danger">
-          {error}
-        </p>
+      {unconfirmed ? (
+        <div role="alert" className="mt-12 space-y-4 text-xs text-danger">
+          <p>{t('post.hideUnconfirmed')}</p>
+          <a href="/feed" className="nx-btn-secondary px-12 text-xs">
+            {t('post.reviewFeed')}
+          </a>
+        </div>
       ) : null}
 
       <footer className="mt-12 flex items-center gap-4 border-t border-border pt-8">
         <PostActions post={post} interactive={interactive} />
 
-        {interactive && !post.isOwn ? (
+        {interactive && viewerId && post.isOwn === false ? (
           <div className="ms-auto flex items-center gap-4">
             <button
               type="button"
-              onClick={hide}
-              disabled={isPending}
+              onClick={() => {
+                void hide();
+              }}
+              disabled={!mounted || isPending || unconfirmed}
               className="nx-btn-ghost px-12 text-xs"
             >
-              {t('post.hide')}
+              {t('post.hideFromFeed')}
             </button>
           </div>
         ) : null}
