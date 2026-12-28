@@ -1456,7 +1456,8 @@ class PostService {
   // ----------------------------------------------------------------- hashtags
 
   /// Canonical tag matching the native full scanner: only an optional
-  /// single leading sigil, letters/digits/underscore, at least one letter.
+  /// single leading sigil, letters/digits/underscore, and letter-attached
+  /// non-spacing or spacing combining marks; at least one letter.
   static String? canonicalHashtag(String raw) {
     const whitespace =
         r'[\u0009-\u000d\u001c-\u0020\u1680\u2000-\u2006\u2008-\u200a\u2028\u2029\u205f\u3000]';
@@ -1466,7 +1467,10 @@ class PostService {
     if (value.startsWith('#')) value = value.substring(1);
     if (value.isEmpty ||
         value.length > 100 ||
-        !RegExp(r'^[\p{L}\p{Nd}_]+$', unicode: true).hasMatch(value) ||
+        !RegExp(
+          r'^(?:\p{L}[\p{Mn}\p{Mc}]*|\p{Nd}|_)+$',
+          unicode: true,
+        ).hasMatch(value) ||
         !RegExp(r'\p{L}', unicode: true).hasMatch(value)) {
       return null;
     }

@@ -7,6 +7,7 @@ import 'package:nexora_mobile/src/features/home/post_card.dart';
 import 'package:nexora_mobile/src/features/search/hashtag_screen.dart';
 
 import 'support/harness.dart';
+import 'package:nexora_mobile/src/services/post_service.dart';
 
 Map<String, Object?> page(
   List<Map<String, Object?>> items, {
@@ -59,6 +60,28 @@ Map<String, Object?> summary(
 }) => {'tag': tag, 'following': ?following, 'postCount': postCount};
 
 void main() {
+  test('canonical hashtags retain attached multilingual combining marks', () {
+    expect(PostService.canonicalHashtag('#नमस्ते'), 'नमस्ते');
+    expect(PostService.canonicalHashtag('#தமிழ்'), 'தமிழ்');
+    expect(PostService.canonicalHashtag('#عَرَبِيّ'), 'عَرَبِيّ');
+    expect(PostService.canonicalHashtag('#Cafe\u0301'), 'cafe\u0301');
+    expect(PostService.canonicalHashtag('#A_नमस्ते7'), 'a_नमस्ते7');
+    for (final tag in [
+      '#\u0301a',
+      '#a7\u0301',
+      '#a_\u0301',
+      '#7_',
+      '#a-b',
+      '#a\u20dd',
+      '#a b',
+      '##a',
+    ]) {
+      expect(PostService.canonicalHashtag(tag), isNull, reason: tag);
+    }
+    expect(PostService.canonicalHashtag('#${'a' * 99}\u0301'), isNotNull);
+    expect(PostService.canonicalHashtag('#${'a' * 100}\u0301'), isNull);
+  });
+
   testWidgets('shows the tag\'s posts as post cards and follows it', (
     tester,
   ) async {
