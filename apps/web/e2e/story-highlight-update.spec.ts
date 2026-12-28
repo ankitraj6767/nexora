@@ -98,7 +98,9 @@ test('sparse confirmed highlight audience and cover preserve unrelated rename dr
   expect(current.stories.map((row) => row.id)).toEqual([first.id, second.id]);
 
   const lost = 'Committed lost rename fixture';
-  await title.fill(lost);
+  await title.clear();
+  await title.pressSequentially(lost);
+  await expect(title).toHaveValue(lost);
   let writes = 0;
   await page.route('**/stories/archive', async (route) => {
     if (route.request().method() !== 'POST' || !route.request().headers()['next-action']) {
