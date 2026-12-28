@@ -25,6 +25,7 @@ interface InitialSlot {
   note?: string;
 }
 interface ProfileRead {
+  ownerId: string;
   summary: Summary | null;
   text: ProfileText | null;
   avatar: InitialSlot | null;
@@ -98,7 +99,8 @@ function checkedSlot(
 }
 export function checkedProfile(raw: unknown, now = Date.now()): ProfileRead | null {
   const p = object(raw);
-  if (!p || !ownAuthorId(p)) return null;
+  const ownerId = ownAuthorId(p);
+  if (!p || !ownerId) return null;
   const summary: Summary | null =
     optionalString(p.displayName) &&
     optionalString(p.handle) &&
@@ -114,6 +116,7 @@ export function checkedProfile(raw: unknown, now = Date.now()): ProfileRead | nu
         }
       : null;
   return {
+    ownerId,
     summary,
     text: profileText(p),
     avatar: checkedSlot(p, 'avatar', now),

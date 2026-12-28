@@ -45,18 +45,25 @@ async function render(result: ProfileResult) {
     './ProfileImageSlot': {
       ProfileImageSlot: ({
         slot,
+        ownerId,
         initialAssetId,
         currentUrl,
         processing,
       }: {
         slot: string;
+        ownerId: string;
         initialAssetId: string | null;
         currentUrl?: string;
         processing: boolean;
       }) =>
         createElement(
           'div',
-          { 'data-slot': slot, 'data-id': initialAssetId, 'data-url': currentUrl },
+          {
+            'data-slot': slot,
+            'data-id': initialAssetId,
+            'data-url': currentUrl,
+            'data-owner': ownerId,
+          },
           processing ? 'Processing fixture' : 'Image fixture',
         ),
     },
@@ -93,6 +100,7 @@ it('native true schedule permission displayed as permission not account type; ex
   const result = await render({
     status: 'ready',
     profile: {
+      ownerId: id,
       summary,
       text,
       avatar: { assetId: asset, url: 'https://synthetic.example/photo', processing: false },
@@ -104,12 +112,14 @@ it('native true schedule permission displayed as permission not account type; ex
   expect(result.html).not.toContain('Creator or business');
   expect(result.html).not.toContain('Personal');
   expect(result.html).toContain('data-profile="' + id + '"');
+  expect(result.html).toContain('data-owner="' + id + '"');
   expect(result.html).toContain('data-slot="avatar" data-id="' + asset + '"');
 });
 it('false vs missing permission truthful, image preview and text unavailability independent', async () => {
   const result = await render({
     status: 'ready',
     profile: {
+      ownerId: id,
       summary: { ...summary, canSchedule: false },
       text: null,
       avatar: null,
@@ -127,7 +137,13 @@ it('false vs missing permission truthful, image preview and text unavailability 
   expect(result.html).not.toContain('data-profile');
   const unknown = await render({
     status: 'ready',
-    profile: { summary: { ...summary, canSchedule: null }, text, avatar: null, cover: null },
+    profile: {
+      ownerId: id,
+      summary: { ...summary, canSchedule: null },
+      text,
+      avatar: null,
+      cover: null,
+    },
   });
   expect(unknown.html).toContain('Not confirmed');
 });

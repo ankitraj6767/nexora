@@ -85,6 +85,7 @@ function fixture() {
     at = 0;
     const nodes = elements(
       compiled.ProfileImageSlot({
+        ownerId: owner,
         slot: 'avatar',
         initialAssetId: old,
         currentUrl: oldUrl,
@@ -141,7 +142,10 @@ it('keeps old avatar through uploaded and ready states, explicitly attaches only
   ready.click('Use this image');
   ready.click('Use this image');
   await settle();
-  expect(attach).toHaveBeenCalledExactlyOnceWith('avatar', fresh, old);
+  expect(attach).toHaveBeenCalledExactlyOnceWith(owner, 'avatar', fresh, old);
+  expect(ticket).toHaveBeenCalledExactlyOnceWith(owner, file.type, file.size);
+  expect(complete).toHaveBeenCalledExactlyOnceWith(owner, fresh);
+  expect(readAsset).toHaveBeenCalledExactlyOnceWith(owner, fresh);
   expect(view.render().image).toBe(newUrl);
   expect(view.render().status).toBe('Profile photo updated.');
 });
@@ -165,6 +169,7 @@ it('uncertain attachment preserves old image and uses separate own readback, no 
   await settle();
   expect(view.render().image).toBe(newUrl);
   expect(attach).toHaveBeenCalledTimes(1);
+  expect(readCurrent).toHaveBeenCalledExactlyOnceWith(owner, 'avatar');
 });
 it('failing processing never attaches and leaves old photo visible', async () => {
   const view = fixture();
@@ -177,4 +182,27 @@ it('failing processing never attaches and leaves old photo visible', async () =>
   expect(view.render().image).toBe(oldUrl);
   expect(view.render().hasButton('Use this image')).toBe(false);
   expect(attach).not.toHaveBeenCalled();
+});
+
+it('mismatched profile receipt does not replace the previous image or accept wrong-account readback', async () => {
+  const view = fixture();
+  uploadFixture();
+  view.render().choose(file);
+  await settle();
+  readAsset.mockResolvedValue({ asset: { assetId: fresh, status: 'READY' } });
+  view.render().click('Check image readiness');
+  await settle();
+  const wrong = {
+    image: { userId: old, assetId: fresh, status: 'READY', kind: 'IMAGE', url: newUrl },
+  };
+  attach.mockResolvedValue(wrong);
+  view.render().click('Use this image');
+  await settle();
+  expect(view.render().image).toBe(oldUrl);
+  expect(view.render().status).not.toBe('Profile photo updated.');
+  readCurrent.mockResolvedValue(wrong);
+  view.render().click('Check current profile image');
+  await settle();
+  expect(view.render().image).toBe(oldUrl);
+  expect(attach).toHaveBeenCalledExactlyOnceWith(owner, 'avatar', fresh, old);
 });

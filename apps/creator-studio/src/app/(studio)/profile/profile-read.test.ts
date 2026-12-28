@@ -31,6 +31,7 @@ const me = {
 beforeEach(() => vi.resetAllMocks());
 it('exact native owner self profile with current image and actual scheduling permission', () => {
   expect(checkedProfile(me, now)).toMatchObject({
+    ownerId: actor,
     summary: { displayName: me.displayName, verified: false, canSchedule: true },
     text: { userId: actor },
     avatar: { assetId: avatarId, url: rendition.url, processing: false },

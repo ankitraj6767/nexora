@@ -12,11 +12,13 @@ import type { ImageSlot, ImageAsset, ProfileImage } from './profile-image-receip
 
 const ACCEPTED = ['image/jpeg', 'image/png', 'image/webp'];
 export function ProfileImageSlot({
+  ownerId,
   slot,
   currentUrl,
   initialAssetId,
   processing,
 }: {
+  ownerId: string;
   slot: ImageSlot;
   currentUrl?: string;
   initialAssetId: string | null;
@@ -59,7 +61,7 @@ export function ProfileImageSlot({
   }
   async function complete(id: string) {
     setPending('Confirming upload…');
-    const result = await completeProfileImage(id);
+    const result = await completeProfileImage(ownerId, id);
     setAsset(result.asset ?? null);
     setError(result.error ?? null);
   }
@@ -75,7 +77,7 @@ export function ProfileImageSlot({
     setNotice(null);
     setFileName(file.name);
     try {
-      const result = await requestImageTicket(file.type, file.size);
+      const result = await requestImageTicket(ownerId, file.type, file.size);
       if (!result.ticket) {
         setError(result.error ?? 'The upload could not start.');
         return;
@@ -111,7 +113,7 @@ export function ProfileImageSlot({
     try {
       if (finish) await complete(assetId);
       else {
-        const result = await readProfileImageAsset(assetId);
+        const result = await readProfileImageAsset(ownerId, assetId);
         setAsset(result.asset ?? null);
         setError(result.error ?? null);
       }
@@ -131,13 +133,13 @@ export function ProfileImageSlot({
     const originalId = current.assetId;
     try {
       const result = requestedId
-        ? await attachProfileImage(slot, requestedId, originalId)
-        : await removeProfileImage(slot, originalId);
-      if (result.image)
+        ? await attachProfileImage(ownerId, slot, requestedId, originalId)
+        : await removeProfileImage(ownerId, slot, originalId);
+      if (result.image?.userId === ownerId)
         applied(result.image, requestedId ? `${label} updated.` : `${label} removed.`);
       else {
         setError(result.error ?? 'The change could not be confirmed.');
-        if (result.check) setUncertain({ requestedId, originalId });
+        if (result.check || result.image) setUncertain({ requestedId, originalId });
       }
     } catch {
       setError(
@@ -155,8 +157,8 @@ export function ProfileImageSlot({
     setPending('Checking profile image…');
     setError(null);
     try {
-      const result = await readProfileImage(slot);
-      if (!result.image) {
+      const result = await readProfileImage(ownerId, slot);
+      if (result.image?.userId !== ownerId) {
         setError(result.error ?? 'The current image could not be confirmed.');
         return;
       }

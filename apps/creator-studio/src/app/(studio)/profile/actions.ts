@@ -11,7 +11,7 @@ import {
   type TextValues,
   type ProfileText,
 } from './profile-text-receipt';
-import { isUuid } from '../content/post-receipt';
+import { isUuid, ownAuthorId } from '../content/post-receipt';
 import { checkedTicket, type LibraryTicket } from '../library/upload-receipt';
 import {
   imageAsset,
@@ -120,13 +120,23 @@ export interface ImageActionOutcome {
   image?: ProfileImage;
 }
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+const imageOwnerUnavailable = {
+  error:
+    'The original profile account could not be confirmed. Review your session before continuing.',
+};
+async function currentImageOwner(owner: string): Promise<boolean> {
+  return ownAuthorId(await api<unknown>('/api/v1/users/me', READ)) === owner;
+}
 export async function requestImageTicket(
+  owner: string,
   contentType: string,
   byteSize: number,
 ): Promise<{ ticket?: LibraryTicket; error?: string }> {
   if (!IMAGE_TYPES.includes(contentType) || !Number.isSafeInteger(byteSize) || byteSize <= 0)
     return { error: 'Choose a nonempty JPEG, PNG or WebP image.' };
+  if (!isUuid(owner)) return imageOwnerUnavailable;
   try {
+    if (!(await currentImageOwner(owner))) return imageOwnerUnavailable;
     const ticket = checkedTicket(
       await api<unknown>('/api/v1/media/tickets', {
         method: 'POST',
@@ -170,17 +180,35 @@ async function assetReceipt(
     };
   }
 }
-export async function completeProfileImage(assetId: string) {
-  return assetReceipt(assetId, true);
+async function ownedAssetReceipt(
+  owner: string,
+  assetId: string,
+  complete: boolean,
+): Promise<{ asset?: ImageAsset; error?: string }> {
+  if (!isUuid(owner)) return imageOwnerUnavailable;
+  if (!isUuid(assetId)) return { error: 'That image could not be identified.' };
+  try {
+    if (!(await currentImageOwner(owner))) return imageOwnerUnavailable;
+    return await assetReceipt(assetId, complete);
+  } catch {
+    return imageOwnerUnavailable;
+  }
 }
-export async function readProfileImageAsset(assetId: string) {
-  return assetReceipt(assetId, false);
+export async function completeProfileImage(owner: string, assetId: string) {
+  return ownedAssetReceipt(owner, assetId, true);
 }
-export async function readProfileImage(slot: ImageSlot): Promise<ImageActionOutcome> {
+export async function readProfileImageAsset(owner: string, assetId: string) {
+  return ownedAssetReceipt(owner, assetId, false);
+}
+export async function readProfileImage(
+  owner: string,
+  slot: ImageSlot,
+): Promise<ImageActionOutcome> {
+  if (!isUuid(owner)) return imageOwnerUnavailable;
   if (!validSlot(slot)) return { error: 'Invalid image slot.' };
   try {
     const image = ownProfileImage(await api<unknown>('/api/v1/users/me', READ), slot);
-    if (image) return { image };
+    if (image?.userId === owner) return { image };
   } catch {
     /* no unverified image */
   }
@@ -192,6 +220,7 @@ const imageUnknown: ImageActionOutcome = {
   check: true,
 };
 async function changeImage(
+  owner: string,
   slot: ImageSlot,
   expectedId: string | null,
   newId: string | null,
@@ -202,7 +231,8 @@ async function changeImage(
     (newId !== null && !isUuid(newId))
   )
     return { error: 'Invalid image selection.' };
-  const current = await readProfileImage(slot);
+  if (!isUuid(owner)) return imageOwnerUnavailable;
+  const current = await readProfileImage(owner, slot);
   if (!current.image)
     return { error: 'Your current profile image could not be checked. No change was attempted.' };
   if (current.image.assetId !== expectedId)
@@ -211,7 +241,8 @@ async function changeImage(
       check: true,
     };
   if (newId !== null) {
-    const result = await readProfileImageAsset(newId);
+    // Same server action: the native current slot read above already proved the original actor.
+    const result = await assetReceipt(newId, false);
     if (result.asset?.status !== 'READY')
       return {
         error: 'The new image is not confirmed ready. Your existing image has not been changed.',
@@ -252,13 +283,18 @@ async function changeImage(
   }
 }
 export async function attachProfileImage(
+  owner: string,
   slot: ImageSlot,
   assetId: string,
   expectedId: string | null,
 ) {
   if (!isUuid(assetId)) return { error: 'Invalid image selection.' };
-  return changeImage(slot, expectedId, assetId);
+  return changeImage(owner, slot, expectedId, assetId);
 }
-export async function removeProfileImage(slot: ImageSlot, expectedId: string | null) {
-  return changeImage(slot, expectedId, null);
+export async function removeProfileImage(
+  owner: string,
+  slot: ImageSlot,
+  expectedId: string | null,
+) {
+  return changeImage(owner, slot, expectedId, null);
 }

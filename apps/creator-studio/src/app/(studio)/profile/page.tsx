@@ -27,7 +27,7 @@ export default async function ProfilePage() {
         )}
       </>
     );
-  const { summary, text: editable, avatar, cover } = result.profile;
+  const { ownerId, summary, text: editable, avatar, cover } = result.profile;
 
   return (
     <>
@@ -82,6 +82,8 @@ export default async function ProfilePage() {
         {avatar ? (
           <div>
             <ProfileImageSlot
+              key={ownerId + ':avatar'}
+              ownerId={ownerId}
               slot="avatar"
               currentUrl={avatar.url}
               initialAssetId={avatar.assetId}
@@ -95,6 +97,8 @@ export default async function ProfilePage() {
         {cover ? (
           <div>
             <ProfileImageSlot
+              key={ownerId + ':cover'}
+              ownerId={ownerId}
               slot="cover"
               currentUrl={cover.url}
               initialAssetId={cover.assetId}
