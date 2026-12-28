@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 import '../../l10n/generated/app_localizations.dart';
-import '../../models/settings.dart';
+import '../../models/account_deletion_receipt.dart';
 import '../../services/services.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
@@ -28,7 +28,11 @@ class DeleteAccountScreen extends StatefulWidget {
 enum _DeletionSubmission { ready, scheduled, unconfirmed, retired }
 
 class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
-  DataRequest? _pendingDeletion;
+  OwnDeletionRequest? _pendingDeletion;
+  bool _statusKnown = false, _cancelReview = false;
+  Route<dynamic>? _dialog;
+  NavigatorState? _dialogNavigator;
+  late final int _originGeneration;
   bool _loading = true;
   bool _busy = false;
   _DeletionSubmission _submission = _DeletionSubmission.ready;
@@ -42,7 +46,8 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
     super.initState();
     _services = NexoraScope.of(context);
     _originEpoch = _services.api.credentialEpoch;
-    _originActor = _services.session.me?.userId;
+    _originActor = _services.session.profileCacheOwner;
+    _originGeneration = _services.api.sessionGeneration;
     _services.session.addListener(_retireScope);
     _epochChanges = _services.api.credentialEpochChanges.listen(
       (_) => _retireScope(),
@@ -59,18 +64,23 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
   void dispose() {
     _services.session.removeListener(_retireScope);
     unawaited(_epochChanges.cancel());
+    _retireDialog();
     super.dispose();
   }
 
   bool get _ownsScope =>
       _originActor != null &&
       _services.session.isValidated &&
-      _services.session.me?.userId == _originActor &&
+      _services.session.profileCacheOwner == _originActor &&
+      _services.api.sessionGeneration == _originGeneration &&
       _services.api.hasSession &&
       _services.api.credentialEpoch == _originEpoch;
 
   void _retireScope() {
-    if (!mounted || _ownsScope || _submission == _DeletionSubmission.retired) return;
+    if (!mounted || _ownsScope || _submission == _DeletionSubmission.retired) {
+      return;
+    }
+    _retireDialog();
     setState(() {
       _submission = _DeletionSubmission.retired;
       _pendingDeletion = null;
@@ -81,34 +91,63 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
 
   Future<void> _load() async {
     if (!mounted || !_ownsScope) return;
-    setState(() => _loading = true);
-    try {
-      final requests = await NexoraScope.of(context).account.dataRequests();
-      if (!mounted || !_ownsScope) return;
-      setState(() {
-        _pendingDeletion = requests
-            .where((request) =>
-                request.kind == 'DELETION' && !request.isTerminal)
-            .firstOrNull;
-        _loading = false;
-      });
-    } catch (_) {
-      if (mounted && _ownsScope) setState(() => _loading = false);
+    setState(() {
+      _loading = true;
+      _statusKnown = false;
+      _pendingDeletion = null;
+    });
+    final status = await _services.account.ownDeletionStatus();
+    if (!mounted || !_ownsScope) return;
+    setState(() {
+      _pendingDeletion = status?.request;
+      _statusKnown = status != null;
+      if (_statusKnown) _cancelReview = false;
+      _loading = false;
+    });
+  }
+
+  void _retireDialog() {
+    final route = _dialog, navigator = _dialogNavigator;
+    _dialog = null;
+    _dialogNavigator = null;
+    if (route == null || navigator == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (navigator.mounted && route.isActive) navigator.removeRoute(route);
+    });
+  }
+
+  Future<T?> _showScopedDialog<T>(WidgetBuilder builder) async {
+    if (!_ownsScope || _dialog != null) return null;
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final route = DialogRoute<T>(
+      context: context,
+      themes: InheritedTheme.capture(from: context, to: navigator.context),
+      builder: (ctx) => _ownsScope ? builder(ctx) : const SizedBox.shrink(),
+    );
+    _dialog = route;
+    _dialogNavigator = navigator;
+    final result = await navigator.push(route);
+    if (_dialog == route) {
+      _dialog = null;
+      _dialogNavigator = null;
     }
+    return mounted && _ownsScope ? result : null;
   }
 
   Future<String?> _askPassword(String title, String explanation) async {
     final l10n = L10n.of(context);
     var entered = '';
-    final password = await showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
+    final password = await _showScopedDialog<String>(
+      (context) => AlertDialog(
         title: Text(title),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(explanation, style: const TextStyle(fontSize: 13, height: 1.4)),
+            Text(
+              explanation,
+              style: const TextStyle(fontSize: 13, height: 1.4),
+            ),
             const SizedBox(height: Space.x12),
             TextField(
               onChanged: (value) => entered = value,
@@ -135,13 +174,21 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
   }
 
   Future<void> _deactivate() async {
-    if (_busy || !_ownsScope || _submission != _DeletionSubmission.ready) return;
+    if (_busy ||
+        !_ownsScope ||
+        !_statusKnown ||
+        _submission != _DeletionSubmission.ready) {
+      return;
+    }
     final l10n = L10n.of(context);
     final password = await _askPassword(
       l10n.deleteAccountScreenDeactivateTitle,
       l10n.deleteAccountScreenDeactivateBody,
     );
-    if (password == null || !mounted || !_ownsScope || _busy ||
+    if (password == null ||
+        !mounted ||
+        !_ownsScope ||
+        _busy ||
         _submission != _DeletionSubmission.ready) {
       return;
     }
@@ -161,14 +208,16 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
   }
 
   Future<void> _showPasswordRecoveryHelp() async {
-    if (_busy || !_ownsScope || _submission != _DeletionSubmission.ready ||
+    if (_busy ||
+        !_ownsScope ||
+        !_statusKnown ||
+        _submission != _DeletionSubmission.ready ||
         _pendingDeletion != null) {
       return;
     }
     final l10n = L10n.of(context);
-    await showDialog<void>(
-      context: context,
-      builder: (context) => AlertDialog(
+    await _showScopedDialog<void>(
+      (context) => AlertDialog(
         scrollable: true,
         title: Text(l10n.deleteAccountScreenRecoveryHelp),
         content: Text(l10n.deleteAccountScreenRecoveryInstructions),
@@ -183,25 +232,43 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
   }
 
   Future<void> _delete() async {
-    if (_busy || !_ownsScope || _submission != _DeletionSubmission.ready) return;
+    if (_busy ||
+        !_ownsScope ||
+        !_statusKnown ||
+        _submission != _DeletionSubmission.ready) {
+      return;
+    }
     final l10n = L10n.of(context);
     setState(() => _busy = true);
     try {
-      final confirmed = await confirmDestructive(
-        context,
-        title: l10n.deleteAccountScreenDeleteTitle,
-        message: l10n.deleteAccountScreenDeleteBody,
-        confirmLabel: l10n.deleteAccountScreenContinue,
-        cancelLabel: l10n.actionCancel,
+      final colors = context.colors;
+      final confirmed = await _showScopedDialog<bool>(
+        (ctx) => AlertDialog(
+          title: Text(l10n.deleteAccountScreenDeleteTitle),
+          content: Text(l10n.deleteAccountScreenDeleteBody),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: Text(l10n.actionCancel),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(_ownsScope),
+              style: TextButton.styleFrom(foregroundColor: colors.danger),
+              child: Text(l10n.deleteAccountScreenContinue),
+            ),
+          ],
+        ),
       );
-      if (!confirmed || !mounted || !_ownsScope) return;
+      if (confirmed != true || !mounted || !_ownsScope) return;
       final password = await _askPassword(
         l10n.deleteAccountScreenConfirmTitle,
         l10n.deleteAccountScreenConfirmBody,
       );
       if (password == null || !mounted || !_ownsScope) return;
 
-      final receipt = await _services.account.requestDeletion(password: password);
+      final receipt = await _services.account.requestDeletion(
+        password: password,
+      );
       if (!mounted || !_ownsScope) return;
       setState(() {
         _submission = receipt == null
@@ -238,20 +305,46 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
   }
 
   Future<void> _cancelDeletion() async {
-    if (_busy || !_ownsScope || _submission != _DeletionSubmission.ready) return;
+    final pending = _pendingDeletion;
+    if (_busy ||
+        !_ownsScope ||
+        !_statusKnown ||
+        _submission != _DeletionSubmission.ready ||
+        pending == null ||
+        !pending.cancellable) {
+      return;
+    }
     final l10n = L10n.of(context);
     setState(() => _busy = true);
     try {
-      await NexoraScope.of(context).account.cancelDeletion();
+      final latest = await _services.account.ownDeletionStatus();
+      if (!mounted || !_ownsScope) return;
+      if (latest?.request != pending || latest?.request?.cancellable != true) {
+        setState(() {
+          _pendingDeletion = null;
+          _statusKnown = false;
+          _cancelReview = true;
+        });
+        return;
+      }
+      final confirmed = await _services.account.cancelDeletion();
+      if (!mounted || !_ownsScope) return;
+      if (!confirmed) {
+        setState(() {
+          _pendingDeletion = null;
+          _statusKnown = false;
+          _cancelReview = true;
+        });
+        return;
+      }
+      // Exact204 confirms the action, not that a subsequent status read
+      // succeeded or that another device cannot change the current state.
       await _load();
       if (mounted && _ownsScope) {
-        setState(() => _busy = false);
         showMessage(context, l10n.deleteAccountScreenCancelled);
       }
-    } catch (error) {
-      if (!mounted || !_ownsScope) return;
-      setState(() => _busy = false);
-      showMessage(context, describeError(error), isError: true);
+    } finally {
+      if (mounted && _ownsScope) setState(() => _busy = false);
     }
   }
 
@@ -268,6 +361,17 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
           ? _receiptView(context, submission)
           : _loading
           ? const LoadingState()
+          : !_statusKnown
+          ? EmptyStateView(
+              title: l10n.deleteAccountScreenTitle,
+              message: _cancelReview
+                  ? l10n.deleteAccountScreenCancelUnconfirmed
+                  : l10n.deleteAccountScreenStatusUnavailable,
+              action: OutlinedButton(
+                onPressed: _busy ? null : _load,
+                child: Text(l10n.actionRetry),
+              ),
+            )
           : ListView(
               children: [
                 if (pending != null)
@@ -277,30 +381,41 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
                     decoration: BoxDecoration(
                       color: colors.dangerSubtle,
                       borderRadius: BorderRadius.circular(Radii.lg),
-                      border: Border.all(color: colors.danger.withValues(alpha: 0.4)),
+                      border: Border.all(
+                        color: colors.danger.withValues(alpha: 0.4),
+                      ),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
                           l10n.deleteAccountScreenPendingTitle,
-                          style: TextStyle(fontWeight: FontWeight.w600, color: colors.danger),
+                          style: TextStyle(
+                            fontWeight: FontWeight.w600,
+                            color: colors.danger,
+                          ),
                         ),
                         const SizedBox(height: Space.x8),
                         Text(
-                          pending.scheduledFor == null
+                          pending.effectiveAt == null
                               ? l10n.deleteAccountScreenPendingNoDate
                               : l10n.deleteAccountScreenPendingOn(
-                                  DateFormat.yMMMd(Localizations.localeOf(context).toLanguageTag())
-                                      .format(pending.scheduledFor!.toLocal()),
+                                  DateFormat.yMMMd(
+                                    Localizations.localeOf(
+                                      context,
+                                    ).toLanguageTag(),
+                                  ).format(pending.effectiveAt!.toLocal()),
                                 ),
                           style: const TextStyle(fontSize: 13, height: 1.4),
                         ),
                         const SizedBox(height: Space.x12),
-                        FilledButton(
-                          onPressed: _busy ? null : _cancelDeletion,
-                          child: Text(l10n.deleteAccountScreenCancelDeletion),
-                        ),
+                        if (pending.cancellable)
+                          FilledButton(
+                            onPressed: _busy ? null : _cancelDeletion,
+                            child: Text(l10n.deleteAccountScreenCancelDeletion),
+                          )
+                        else
+                          Text(l10n.deleteAccountScreenCancelUnavailable),
                       ],
                     ),
                   ),
@@ -311,12 +426,15 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
                     Material(
                       type: MaterialType.transparency,
                       child: ListTile(
-                        onTap: _busy ? null : _deactivate,
+                        onTap: _busy || pending != null ? null : _deactivate,
                         leading: const Icon(Icons.pause_circle_outline),
                         title: Text(l10n.settingsDeactivate),
                         subtitle: Text(
                           l10n.deleteAccountScreenDeactivateSubtitle,
-                          style: TextStyle(color: colors.textMuted, fontSize: 12),
+                          style: TextStyle(
+                            color: colors.textMuted,
+                            fontSize: 12,
+                          ),
                         ),
                       ),
                     ),
@@ -331,11 +449,20 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
                         type: MaterialType.transparency,
                         child: ListTile(
                           onTap: _busy ? null : _delete,
-                          leading: Icon(Icons.delete_forever_outlined, color: colors.danger),
-                          title: Text(l10n.settingsDelete, style: TextStyle(color: colors.danger)),
+                          leading: Icon(
+                            Icons.delete_forever_outlined,
+                            color: colors.danger,
+                          ),
+                          title: Text(
+                            l10n.settingsDelete,
+                            style: TextStyle(color: colors.danger),
+                          ),
                           subtitle: Text(
                             l10n.deleteAccountScreenDeleteSubtitle,
-                            style: TextStyle(color: colors.textMuted, fontSize: 12),
+                            style: TextStyle(
+                              color: colors.textMuted,
+                              fontSize: 12,
+                            ),
                           ),
                         ),
                       ),

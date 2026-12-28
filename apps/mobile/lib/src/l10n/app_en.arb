@@ -4546,5 +4546,8 @@
   "savedReloadPosts": "Reload saved posts",
   "pageListReloadPages": "Reload pages from the start",
   "interactionLimitsReviewUnknown": "The requested limits are unconfirmed. Review the current status before changing them again; no request is repeated automatically.",
-  "interactionLimitsReviewCurrent": "Review current limits"
+  "interactionLimitsReviewCurrent": "Review current limits",
+  "deleteAccountScreenStatusUnavailable": "Current deletion status could not be confirmed. Check again before taking an account action.",
+  "deleteAccountScreenCancelUnconfirmed": "Cancellation was not confirmed. Review the current deletion status before acting again.",
+  "deleteAccountScreenCancelUnavailable": "This deletion can no longer be cancelled."
 }

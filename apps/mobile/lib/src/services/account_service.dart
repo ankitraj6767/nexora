@@ -1125,7 +1125,33 @@ class AccountService {
             requestId.length;
   }
 
-  Future<void> cancelDeletion() => _api.delete('/api/v1/users/me/deletion');
+  /// Dedicated current own status, not a bounded history approximation.
+  Future<OwnDeletionStatus?> ownDeletionStatus() async {
+    try {
+      var whole = false;
+      final raw = await _api.readExactSession(
+        '/api/v1/users/me/deletion-status',
+        fresh: true,
+        onHeaders: (h) => whole = _deletionJson(h),
+      );
+      return whole ? parseOwnDeletionStatus(raw) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// The actual cancellation action accepts no payload, and only exact
+  /// current-session empty204 confirms it. Do not replay on ambiguity.
+  Future<bool> cancelDeletion() async {
+    try {
+      return await _api.deleteExactSessionNoContent(
+        '/api/v1/users/me/deletion',
+        requireEmptyBody: true,
+      );
+    } catch (_) {
+      return false;
+    }
+  }
 
   static Iterable<Map<String, dynamic>> _array(Object? json) {
     final items = json is List
