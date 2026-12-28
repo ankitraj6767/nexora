@@ -109,7 +109,11 @@ test.describe('composer and search suggestions', () => {
       await expect(renderedBody).toBeVisible({ timeout: 2_000 });
       await expect(renderedBody).toHaveText(body);
     }).toPass({ timeout: 30_000 });
-    await expect(taggedPost.locator(`a[href="/p/${post.id}"]`)).toBeVisible();
+    // The timestamp also opens this post; select the actual comments control.
+    const commentsLink = taggedPost.getByRole('link', { name: 'comments', exact: true });
+    await expect(commentsLink).toHaveCount(1);
+    await expect(commentsLink).toBeVisible();
+    await expect(commentsLink).toHaveAttribute('href', `/p/${post.id}`);
     // And the hashtag in the post body links back to the same page.
     await expect(taggedPost.getByRole('link', { name: `#${tag}`, exact: true })).toHaveAttribute(
       'href',
