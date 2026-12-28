@@ -94,19 +94,20 @@ def inspect_simulated_entitlements(binary):
             return None
         return result.stdout
 
-    def section(arch, name):
-        # Xcode's Swift Build checks simulated entitlements per architecture,
-        # separate from the signed entitlements read by codesign.
-        output = capture([
-            "/usr/bin/xcrun", "otool-classic", "-arch", arch, "-X",
-            "-s", "__TEXT", name, str(binary),
-        ])
-        if not output or not re.fullmatch(rb"[0-9a-fA-F \t\r\n]+", output):
+    def read_private_section(slice_path, name, directory):
+        # Native extraction gives the exact bytes. Text dumps may contain addresses
+        # or architecture-dependent word ordering, so never reconstruct from them.
+        output = Path(directory) / name
+        if capture(["/usr/bin/xcrun", "segedit", str(slice_path),
+                    "-extract", "__TEXT", name, str(output)]) is None:
             return None
-        compact = b"".join(output.split())
-        if not compact or len(compact) % 2 or len(compact) > limit * 2:
+        try:
+            if (not output.is_file() or output.is_symlink()
+                    or not 0 < output.stat().st_size <= limit):
+                return None
+            return output.read_bytes()
+        except OSError:
             return None
-        return bytes.fromhex(compact.decode("ascii"))
 
     def dictionary(raw):
         if not raw or len(raw) > limit:
@@ -136,6 +137,15 @@ def inspect_simulated_entitlements(binary):
         except (OSError, ValueError):
             return None
 
+    # Only the already verified app's exact main executable is inspected.
+    # Universal slices can be copied privately for extraction; the original is
+    # never replaced, re-signed, or used from the private analysis directory.
+    binary_limit = 256 * 1024 * 1024
+    try:
+        if not binary.is_file() or not 0 < binary.stat().st_size <= binary_limit:
+            return flags
+    except OSError:
+        return flags
     raw_archs = capture(["/usr/bin/xcrun", "lipo", "-archs", str(binary)])
     try:
         archs = raw_archs.decode("ascii").split() if raw_archs else []
@@ -145,8 +155,27 @@ def inspect_simulated_entitlements(binary):
             or not set(archs) <= {"arm64", "x86_64"}):
         return flags
     flags["supported-slices"] = True
-    xml_sections = [section(arch, "__entitlements") for arch in archs]
-    der_sections = [section(arch, "__ents_der") for arch in archs]
+    xml_sections, der_sections = [], []
+    try:
+        with tempfile.TemporaryDirectory(prefix="nexora-sim-sections-") as directory:
+            for arch in archs:
+                slice_dir = Path(directory) / arch
+                slice_dir.mkdir()
+                slice_path = binary
+                if len(archs) > 1:
+                    slice_path = slice_dir / "analysis-slice"
+                    if capture(["/usr/bin/xcrun", "lipo", str(binary), "-thin",
+                                arch, "-output", str(slice_path)]) is None:
+                        return flags
+                    if (not slice_path.is_file() or slice_path.is_symlink()
+                            or not 0 < slice_path.stat().st_size <= binary_limit):
+                        return flags
+                xml_sections.append(read_private_section(
+                    slice_path, "__entitlements", slice_dir))
+                der_sections.append(read_private_section(
+                    slice_path, "__ents_der", slice_dir))
+    except OSError:
+        return flags
     plists = [dictionary(raw) for raw in xml_sections]
     ders = [decode_der(raw) for raw in der_sections]
     flags["plist-section"] = all(raw is not None for raw in xml_sections)

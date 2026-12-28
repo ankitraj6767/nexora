@@ -438,8 +438,10 @@ class SmokeGuard(unittest.TestCase):
             original = b"immutable synthetic executable"
             binary.write_bytes(original)
 
-            def inspect(archs, rights, der_values, malformed=False, unavailable=False):
+            def inspect(archs, rights, der_values, malformed=False, unavailable=False,
+                        oversized=False, thin_failure=False):
                 calls = []
+                private_outputs = []
 
                 def result(command, stdout=b""):
                     return subprocess.CompletedProcess(command, 0, stdout)
@@ -455,28 +457,52 @@ class SmokeGuard(unittest.TestCase):
                     if command[:3] == ["/usr/bin/xcrun", "lipo", "-archs"]:
                         self.assertEqual(command[3:], [str(binary)])
                         return result(command, archs.encode("ascii"))
-                    if command[:3] == ["/usr/bin/xcrun", "otool-classic", "-arch"]:
-                        self.assertEqual(command[4:7], ["-X", "-s", "__TEXT"])
-                        self.assertEqual(command[8:], [str(binary)])
-                        arch, section = command[3], command[7]
+                    if command[:3] == ["/usr/bin/xcrun", "lipo", str(binary)]:
+                        self.assertEqual(command[3], "-thin")
+                        self.assertEqual(command[5], "-output")
+                        arch, target = command[4], Path(command[6])
+                        self.assertEqual(target.name, "analysis-slice")
+                        self.assertEqual(target.parent.name, arch)
+                        self.assertNotEqual(target.parent, binary.parent)
+                        private_outputs.append(target)
+                        if thin_failure:
+                            raise subprocess.CalledProcessError(1, command)
+                        target.write_bytes(original)
+                        return result(command)
+                    if command[:2] == ["/usr/bin/xcrun", "segedit"]:
+                        self.assertEqual(command[3:5], ["-extract", "__TEXT"])
+                        slice_path, section, output = Path(command[2]), command[5], Path(command[6])
+                        self.assertNotEqual(output.parent, binary.parent)
+                        private_outputs.append(output)
+                        if len(archs.split()) == 1:
+                            self.assertEqual(slice_path, binary)
+                            arch = archs
+                        else:
+                            self.assertEqual(slice_path.name, "analysis-slice")
+                            self.assertEqual(slice_path.parent, output.parent)
+                            self.assertEqual(slice_path.read_bytes(), original)
+                            arch = slice_path.parent.name
                         if section == "__entitlements":
                             value = rights.get(arch)
                             raw = None if value is None else plistlib.dumps(value)
                             if malformed:
-                                return result(command, b"private.synthetic.raw-output")
+                                raw = b"private.synthetic.raw-output"
+                            if oversized:
+                                raw = b"x" * 65537
                         else:
                             self.assertEqual(section, "__ents_der")
                             raw = (b"der:" + arch.encode("ascii")
                                    if arch in der_values else None)
-                        if raw is None:
-                            return result(command)
-                        return result(command, raw.hex(" ").encode("ascii") + b"\n")
+                        if raw is not None:
+                            output.write_bytes(raw)
+                        return result(command)
                     if command[:3] == ["/usr/bin/derq", "query", "-i"]:
                         self.assertEqual(command[4], "-o")
                         self.assertEqual(command[6:], ["--xml"])
                         source, target = Path(command[3]), Path(command[5])
                         self.assertEqual(source.parent, target.parent)
                         self.assertNotEqual(source.parent, binary.parent)
+                        private_outputs.extend([source, target])
                         value = der_values[source.read_bytes()[4:].decode("ascii")]
                         if value is None:
                             raise subprocess.CalledProcessError(1, command)
@@ -487,6 +513,7 @@ class SmokeGuard(unittest.TestCase):
                 with mock.patch.object(verifier.subprocess, "run", side_effect=fake_run):
                     flags = verifier.inspect_simulated_entitlements(binary)
                 self.assertEqual(binary.read_bytes(), original)
+                self.assertFalse(any(path.exists() for path in private_outputs))
                 self.assertTrue(calls)
                 self.assertTrue(all(isinstance(value, bool) for value in flags.values()))
                 return flags
@@ -526,9 +553,18 @@ class SmokeGuard(unittest.TestCase):
             self.assertFalse(unavailable_der["der-equivalent"])
             malformed = inspect("arm64", {"arm64": exact}, {"arm64": exact},
                                 malformed=True)
-            self.assertFalse(malformed["plist-section"])
+            self.assertTrue(malformed["plist-section"])
             self.assertFalse(malformed["plist-dictionary"])
             self.assertFalse(malformed["der-equivalent"])
+            oversized = inspect("arm64", {"arm64": exact}, {"arm64": exact},
+                                oversized=True)
+            self.assertFalse(oversized["plist-section"])
+            self.assertFalse(oversized["der-equivalent"])
+            thin_failure = inspect("arm64 x86_64", {"arm64": exact, "x86_64": exact},
+                                   {"arm64": exact, "x86_64": exact}, thin_failure=True)
+            self.assertTrue(thin_failure["supported-slices"])
+            self.assertFalse(any(value for key, value in thin_failure.items()
+                                 if key != "supported-slices"))
             for archs in ("", "arm64 arm64", "private.synthetic.arch"):
                 self.assertFalse(any(inspect(archs, {}, {}).values()))
             self.assertFalse(any(inspect("arm64", {}, {}, unavailable=True).values()))
