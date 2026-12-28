@@ -48,6 +48,7 @@ it('valid published page post has exact byline not an operator identity', () => 
         shareCount: 3,
         createdAt: date,
         edited: false,
+        privacyLabel: 'Reply and reshare settings unavailable.',
       },
     ],
     nextCursor: null,
@@ -62,6 +63,7 @@ it.each([
   { ...post, archivedAt: date },
   { ...post, pageUnavailable: true },
   { ...post, commentCount: -1 },
+  { ...post, body: 123 },
   { ...post, editedAt: '2026-12-25T00:00:00Z' },
 ])('rejects a mismatched or nonpublic post', (bad) => {
   expect(checkedPagePosts({ ...timeline, items: [bad] }, pageId)).toBeNull();
@@ -124,4 +126,67 @@ it('native 403, 400 cursor and malformed receipts stay distinct', async () => {
     .mockResolvedValueOnce(page)
     .mockResolvedValueOnce([]);
   expect(await readPagePosts(pageId, undefined)).toEqual({ status: 'unavailable' });
+});
+
+it('native nullable or omitted caption valid on page media/poll, exact privacy/place/poll projection omits identities and coordinates', () => {
+  const poll = {
+    id: actor,
+    question: 'Synthetic question',
+    multipleChoice: false,
+    closesAt: '2026-12-27T00:00:00Z',
+    closed: false,
+    totalVotes: 2,
+    resultsVisible: false,
+    canVote: true,
+    viewerOptionIds: [],
+    options: [
+      { id: actor, label: 'First' },
+      { id: id, label: 'Second' },
+    ],
+  };
+  const current = {
+    ...post,
+    body: null,
+    kind: 'POLL',
+    poll,
+    replySettings: 'FRIENDS',
+    allowReshare: false,
+    location: { name: 'Synthetic place', lat: 12.123, lon: 34.456 },
+  };
+  const parsed = checkedPagePosts({ ...timeline, items: [current] }, pageId)?.items[0];
+  expect(parsed?.body).toBe('');
+  expect(parsed?.poll).toMatchObject({
+    status: 'ready',
+    summary: { totalVotes: 2, options: [{ label: 'First' }, { label: 'Second' }] },
+  });
+  expect(parsed?.privacyLabel).toContain('Legacy account-relationship setting');
+  expect(parsed?.placeLabel).toBe('Place: Synthetic place');
+  expect(parsed).not.toHaveProperty('authorId');
+  expect(parsed).not.toHaveProperty('location');
+  expect(JSON.stringify(parsed)).not.toContain('12.123');
+  expect(JSON.stringify(parsed?.poll)).not.toContain(actor);
+  expect(
+    checkedPagePosts({ ...timeline, items: [{ ...post, body: undefined, kind: 'IMAGE' }] }, pageId)
+      ?.items[0]?.body,
+  ).toBe('');
+  expect(
+    checkedPagePosts(
+      {
+        ...timeline,
+        items: [
+          {
+            ...current,
+            poll: {
+              ...poll,
+              options: [
+                { id: actor, label: 'First', voteCount: 0 },
+                { id, label: 'Second' },
+              ],
+            },
+          },
+        ],
+      },
+      pageId,
+    )?.items[0]?.poll,
+  ).toEqual({ status: 'unavailable' });
 });

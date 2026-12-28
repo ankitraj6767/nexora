@@ -1,6 +1,9 @@
 import { api, ApiError, redirectUnauthenticated } from '@/lib/api';
 import { isUuid, ownAuthorId } from '../../../content/post-receipt';
 import { instantKey } from '../../../content/scheduled/scheduled-receipt';
+import { readPollSummary, type PollRead } from '../../../content/poll-read';
+import { readPostPrivacyLabel } from '../../../content/post-privacy-read';
+import { readPlaceLabel } from '../../../content/place-read';
 import { checkedPageDetails } from '../page-read';
 
 const LIMIT = 20;
@@ -22,6 +25,9 @@ export interface PagePost {
   commentCount: number;
   shareCount: number;
   edited: boolean;
+  poll?: PollRead;
+  privacyLabel: string;
+  placeLabel?: string;
 }
 export interface PagePostList {
   items: PagePost[];
@@ -71,7 +77,7 @@ export function checkedPagePosts(
       p.scheduledFor != null ||
       p.archivedAt != null ||
       (p.pageUnavailable != null && p.pageUnavailable !== false) ||
-      typeof p.body !== 'string' ||
+      (p.body != null && typeof p.body !== 'string') ||
       !count(p.reactionCount) ||
       !count(p.commentCount) ||
       !count(p.shareCount) ||
@@ -84,9 +90,14 @@ export function checkedPagePosts(
     if (previous !== null && order >= previous) return null;
     previous = order;
     seen.add(p.id.toLowerCase());
+    const poll = readPollSummary(p);
+    const placeLabel = readPlaceLabel(p.location);
     items.push({
       id: p.id,
-      body: p.body,
+      body: typeof p.body === 'string' ? p.body : '',
+      ...(poll ? { poll } : {}),
+      ...(placeLabel ? { placeLabel } : {}),
+      privacyLabel: readPostPrivacyLabel(p),
       createdAt: p.createdAt,
       reactionCount: p.reactionCount,
       commentCount: p.commentCount,

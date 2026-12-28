@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { ErrorNote, PageHeader } from '@/components/ui';
 import { compactCount, relativeTime } from '@/lib/format';
+import { PollCard } from '../../../content/PollCard';
 import { readPagePosts } from './page-posts-read';
 
 export const metadata: Metadata = { title: 'Published page posts' };
@@ -41,9 +42,16 @@ export default async function PublishedPagePosts({
             <div className="divide-y divide-border nx-card">
               {result.timeline.items.map((post) => (
                 <article key={post.id} className="p-16">
-                  <p className="mb-8 whitespace-pre-wrap break-words">
-                    {post.body || 'Post without text'}
-                  </p>
+                  {post.body || !post.poll ? (
+                    <p className="mb-8 whitespace-pre-wrap break-words">
+                      {post.body || 'Post without text'}
+                    </p>
+                  ) : null}
+                  {post.poll ? <PollCard poll={post.poll} /> : null}
+                  {post.placeLabel ? (
+                    <p className="mt-8 break-words text-sm text-text-muted">{post.placeLabel}</p>
+                  ) : null}
+                  <p className="mt-8 text-sm text-text-muted">{post.privacyLabel}</p>
                   <p className="mb-8 text-sm text-text-muted">
                     {relativeTime(post.createdAt)}
                     {post.edited ? ' · Edited' : ''}
