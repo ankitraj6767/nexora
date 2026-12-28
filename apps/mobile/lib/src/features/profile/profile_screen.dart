@@ -1,9 +1,11 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 
+import '../../core/api_exception.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/post.dart';
 import '../../models/profile.dart';
@@ -639,6 +641,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
     final profile = _ownsScope ? _profile : null;
+    final owner = _scopeOwner,
+        session = _scopeSession,
+        revision = _scopeRevision;
+    final signal = _scopeRetired;
+    bool profileCurrent() =>
+        _ownsAction(owner, session, revision) && identical(_profile, profile);
 
     return Scaffold(
       appBar: AppBar(
@@ -713,13 +721,19 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     for (final tab in profileTabs)
                       switch (tab) {
                         ProfileTab.posts => _postsTab(context, profile),
-                        ProfileTab.media => _ProfileMediaTab(
-                          key: ValueKey('media-${profile.userId}'),
+                        ProfileTab.media => _ProfileContentTab(
+                          key: ValueKey(('media', profile.userId, revision)),
                           profile: profile,
+                          mediaMode: true,
+                          scopeCurrent: profileCurrent,
+                          scopeRetired: signal,
                         ),
-                        ProfileTab.tagged => _ProfileTaggedTab(
-                          key: ValueKey('tagged-${profile.userId}'),
+                        ProfileTab.tagged => _ProfileContentTab(
+                          key: ValueKey(('tagged', profile.userId, revision)),
                           profile: profile,
+                          mediaMode: false,
+                          scopeCurrent: profileCurrent,
+                          scopeRetired: signal,
                         ),
                         ProfileTab.reels => ProfileReelsTab(
                           key: ValueKey('reels-${profile.userId}'),
@@ -1311,44 +1325,129 @@ class _TabBarHeader extends SliverPersistentHeaderDelegate {
       oldDelegate.tabBar != tabBar || oldDelegate.background != background;
 }
 
-/// Photos and videos from the author's posts, as a grid. Tapping one opens the full-screen viewer over
-/// every item on the post, starting at the one tapped.
-class _ProfileMediaTab extends StatelessWidget {
-  const _ProfileMediaTab({super.key, required this.profile});
-
+/// Existing profile Media and Tagged native pages, with the parent's current
+/// selected profile scope and explicit opaque continuation.
+class _ProfileContentTab extends StatefulWidget {
+  const _ProfileContentTab({
+    super.key,
+    required this.profile,
+    required this.mediaMode,
+    required this.scopeCurrent,
+    required this.scopeRetired,
+  });
   final Profile profile;
+  final bool mediaMode;
+  final bool Function() scopeCurrent;
+  final ValueListenable<bool> scopeRetired;
+
+  @override
+  State<_ProfileContentTab> createState() => _ProfileContentTabState();
+}
+
+class _ProfileContentTabState extends State<_ProfileContentTab> {
+  var _list = GlobalKey<PagedListViewState<Post>>();
+  Object? _unavailable;
 
   @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
     final posts = NexoraScope.of(context).posts;
+    final profile = widget.profile;
+    final list = _list;
+    final media = widget.mediaMode;
+    bool current() => mounted && widget.scopeCurrent();
+    if (!current()) return const SizedBox.shrink();
+    if (_unavailable != null) {
+      return ListView(
+        children: [
+          ErrorStateView(
+            key: ValueKey(
+              media ? 'profile-media-error' : 'profile-tagged-error',
+            ),
+            error: _unavailable!,
+            onRetry: () {
+              if (current()) {
+                setState(() {
+                  _unavailable = null;
+                  _list = GlobalKey<PagedListViewState<Post>>();
+                });
+              }
+            },
+          ),
+        ],
+      );
+    }
     return PagedListView<Post>(
-      key: const PageStorageKey('profile-media'),
-      pageSize: 24,
+      key: list,
+      pageSize: media ? 24 : 20,
       loader: (cursor) async {
-        final page = await posts.mediaByAuthor(
-          profile.userId,
-          cursor: cursor as String?,
-        );
-        return PageResult(
-          page.items.where((post) => post.hasMedia).toList(),
-          nextCursor: page.nextCursor,
-        );
+        if (!current()) throw const FormatException('Retired profile tab');
+        try {
+          final page = media
+              ? await posts.mediaByAuthor(
+                  profile.userId,
+                  cursor: cursor as String?,
+                )
+              : await posts.taggedIn(profile.userId, cursor: cursor as String?);
+          if (!current()) throw const FormatException('Retired profile tab');
+          return PageResult(
+            media
+                ? page.items.where((post) => post.hasMedia).toList()
+                : page.items,
+            nextCursor: page.nextCursor,
+          );
+        } catch (error) {
+          if (current() &&
+              ((cursor == null && (list.currentState?.items.isEmpty ?? true)) ||
+                  (error is ApiException &&
+                      (error.status == 403 || error.status == 404)))) {
+            // A first-page error has no rows to keep. Let it scroll in the
+            // narrow nested profile viewport rather than clipping its action.
+            setState(() => _unavailable = error);
+          }
+          rethrow;
+        }
       },
-      emptyTitle: l10n.profileMediaEmptyTitle,
-      emptyMessage: profile.isSelf
-          ? l10n.profileMediaEmptyOwn
-          : l10n.profileMediaEmptyOther,
-      emptyIcon: Icons.photo_library_outlined,
-      itemBuilder: (context, post, index) => _MediaRow(post: post),
+      emptyTitle: media
+          ? l10n.profileMediaEmptyTitle
+          : l10n.profileTaggedEmptyTitle,
+      emptyMessage: media
+          ? (profile.isSelf
+                ? l10n.profileMediaEmptyOwn
+                : l10n.profileMediaEmptyOther)
+          : (profile.isSelf
+                ? l10n.profileTaggedEmptyOwn
+                : l10n.profileTaggedEmptyOther),
+      emptyIcon: media
+          ? Icons.photo_library_outlined
+          : Icons.local_offer_outlined,
+      emptyContinuationLabel: l10n.ownListLoadMore,
+      restartPageOnError: (error) =>
+          error is ApiException &&
+          error.status == 400 &&
+          error.code == 'INVALID_CURSOR',
+      restartPageLabel: l10n.actionRetry,
+      itemBuilder: (context, post, index) => media
+          ? _MediaRow(post: post, scopeCurrent: current)
+          : PostCard(
+              post: post,
+              privateScopeCurrent: current,
+              privateScopeRetired: widget.scopeRetired,
+              onRemoved: () {
+                if (current()) {
+                  list.currentState?.removeWhere((item) => item.id == post.id);
+                }
+              },
+            ),
     );
   }
 }
 
 class _MediaRow extends StatelessWidget {
-  const _MediaRow({required this.post});
+  const _MediaRow({required this.post, required this.scopeCurrent});
 
   final Post post;
+  final bool Function() scopeCurrent;
 
   @override
   Widget build(BuildContext context) {
@@ -1363,57 +1462,17 @@ class _MediaRow extends StatelessWidget {
       child: PostMediaGrid(
         media: post.media,
         heroTagPrefix: prefix,
-        onTap: (index) => context.push(
-          '/media-viewer',
-          extra: MediaViewerArgs(
-            media: post.media,
-            initialIndex: index,
-            heroTagPrefix: prefix,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Posts the person has been tagged in, as full cards.
-class _ProfileTaggedTab extends StatefulWidget {
-  const _ProfileTaggedTab({super.key, required this.profile});
-
-  final Profile profile;
-
-  @override
-  State<_ProfileTaggedTab> createState() => _ProfileTaggedTabState();
-}
-
-class _ProfileTaggedTabState extends State<_ProfileTaggedTab> {
-  /// Held in state, so a rebuild keeps the loaded list rather than starting it over.
-  final _list = GlobalKey<PagedListViewState<Post>>();
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = L10n.of(context);
-    final posts = NexoraScope.of(context).posts;
-    final profile = widget.profile;
-    final list = _list;
-    return PagedListView<Post>(
-      key: list,
-      loader: (cursor) async {
-        final page = await posts.taggedIn(
-          profile.userId,
-          cursor: cursor as String?,
-        );
-        return PageResult(page.items, nextCursor: page.nextCursor);
-      },
-      emptyTitle: l10n.profileTaggedEmptyTitle,
-      emptyMessage: profile.isSelf
-          ? l10n.profileTaggedEmptyOwn
-          : l10n.profileTaggedEmptyOther,
-      emptyIcon: Icons.local_offer_outlined,
-      itemBuilder: (context, post, index) => PostCard(
-        post: post,
-        onRemoved: () =>
-            list.currentState?.removeWhere((item) => item.id == post.id),
+        onTap: (index) {
+          if (!scopeCurrent()) return;
+          context.push(
+            '/media-viewer',
+            extra: MediaViewerArgs(
+              media: post.media,
+              initialIndex: index,
+              heroTagPrefix: prefix,
+            ),
+          );
+        },
       ),
     );
   }

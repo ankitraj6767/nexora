@@ -961,7 +961,7 @@ class PostService {
     String authorId, {
     String? cursor,
     int limit = 24,
-  }) => _page(
+  }) => _profilePostPage(
     '/api/v1/posts/by/${Uri.encodeComponent(authorId)}/media',
     cursor: cursor,
     limit: limit,
@@ -973,11 +973,70 @@ class PostService {
     String userId, {
     String? cursor,
     int limit = 20,
-  }) => _page(
+  }) => _profilePostPage(
     '/api/v1/posts/tagged/${Uri.encodeComponent(userId)}',
     cursor: cursor,
     limit: limit,
   );
+
+  Future<CursorPage<Post>> _profilePostPage(
+    String path, {
+    String? cursor,
+    required int limit,
+  }) async {
+    if (limit < 1 || limit > 100 || (cursor != null && cursor.trim().isEmpty)) {
+      throw const FormatException('Invalid profile post window');
+    }
+    var whole = false;
+    final query = Uri(
+      queryParameters: {'limit': '$limit', 'cursor': ?cursor},
+    ).query;
+    final raw = await _api.readExactSession(
+      '$path?$query',
+      fresh: true,
+      onHeaders: (headers) => whole = _wholeDiscussionJson(headers),
+    );
+    if (!whole ||
+        raw is! Map<String, dynamic> ||
+        raw['items'] is! List ||
+        (raw['items'] as List).length > limit ||
+        !raw.containsKey('nextCursor') ||
+        !raw.containsKey('totalCount') ||
+        raw['totalCount'] != null) {
+      throw const FormatException('Unconfirmed profile post page');
+    }
+    final next = raw['nextCursor'];
+    if (next != null &&
+        (next is! String || next.trim().isEmpty || next == cursor)) {
+      throw const FormatException('Invalid profile post continuation');
+    }
+    final rows = <Post>[], seen = <String>{};
+    for (final row in raw['items'] as List) {
+      if (row is! Map<String, dynamic> ||
+          row['id'] is! String ||
+          (row['id'] as String).isEmpty ||
+          !seen.add(row['id'] as String) ||
+          row['media'] is! List ||
+          row['createdAt'] is! String ||
+          DateTime.tryParse(row['createdAt'] as String) == null ||
+          row['isOwn'] is! bool ||
+          row['canReply'] is! bool ||
+          row['allowReshare'] is! bool ||
+          row['viewerBookmarked'] is! bool ||
+          const [
+            'reactionCount',
+            'commentCount',
+            'shareCount',
+          ].any((key) => row[key] is! int || (row[key] as int) < 0)) {
+        throw const FormatException('Unconfirmed profile post row');
+      }
+      rows.add(Post.fromJson(row));
+    }
+    return CursorPage(
+      items: List.unmodifiable(rows),
+      nextCursor: next as String?,
+    );
+  }
 
   Future<CursorPage<Post>> _page(
     String path, {

@@ -203,10 +203,16 @@ void main() {
           'authorDisplayName': 'Priya',
           'body': 'post $id',
           'createdAt': DateTime.now().toUtc().toIso8601String(),
-          if (media)
-            'media': [
-              {'id': 'a-$id', 'kind': 'IMAGE', 'status': 'PENDING'},
-            ],
+          'media': [
+            if (media) {'id': 'a-$id', 'kind': 'IMAGE', 'status': 'PENDING'},
+          ],
+          'isOwn': false,
+          'canReply': true,
+          'allowReshare': true,
+          'viewerBookmarked': false,
+          'reactionCount': 0,
+          'commentCount': 0,
+          'shareCount': 0,
         };
         harness.backend
           ..on('GET', '/api/v1/users/priya', (_) => priya())
@@ -217,6 +223,7 @@ void main() {
             (_) => {
               'items': [postJson('m1', media: true)],
               'nextCursor': null,
+              'totalCount': null,
             },
           )
           ..on(
@@ -225,6 +232,7 @@ void main() {
             (_) => {
               'items': [postJson('t1')],
               'nextCursor': null,
+              'totalCount': null,
             },
           );
         await harness.boot();
