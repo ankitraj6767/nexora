@@ -52,13 +52,19 @@ class _StoryArchiveScreenState extends State<StoryArchiveScreen> {
   int _highlightSequence = 0;
   StreamSubscription<void>? _epoch;
 
-  bool get _ownsScope => mounted && _owner != null &&
-      _owner == _services.session.profileCacheOwner && _session == _services.api.sessionGeneration;
+  bool get _ownsScope =>
+      mounted &&
+      _owner != null &&
+      _owner == _services.session.profileCacheOwner &&
+      _session == _services.api.sessionGeneration;
   bool _sameSession(SensitiveActionScope scope) =>
       _ownsScope && scope.actor == _owner && scope.session == _session;
-  bool _current(SensitiveActionScope scope) => _sameSession(scope) && scope.current;
-  bool _ownHighlight(StoryHighlight h) => _ownsScope && h.ownerId == _owner &&
-      _highlights.any((row) => identical(row,h));
+  bool _current(SensitiveActionScope scope) =>
+      _sameSession(scope) && scope.current;
+  bool _ownHighlight(StoryHighlight h) =>
+      _ownsScope &&
+      h.ownerId == _owner &&
+      _highlights.any((row) => identical(row, h));
 
   void _syncScope() {
     if (!mounted) return;
@@ -109,7 +115,6 @@ class _StoryArchiveScreenState extends State<StoryArchiveScreen> {
     super.dispose();
   }
 
-
   Future<void> _loadArchive() async {
     if (!_ownsScope) return;
     final sequence = ++_archiveSequence;
@@ -146,10 +151,17 @@ class _StoryArchiveScreenState extends State<StoryArchiveScreen> {
   }
 
   Future<void> _loadMore() async {
-    if (!_ownsScope || _loading || _loadingMore || !_hasMore || _cursor == null) return;
+    if (!_ownsScope ||
+        _loading ||
+        _loadingMore ||
+        !_hasMore ||
+        _cursor == null) {
+      return;
+    }
     final sequence = _archiveSequence;
     final cursor = _cursor;
-    bool current() => _ownsScope && sequence == _archiveSequence && cursor == _cursor;
+    bool current() =>
+        _ownsScope && sequence == _archiveSequence && cursor == _cursor;
     setState(() {
       _loadingMore = true;
       _moreError = null;
@@ -157,7 +169,8 @@ class _StoryArchiveScreenState extends State<StoryArchiveScreen> {
     try {
       final page = await _services.stories.archivePage(cursor: cursor);
       if (!current()) return;
-      if (page.items.any((story) => story.authorId != _owner) || page.nextCursor == cursor ||
+      if (page.items.any((story) => story.authorId != _owner) ||
+          page.nextCursor == cursor ||
           _consumedArchiveCursors.contains(page.nextCursor)) {
         throw const FormatException('Invalid own story archive page.');
       }
@@ -208,7 +221,11 @@ class _StoryArchiveScreenState extends State<StoryArchiveScreen> {
   }
 
   /// Runs one highlight write with the screen marked busy, reporting the outcome.
-  Future<bool> _write(SensitiveActionScope scope, Future<void> Function() action, String done) async {
+  Future<bool> _write(
+    SensitiveActionScope scope,
+    Future<void> Function() action,
+    String done,
+  ) async {
     if (_busy || !_current(scope)) return false;
     setState(() => _busy = true);
     try {
@@ -217,24 +234,30 @@ class _StoryArchiveScreenState extends State<StoryArchiveScreen> {
       showMessage(context, done);
       return true;
     } catch (error) {
-      if (mounted && _current(scope)) showMessage(context, describeError(error), isError: true);
+      if (mounted && _current(scope)) {
+        showMessage(context, describeError(error), isError: true);
+      }
       return false;
     } finally {
       if (_sameSession(scope)) setState(() => _busy = false);
     }
   }
 
-  Widget _retiredContent(BuildContext context) => SafeArea(child: Padding(
-    padding: const EdgeInsets.all(Space.x24), child: Text(L10n.of(context).storyUnavailableBody),
-  ));
+  Widget _retiredContent(BuildContext context) => SafeArea(
+    child: Padding(
+      padding: const EdgeInsets.all(Space.x24),
+      child: Text(L10n.of(context).storyUnavailableBody),
+    ),
+  );
 
   /// Selected stories in the order they were posted, which is the order a highlight plays them in.
   List<String> get _selectedInPlayOrder {
-    final chosen = _stories.where((story) => _selected.contains(story.id)).toList()
-      ..sort((a, b) {
-        final order = a.createdAt.compareTo(b.createdAt);
-        return order == 0 ? a.id.compareTo(b.id) : order;
-      });
+    final chosen =
+        _stories.where((story) => _selected.contains(story.id)).toList()
+          ..sort((a, b) {
+            final order = a.createdAt.compareTo(b.createdAt);
+            return order == 0 ? a.id.compareTo(b.id) : order;
+          });
     return chosen.map((story) => story.id).toList();
   }
 
@@ -246,39 +269,62 @@ class _StoryArchiveScreenState extends State<StoryArchiveScreen> {
     final choice = await showModalBottomSheet<_HighlightChoice>(
       context: context,
       isScrollControlled: true,
-      builder: (context) => ScopedSensitiveContent(scope: scope,
-          retired: _retiredContent(context), child: _ChooseHighlightSheet(highlights: _highlights)),
+      builder: (context) => ScopedSensitiveContent(
+        scope: scope,
+        retired: _retiredContent(context),
+        child: _ChooseHighlightSheet(highlights: _highlights),
+      ),
     );
-    if (choice == null || !_current(scope) ||
-        ids.any((id) => !_selected.contains(id) || !_stories.any((s) => s.id == id))) {
+    if (choice == null ||
+        !_current(scope) ||
+        ids.any(
+          (id) => !_selected.contains(id) || !_stories.any((s) => s.id == id),
+        )) {
       return;
     }
     final service = _services.stories;
     final owner = scope.actor!;
     final existing = choice.existing;
     if (existing != null && !_ownHighlight(existing)) return;
-    final ok = await _write(scope, () async {
-      String highlightId;
-      if (existing != null) {
-        highlightId = existing.id;
-        for (final id in ids) {
-          // Retiring between two HTTP calls must not send the next old
-          // selected story under replacement credentials.
-          if (!_current(scope)) throw StateError('Highlight scope retired');
-          await service.addToHighlight(highlightId, id, owner: owner);
+    final ok = await _write(
+      scope,
+      () async {
+        String highlightId;
+        if (existing != null) {
+          highlightId = existing.id;
+          for (final id in ids) {
+            // Retiring between two HTTP calls must not send the next old
+            // selected story under replacement credentials.
+            if (!_current(scope)) throw StateError('Highlight scope retired');
+            await service.addToHighlight(highlightId, id, owner: owner);
+          }
+        } else {
+          final created = await service.createHighlight(
+            owner: owner,
+            title: choice.newTitle!,
+            storyIds: ids,
+          );
+          highlightId = created.id;
         }
-      } else {
-        final created = await service.createHighlight(owner: owner, title: choice.newTitle!, storyIds: ids);
-        highlightId = created.id;
-      }
-      if (!_current(scope)) throw StateError('Highlight scope retired');
-      final detail = await service.ownHighlight(highlightId, owner: owner);
-      final actual = detail.stories.map((story) => story.id).toSet();
-      if (!actual.containsAll(ids) || (existing == null &&
-          (detail.stories.length != ids.length || !List.generate(ids.length, (i) => detail.stories[i].id == ids[i]).every((same) => same)))) {
-        throw const FormatException('Highlight story membership or order unconfirmed.');
-      }
-    }, existing != null ? l10n.highlightAdded(existing.title) : l10n.highlightCreated);
+        if (!_current(scope)) throw StateError('Highlight scope retired');
+        final detail = await service.ownHighlight(highlightId, owner: owner);
+        final actual = detail.stories.map((story) => story.id).toSet();
+        if (!actual.containsAll(ids) ||
+            (existing == null &&
+                (detail.stories.length != ids.length ||
+                    !List.generate(
+                      ids.length,
+                      (i) => detail.stories[i].id == ids[i],
+                    ).every((same) => same)))) {
+          throw const FormatException(
+            'Highlight story membership or order unconfirmed.',
+          );
+        }
+      },
+      existing != null
+          ? l10n.highlightAdded(existing.title)
+          : l10n.highlightCreated,
+    );
     if (_sameSession(scope)) {
       if (ok) setState(_selected.clear);
       // A partial/ambiguous batch can already have written some rows. Refresh
@@ -292,12 +338,21 @@ class _StoryArchiveScreenState extends State<StoryArchiveScreen> {
     if (!_current(scope) || !_ownHighlight(highlight)) return;
     final l10n = L10n.of(context);
     final index = _highlights.indexOf(highlight);
-    final ids = HighlightOrder.move(_highlights.map((h) => h.id).toList(), index, delta);
+    final ids = HighlightOrder.move(
+      _highlights.map((h) => h.id).toList(),
+      index,
+      delta,
+    );
     List<StoryHighlight>? reordered;
     final ok = await _write(scope, () async {
-      reordered = await _services.stories.reorderHighlights(ids, owner: scope.actor!);
+      reordered = await _services.stories.reorderHighlights(
+        ids,
+        owner: scope.actor!,
+      );
     }, l10n.highlightSaved);
-    if (ok && _current(scope) && reordered != null) setState(() => _highlights = reordered!);
+    if (ok && _current(scope) && reordered != null) {
+      setState(() => _highlights = reordered!);
+    }
   }
 
   Future<void> _rename(StoryHighlight highlight) async {
@@ -306,12 +361,30 @@ class _StoryArchiveScreenState extends State<StoryArchiveScreen> {
     final l10n = L10n.of(context);
     final title = await showDialog<String>(
       context: context,
-      builder: (context) => ScopedSensitiveContent(scope: scope, retired: _retiredContent(context),
-          child: _NameDialog(title: l10n.highlightRename, initial: highlight.title)),
+      builder: (context) => ScopedSensitiveContent(
+        scope: scope,
+        retired: _retiredContent(context),
+        child: _NameDialog(
+          title: l10n.highlightRename,
+          initial: highlight.title,
+        ),
+      ),
     );
-    if (title == null || title == highlight.title || !_current(scope) || !_ownHighlight(highlight)) return;
-    await _write(scope, () => _services.stories.updateHighlight(highlight.id, owner: scope.actor!, title: title),
-        l10n.highlightSaved);
+    if (title == null ||
+        title == highlight.title ||
+        !_current(scope) ||
+        !_ownHighlight(highlight)) {
+      return;
+    }
+    await _write(
+      scope,
+      () => _services.stories.updateHighlight(
+        highlight.id,
+        owner: scope.actor!,
+        title: title,
+      ),
+      l10n.highlightSaved,
+    );
     if (_sameSession(scope)) _loadHighlights();
   }
 
@@ -319,19 +392,40 @@ class _StoryArchiveScreenState extends State<StoryArchiveScreen> {
     final scope = SensitiveActionScope(_services);
     if (!_current(scope) || !_ownHighlight(highlight)) return;
     final l10n = L10n.of(context);
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (context) => ScopedSensitiveContent(scope: scope, retired: _retiredContent(context),
-          child: AlertDialog(title: Text(l10n.highlightDeleteTitle), content: Text(l10n.highlightDeleteBody),
-            actions: [
-              TextButton(onPressed: () => Navigator.of(context).pop(false), child: Text(l10n.actionCancel)),
-              TextButton(onPressed: () { if (scope.current) Navigator.of(context).pop(true); },
-                  style: TextButton.styleFrom(foregroundColor: context.colors.danger), child: Text(l10n.actionDelete)),
-            ],
-          )),
-    ) ?? false;
+    final ok =
+        await showDialog<bool>(
+          context: context,
+          builder: (context) => ScopedSensitiveContent(
+            scope: scope,
+            retired: _retiredContent(context),
+            child: AlertDialog(
+              title: Text(l10n.highlightDeleteTitle),
+              content: Text(l10n.highlightDeleteBody),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(false),
+                  child: Text(l10n.actionCancel),
+                ),
+                TextButton(
+                  onPressed: () {
+                    if (scope.current) Navigator.of(context).pop(true);
+                  },
+                  style: TextButton.styleFrom(
+                    foregroundColor: context.colors.danger,
+                  ),
+                  child: Text(l10n.actionDelete),
+                ),
+              ],
+            ),
+          ),
+        ) ??
+        false;
     if (!ok || !_current(scope) || !_ownHighlight(highlight)) return;
-    await _write(scope, () => _services.stories.deleteHighlight(highlight.id), l10n.highlightDeleted);
+    await _write(
+      scope,
+      () => _services.stories.deleteHighlight(highlight.id),
+      l10n.highlightDeleted,
+    );
     if (_sameSession(scope)) _loadHighlights();
   }
 
@@ -341,8 +435,11 @@ class _StoryArchiveScreenState extends State<StoryArchiveScreen> {
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      builder: (context) => ScopedSensitiveContent(scope: scope, retired: _retiredContent(context),
-          child: _HighlightStoriesSheet(highlight: highlight, scope: scope)),
+      builder: (context) => ScopedSensitiveContent(
+        scope: scope,
+        retired: _retiredContent(context),
+        child: _HighlightStoriesSheet(highlight: highlight, scope: scope),
+      ),
     );
     if (_sameSession(scope)) _loadHighlights();
   }
@@ -365,7 +462,9 @@ class _StoryArchiveScreenState extends State<StoryArchiveScreen> {
             ],
           ),
         ),
-        body: TabBarView(children: [_archiveTab(context), _highlightsTab(context)]),
+        body: TabBarView(
+          children: [_archiveTab(context), _highlightsTab(context)],
+        ),
       ),
     );
   }
@@ -374,7 +473,9 @@ class _StoryArchiveScreenState extends State<StoryArchiveScreen> {
     final l10n = L10n.of(context);
     final colors = context.colors;
     if (!_ownsScope || _loading) return const LoadingState();
-    if (_error != null) return ErrorStateView(error: _error!, onRetry: _loadArchive);
+    if (_error != null) {
+      return ErrorStateView(error: _error!, onRetry: _loadArchive);
+    }
     if (_stories.isEmpty) {
       return RefreshIndicator(
         onRefresh: _loadArchive,
@@ -392,7 +493,9 @@ class _StoryArchiveScreenState extends State<StoryArchiveScreen> {
         ),
       );
     }
-    final dateFormat = DateFormat.yMMMd(Localizations.localeOf(context).toLanguageTag());
+    final dateFormat = DateFormat.yMMMd(
+      Localizations.localeOf(context).toLanguageTag(),
+    );
     return Column(
       children: [
         Expanded(
@@ -403,18 +506,22 @@ class _StoryArchiveScreenState extends State<StoryArchiveScreen> {
                 SliverPadding(
                   padding: const EdgeInsets.all(Space.x16),
                   sliver: SliverToBoxAdapter(
-                    child: Text(l10n.storyArchiveLead, style: TextStyle(color: colors.textMuted, fontSize: 13)),
+                    child: Text(
+                      l10n.storyArchiveLead,
+                      style: TextStyle(color: colors.textMuted, fontSize: 13),
+                    ),
                   ),
                 ),
                 SliverPadding(
                   padding: const EdgeInsets.symmetric(horizontal: Space.x12),
                   sliver: SliverGrid(
-                    gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                      maxCrossAxisExtent: 120,
-                      mainAxisSpacing: Space.x8,
-                      crossAxisSpacing: Space.x8,
-                      childAspectRatio: 9 / 18,
-                    ),
+                    gridDelegate:
+                        const SliverGridDelegateWithMaxCrossAxisExtent(
+                          maxCrossAxisExtent: 120,
+                          mainAxisSpacing: Space.x8,
+                          crossAxisSpacing: Space.x8,
+                          childAspectRatio: 9 / 18,
+                        ),
                     delegate: SliverChildBuilderDelegate((context, index) {
                       final story = _stories[index];
                       final selected = _selected.contains(story.id);
@@ -427,9 +534,15 @@ class _StoryArchiveScreenState extends State<StoryArchiveScreen> {
                         child: InkWell(
                           borderRadius: BorderRadius.circular(Radii.md),
                           onTap: () {
-                            if (!_ownsScope || story.authorId != _owner || !_stories.contains(story)) return;
+                            if (!_ownsScope ||
+                                story.authorId != _owner ||
+                                !_stories.contains(story)) {
+                              return;
+                            }
                             setState(() {
-                              if (!_selected.remove(story.id)) _selected.add(story.id);
+                              if (!_selected.remove(story.id)) {
+                                _selected.add(story.id);
+                              }
                             });
                           },
                           child: Column(
@@ -439,26 +552,36 @@ class _StoryArchiveScreenState extends State<StoryArchiveScreen> {
                                   fit: StackFit.expand,
                                   children: [
                                     LayoutBuilder(
-                                      builder: (context, constraints) => StoryThumbnail(
-                                        media: story.media,
-                                        background: story.background,
-                                        kind: story.kind,
-                                        size: constraints.maxWidth,
-                                      ),
+                                      builder: (context, constraints) =>
+                                          StoryThumbnail(
+                                            media: story.media,
+                                            background: story.background,
+                                            kind: story.kind,
+                                            size: constraints.maxWidth,
+                                          ),
                                     ),
                                     if (selected)
                                       DecoratedBox(
                                         decoration: BoxDecoration(
-                                          borderRadius: BorderRadius.circular(8),
-                                          border: Border.all(color: colors.accent, width: 3),
+                                          borderRadius: BorderRadius.circular(
+                                            8,
+                                          ),
+                                          border: Border.all(
+                                            color: colors.accent,
+                                            width: 3,
+                                          ),
                                         ),
                                       ),
                                     PositionedDirectional(
                                       top: Space.x4,
                                       end: Space.x4,
                                       child: Icon(
-                                        selected ? Icons.check_circle : Icons.radio_button_unchecked,
-                                        color: selected ? colors.accent : Colors.white,
+                                        selected
+                                            ? Icons.check_circle
+                                            : Icons.radio_button_unchecked,
+                                        color: selected
+                                            ? colors.accent
+                                            : Colors.white,
                                         size: 22,
                                       ),
                                     ),
@@ -466,7 +589,13 @@ class _StoryArchiveScreenState extends State<StoryArchiveScreen> {
                                 ),
                               ),
                               const SizedBox(height: Space.x4),
-                              Text(date, style: TextStyle(fontSize: 11, color: colors.textMuted)),
+                              Text(
+                                date,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: colors.textMuted,
+                                ),
+                              ),
                             ],
                           ),
                         ),
@@ -479,7 +608,10 @@ class _StoryArchiveScreenState extends State<StoryArchiveScreen> {
                       ? Padding(
                           padding: const EdgeInsets.all(Space.x16),
                           child: Center(
-                            child: OutlinedButton(onPressed: _loadMore, child: Text(l10n.storyArchiveLoadMore)),
+                            child: OutlinedButton(
+                              onPressed: _loadMore,
+                              child: Text(l10n.storyArchiveLoadMore),
+                            ),
                           ),
                         )
                       : PaginationFooter(
@@ -497,21 +629,63 @@ class _StoryArchiveScreenState extends State<StoryArchiveScreen> {
           SafeArea(
             top: false,
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: Space.x16, vertical: Space.x8),
+              padding: const EdgeInsets.symmetric(
+                horizontal: Space.x16,
+                vertical: Space.x8,
+              ),
               decoration: BoxDecoration(
                 color: colors.surfaceRaised,
                 border: Border(top: BorderSide(color: colors.border)),
               ),
-              child: Row(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  Expanded(child: Text(l10n.storyArchiveSelected(_selected.length))),
-                  Flexible(
-                    flex: 2,
-                    child: FilledButton(
-                      style: FilledButton.styleFrom(minimumSize: const Size(0, 44)),
-                      onPressed: _busy ? null : _addSelected,
-                      child: Text(l10n.storyArchiveAddToHighlight, textAlign: TextAlign.center),
+                  if (_selected.length == 1)
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton(
+                        onPressed: _busy
+                            ? null
+                            : () {
+                                if (!_ownsScope || _selected.length != 1) {
+                                  return;
+                                }
+                                final id = _selected.single;
+                                if (!_stories.any(
+                                  (story) =>
+                                      story.id == id &&
+                                      story.authorId == _owner,
+                                )) {
+                                  return;
+                                }
+                                context.push(
+                                  '/stories/view/${Uri.encodeComponent(id)}',
+                                );
+                              },
+                        child: Text(l10n.storyArchiveViewStory),
+                      ),
                     ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          l10n.storyArchiveSelected(_selected.length),
+                        ),
+                      ),
+                      Flexible(
+                        flex: 2,
+                        child: FilledButton(
+                          style: FilledButton.styleFrom(
+                            minimumSize: const Size(0, 44),
+                          ),
+                          onPressed: _busy ? null : _addSelected,
+                          child: Text(
+                            l10n.storyArchiveAddToHighlight,
+                            textAlign: TextAlign.center,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -547,7 +721,10 @@ class _StoryArchiveScreenState extends State<StoryArchiveScreen> {
         itemBuilder: (context, index) {
           final highlight = _highlights[index];
           return Padding(
-            padding: const EdgeInsets.symmetric(horizontal: Space.x16, vertical: Space.x8),
+            padding: const EdgeInsets.symmetric(
+              horizontal: Space.x16,
+              vertical: Space.x8,
+            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -565,21 +742,31 @@ class _StoryArchiveScreenState extends State<StoryArchiveScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(highlight.title, style: const TextStyle(fontWeight: FontWeight.w600)),
+                          Text(
+                            highlight.title,
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                          ),
                           Text(
                             l10n.storyListStoryCount(highlight.storyCount),
-                            style: TextStyle(color: colors.textMuted, fontSize: 12),
+                            style: TextStyle(
+                              color: colors.textMuted,
+                              fontSize: 12,
+                            ),
                           ),
                         ],
                       ),
                     ),
                     IconButton(
-                      onPressed: _busy || index == 0 ? null : () => _move(highlight, -1),
+                      onPressed: _busy || index == 0
+                          ? null
+                          : () => _move(highlight, -1),
                       icon: const Icon(Icons.arrow_upward),
                       tooltip: l10n.highlightMoveEarlier(highlight.title),
                     ),
                     IconButton(
-                      onPressed: _busy || index == _highlights.length - 1 ? null : () => _move(highlight, 1),
+                      onPressed: _busy || index == _highlights.length - 1
+                          ? null
+                          : () => _move(highlight, 1),
                       icon: const Icon(Icons.arrow_downward),
                       tooltip: l10n.highlightMoveLater(highlight.title),
                     ),
@@ -589,17 +776,28 @@ class _StoryArchiveScreenState extends State<StoryArchiveScreen> {
                   spacing: Space.x4,
                   children: [
                     TextButton(
-                      onPressed: () { if (_ownHighlight(highlight)) context.push('/stories/highlights/${Uri.encodeComponent(highlight.id)}'); },
+                      onPressed: () {
+                        if (_ownHighlight(highlight)) {
+                          context.push(
+                            '/stories/highlights/${Uri.encodeComponent(highlight.id)}',
+                          );
+                        }
+                      },
                       child: Text(l10n.highlightPlay),
                     ),
                     TextButton(
                       onPressed: _busy ? null : () => _editStories(highlight),
                       child: Text(l10n.highlightEditStories),
                     ),
-                    TextButton(onPressed: _busy ? null : () => _rename(highlight), child: Text(l10n.highlightRename)),
+                    TextButton(
+                      onPressed: _busy ? null : () => _rename(highlight),
+                      child: Text(l10n.highlightRename),
+                    ),
                     TextButton(
                       onPressed: _busy ? null : () => _delete(highlight),
-                      style: TextButton.styleFrom(foregroundColor: colors.danger),
+                      style: TextButton.styleFrom(
+                        foregroundColor: colors.danger,
+                      ),
                       child: Text(l10n.highlightDelete),
                     ),
                   ],
@@ -615,7 +813,8 @@ class _StoryArchiveScreenState extends State<StoryArchiveScreen> {
 
 /// The outcome of the "add to highlight" sheet: an existing highlight, or a title for a new one.
 class _HighlightChoice {
-  const _HighlightChoice.existing(StoryHighlight this.existing) : newTitle = null;
+  const _HighlightChoice.existing(StoryHighlight this.existing)
+    : newTitle = null;
   const _HighlightChoice.create(String this.newTitle) : existing = null;
 
   final StoryHighlight? existing;
@@ -645,13 +844,18 @@ class _ChooseHighlightSheetState extends State<_ChooseHighlightSheet> {
     final l10n = L10n.of(context);
     final colors = context.colors;
     return Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+      padding: EdgeInsets.only(
+        bottom: MediaQuery.of(context).viewInsets.bottom,
+      ),
       child: SafeArea(
         child: ListView(
           shrinkWrap: true,
           padding: const EdgeInsets.all(Space.x16),
           children: [
-            Text(l10n.highlightChooseTitle, style: Theme.of(context).textTheme.titleMedium),
+            Text(
+              l10n.highlightChooseTitle,
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
             const SizedBox(height: Space.x8),
             for (final highlight in widget.highlights)
               ListTile(
@@ -668,10 +872,15 @@ class _ChooseHighlightSheetState extends State<_ChooseHighlightSheet> {
                   l10n.storyListStoryCount(highlight.storyCount),
                   style: TextStyle(color: colors.textMuted, fontSize: 12),
                 ),
-                onTap: () => Navigator.of(context).pop(_HighlightChoice.existing(highlight)),
+                onTap: () => Navigator.of(
+                  context,
+                ).pop(_HighlightChoice.existing(highlight)),
               ),
             const SizedBox(height: Space.x16),
-            Text(l10n.highlightNewTitle, style: const TextStyle(fontWeight: FontWeight.w600)),
+            Text(
+              l10n.highlightNewTitle,
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
             const SizedBox(height: Space.x8),
             TextField(
               controller: _title,
@@ -685,7 +894,9 @@ class _ChooseHighlightSheetState extends State<_ChooseHighlightSheet> {
               child: FilledButton(
                 onPressed: _title.text.trim().isEmpty
                     ? null
-                    : () => Navigator.of(context).pop(_HighlightChoice.create(_title.text.trim())),
+                    : () => Navigator.of(
+                        context,
+                      ).pop(_HighlightChoice.create(_title.text.trim())),
                 child: Text(l10n.highlightCreate),
               ),
             ),
@@ -732,9 +943,14 @@ class _NameDialogState extends State<_NameDialog> {
         onChanged: (_) => setState(() {}),
       ),
       actions: [
-        TextButton(onPressed: () => Navigator.of(context).pop(), child: Text(l10n.actionCancel)),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text(l10n.actionCancel),
+        ),
         FilledButton(
-          onPressed: value.isEmpty ? null : () => Navigator.of(context).pop(value),
+          onPressed: value.isEmpty
+              ? null
+              : () => Navigator.of(context).pop(value),
           child: Text(l10n.actionSave),
         ),
       ],
@@ -773,7 +989,10 @@ class _HighlightStoriesSheetState extends State<_HighlightStoriesSheet> {
     final sequence = ++_loadSequence;
     setState(() => _error = null);
     try {
-      final detail = await widget.scope.services.stories.ownHighlight(widget.highlight.id, owner: widget.scope.actor!);
+      final detail = await widget.scope.services.stories.ownHighlight(
+        widget.highlight.id,
+        owner: widget.scope.actor!,
+      );
       if (!_current || sequence != _loadSequence) return;
       setState(() {
         _stories = detail.stories;
@@ -793,7 +1012,9 @@ class _HighlightStoriesSheetState extends State<_HighlightStoriesSheet> {
       await _load();
       if (mounted && _current) showMessage(context, done);
     } catch (error) {
-      if (mounted && _current) showMessage(context, describeError(error), isError: true);
+      if (mounted && _current) {
+        showMessage(context, describeError(error), isError: true);
+      }
     } finally {
       if (_current) setState(() => _busy = false);
     }
@@ -806,19 +1027,27 @@ class _HighlightStoriesSheetState extends State<_HighlightStoriesSheet> {
     final stories = _stories;
     return SafeArea(
       child: ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.8),
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.of(context).size.height * 0.8,
+        ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Padding(
               padding: const EdgeInsets.all(Space.x16),
-              child: Text(widget.highlight.title, style: Theme.of(context).textTheme.titleMedium),
+              child: Text(
+                widget.highlight.title,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
             ),
             if (_error != null)
               ErrorStateView(error: _error!, onRetry: _load)
             else if (stories == null)
-              const Padding(padding: EdgeInsets.all(Space.x32), child: LoadingState())
+              const Padding(
+                padding: EdgeInsets.all(Space.x32),
+                child: LoadingState(),
+              )
             else if (stories.isEmpty)
               Padding(
                 padding: const EdgeInsets.all(Space.x24),
@@ -842,7 +1071,9 @@ class _HighlightStoriesSheetState extends State<_HighlightStoriesSheet> {
                             Localizations.localeOf(context).toLanguageTag(),
                           ).format(story.createdAt.toLocal()),
                         ),
-                        subtitle: _coverId == story.id ? Text(l10n.highlightIsCover) : null,
+                        subtitle: _coverId == story.id
+                            ? Text(l10n.highlightIsCover)
+                            : null,
                         trailing: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
@@ -853,7 +1084,11 @@ class _HighlightStoriesSheetState extends State<_HighlightStoriesSheet> {
                                 onPressed: _busy
                                     ? null
                                     : () => _run(() async {
-                                        await service.updateHighlight(widget.highlight.id, owner: widget.scope.actor!, coverStoryId: story.id);
+                                        await service.updateHighlight(
+                                          widget.highlight.id,
+                                          owner: widget.scope.actor!,
+                                          coverStoryId: story.id,
+                                        );
                                       }, l10n.highlightSaved),
                               ),
                             IconButton(
@@ -862,7 +1097,10 @@ class _HighlightStoriesSheetState extends State<_HighlightStoriesSheet> {
                               onPressed: _busy
                                   ? null
                                   : () => _run(() async {
-                                      await service.removeFromHighlight(widget.highlight.id, story.id);
+                                      await service.removeFromHighlight(
+                                        widget.highlight.id,
+                                        story.id,
+                                      );
                                     }, l10n.highlightRemoved),
                             ),
                           ],

@@ -4574,5 +4574,6 @@
   "reportHistoryReviewed": "Reviewed",
   "reportHistoryUnknownStatus": "Review status unavailable",
   "reportHistoryWithdrawn": "Withdrawn",
-  "reportHistoryUnknownReason": "Reason unavailable"
+  "reportHistoryUnknownReason": "Reason unavailable",
+  "storyArchiveViewStory": "View story"
 }

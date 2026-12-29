@@ -2482,5 +2482,6 @@
   "reportHistoryReviewed": "समीक्षा हुई",
   "reportHistoryUnknownStatus": "समीक्षा स्थिति उपलब्ध नहीं",
   "reportHistoryWithdrawn": "वापस ली गई",
-  "reportHistoryUnknownReason": "कारण उपलब्ध नहीं"
+  "reportHistoryUnknownReason": "कारण उपलब्ध नहीं",
+  "storyArchiveViewStory": "स्टोरी देखें"
 }

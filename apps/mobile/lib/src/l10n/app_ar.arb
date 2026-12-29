@@ -2481,5 +2481,6 @@
   "reportHistoryReviewed": "تمت المراجعة",
   "reportHistoryUnknownStatus": "حالة المراجعة غير متاحة",
   "reportHistoryWithdrawn": "تم السحب",
-  "reportHistoryUnknownReason": "السبب غير متاح"
+  "reportHistoryUnknownReason": "السبب غير متاح",
+  "storyArchiveViewStory": "عرض القصة"
 }
