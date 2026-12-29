@@ -27,6 +27,7 @@ class _CommunitiesScreenState extends State<CommunitiesScreen> {
   final _search = TextEditingController();
   Timer? _debounce;
   String _query = '';
+  String? _category;
   bool _searchPending = false;
   int? _invites;
   bool _inviteCountFresh = false;
@@ -67,6 +68,7 @@ class _CommunitiesScreenState extends State<CommunitiesScreen> {
       _inviteCountGeneration++;
       _search.clear();
       _query = '';
+      _category = null;
       _searchPending = false;
       _invites = null;
       _inviteCountFresh = false;
@@ -118,6 +120,7 @@ class _CommunitiesScreenState extends State<CommunitiesScreen> {
     // Retire old rows as soon as the input changes, not after the debounce.
     setState(() {
       _query = next;
+      _category = null;
       _searchPending = next.length >= 2;
     });
     if (next.length < 2) return;
@@ -133,7 +136,8 @@ class _CommunitiesScreenState extends State<CommunitiesScreen> {
     final l = L10n.of(context),
         scope = _scope,
         generation = _scopeGeneration,
-        queryForBuild = _query;
+        queryForBuild = _query,
+        categoryForBuild = _category;
     final current = scope != null && _current(scope, generation);
     return DefaultTabController(
       key: ValueKey(generation),
@@ -239,6 +243,24 @@ class _CommunitiesScreenState extends State<CommunitiesScreen> {
                                 ),
                               ),
                             ),
+                            if (categoryForBuild != null)
+                              ListTile(
+                                dense: true,
+                                title: Text(
+                                  l.communityListCategoryFilter(
+                                    categoryForBuild,
+                                  ),
+                                ),
+                                trailing: TextButton(
+                                  onPressed: () {
+                                    if (_current(scope, generation) &&
+                                        _category == categoryForBuild) {
+                                      setState(() => _category = null);
+                                    }
+                                  },
+                                  child: Text(l.searchFilterClear),
+                                ),
+                              ),
                             Expanded(
                               child: _searchPending
                                   ? const LoadingState()
@@ -249,16 +271,20 @@ class _CommunitiesScreenState extends State<CommunitiesScreen> {
                                       icon: Icons.search,
                                     )
                                   : _CommunityBrowsePane(
-                                      key: ValueKey(
-                                        'discover-$generation-$_query',
-                                      ),
+                                      key: ValueKey((
+                                        generation,
+                                        queryForBuild,
+                                        categoryForBuild,
+                                      )),
                                       scopeCurrent: () =>
                                           _current(scope, generation) &&
-                                          _query == queryForBuild,
+                                          _query == queryForBuild &&
+                                          _category == categoryForBuild,
                                       loader: (cursor) => queryForBuild.isEmpty
                                           ? _services.communities.browseExact(
                                               scope.owner,
                                               mine: false,
+                                              category: categoryForBuild,
                                               cursor: cursor,
                                             )
                                           : _services.communities
@@ -267,10 +293,27 @@ class _CommunitiesScreenState extends State<CommunitiesScreen> {
                                                   queryForBuild,
                                                 ),
                                       bounded: queryForBuild.isNotEmpty,
-                                      emptyTitle: queryForBuild.isEmpty
+                                      onCategory:
+                                          queryForBuild.isEmpty &&
+                                              categoryForBuild == null
+                                          ? (category) {
+                                              if (_current(scope, generation) &&
+                                                  _query.isEmpty &&
+                                                  _category == null) {
+                                                setState(
+                                                  () => _category = category,
+                                                );
+                                              }
+                                            }
+                                          : null,
+                                      emptyTitle: categoryForBuild != null
+                                          ? l.communityListNoMatchesTitle
+                                          : queryForBuild.isEmpty
                                           ? l.communityListEmptyTitle
                                           : l.communityListNoMatchesTitle,
-                                      emptyMessage: queryForBuild.isEmpty
+                                      emptyMessage: categoryForBuild != null
+                                          ? l.communityListCategoryEmpty
+                                          : queryForBuild.isEmpty
                                           ? l.communityListEmptyBody
                                           : l.communityListNoMatchesBody,
                                     ),
@@ -318,12 +361,14 @@ class _CommunityBrowsePane extends StatefulWidget {
     required this.emptyTitle,
     required this.emptyMessage,
     this.emptyAction,
+    this.onCategory,
   });
   final bool Function() scopeCurrent;
   final Future<CursorPage<Community>> Function(String?) loader;
   final bool bounded;
   final String emptyTitle, emptyMessage;
   final Widget? emptyAction;
+  final ValueChanged<String>? onCategory;
   @override
   State<_CommunityBrowsePane> createState() => _CommunityBrowsePaneState();
 }
@@ -436,11 +481,36 @@ class _CommunityBrowsePaneState extends State<_CommunityBrowsePane> {
               padding: const EdgeInsets.all(Space.x12),
               child: Text(l.communityListBoundedWindow),
             ),
-          for (final row in _rows)
+          for (final row in _rows) ...[
             CommunityTile(
               community: row,
               scopeCurrent: () => _current(generation) && _rows.contains(row),
             ),
+            if (widget.onCategory != null &&
+                row.category != null &&
+                row.category!.trim().isNotEmpty)
+              Padding(
+                padding: const EdgeInsetsDirectional.only(
+                  start: Space.x16,
+                  end: Space.x16,
+                ),
+                child: Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: ActionChip(
+                    label: Text(
+                      l.communityListCategoryFilter(row.category!),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    onPressed: () {
+                      if (_current(generation) && _rows.contains(row)) {
+                        widget.onCategory?.call(row.category!);
+                      }
+                    },
+                  ),
+                ),
+              ),
+          ],
           if (_next != null)
             Padding(
               padding: const EdgeInsets.all(Space.x16),

@@ -73,17 +73,26 @@ class CommunityService {
     String owner, {
     required bool mine,
     String? cursor,
+    String? category,
     int limit = 30,
   }) async {
     if (owner.isEmpty ||
         limit < 1 ||
         limit > 50 ||
-        (cursor != null && cursor.trim().isEmpty)) {
+        (cursor != null && cursor.trim().isEmpty) ||
+        (category != null && (mine || category.trim().isEmpty))) {
       throw const FormatException('Invalid community browse window');
     }
+    final query = Uri(
+      queryParameters: {
+        'limit': '$limit',
+        'cursor': ?cursor,
+        'category': ?category,
+      },
+    ).query;
     var complete = false;
     final raw = await _api.readExactSession(
-      '/api/v1/communities${mine ? '/mine' : ''}?limit=$limit${cursor == null ? '' : '&cursor=${Uri.encodeQueryComponent(cursor)}'}',
+      '/api/v1/communities${mine ? '/mine' : ''}?$query',
       fresh: true,
       onHeaders: (h) => complete = _wholeCommunityJson(h),
     );
@@ -101,10 +110,11 @@ class CommunityService {
         (next is! String || next.trim().isEmpty || next == cursor)) {
       throw const FormatException('Invalid community continuation');
     }
-    return CursorPage(
-      items: _browseRows(raw['items'] as List, owner, mine: mine),
-      nextCursor: next as String?,
-    );
+    final rows = _browseRows(raw['items'] as List, owner, mine: mine);
+    if (category != null && rows.any((row) => row.category != category)) {
+      throw const FormatException('Unconfirmed community category results');
+    }
+    return CursorPage(items: rows, nextCursor: next as String?);
   }
 
   /// Actual current search has a bounded bare array, not a cursor envelope.

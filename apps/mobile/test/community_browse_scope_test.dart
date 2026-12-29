@@ -124,6 +124,135 @@ void main() {
     },
   );
   testWidgets(
+    'Discover category filters exact pages and clears to unfiltered first page',
+    (t) async {
+      final h = await harness();
+      const category = 'Science & art';
+      h.backend.on('GET', browse, (r) {
+        final q = r.url.queryParameters;
+        if (q['category'] == null) {
+          expect(q['cursor'], isNull);
+          return page(
+            items: [
+              {...publicRow(), 'category': category},
+            ],
+          );
+        }
+        expect(q['category'], category);
+        if (q['cursor'] == null) return page(next: 'category+opaque/cursor');
+        expect(q['cursor'], 'category+opaque/cursor');
+        return page(
+          items: [
+            {...publicRow(name: 'Filtered result'), 'category': category},
+          ],
+        );
+      });
+      await open(t, h);
+      final l = await english();
+      expect(
+        find.widgetWithText(
+          ActionChip,
+          l.communityListCategoryFilter(category),
+        ),
+        findsOneWidget,
+      );
+      await t.tap(
+        find.widgetWithText(
+          ActionChip,
+          l.communityListCategoryFilter(category),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(find.text('Synthetic discover'), findsNothing);
+      expect(
+        find.text(l.communityListCategoryFilter(category)),
+        findsOneWidget,
+      );
+      expect(find.text(l.communityListNoMatchesTitle), findsNothing);
+      await t.tap(find.text(l.communityListLoadMore));
+      await t.pumpAndSettle();
+      expect(find.text('Filtered result'), findsOneWidget);
+      await t.tap(find.text(l.searchFilterClear));
+      await t.pumpAndSettle();
+      expect(find.text('Filtered result'), findsNothing);
+      expect(find.text('Synthetic discover'), findsOneWidget);
+      expect(h.backend.calls('GET', browse).last.url.queryParameters, {
+        'limit': '30',
+      });
+    },
+  );
+
+  testWidgets(
+    'category filtered empty is explicit and search and Mine are distinct',
+    (t) async {
+      final h = await harness();
+      const category = 'Science';
+      h.backend.on(
+        'GET',
+        browse,
+        (r) => r.url.queryParameters['category'] == null
+            ? page(
+                items: [
+                  {...publicRow(), 'category': category},
+                ],
+              )
+            : page(),
+      );
+      h.backend.on('GET', mine, (r) {
+        expect(r.url.queryParameters.containsKey('category'), isFalse);
+        return page(items: [privateRow()]);
+      });
+      h.backend.on('GET', search, (r) {
+        expect(r.url.queryParameters, {'q': 'science', 'limit': '30'});
+        return [publicRow(name: 'Search result')];
+      });
+      await open(t, h);
+      final l = await english();
+      await t.tap(
+        find.widgetWithText(
+          ActionChip,
+          l.communityListCategoryFilter(category),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(find.text(l.communityListCategoryEmpty), findsOneWidget);
+      await t.tap(find.widgetWithText(Tab, l.communitiesMine));
+      await t.pumpAndSettle();
+      expect(find.text('Synthetic joined'), findsOneWidget);
+      expect(find.text(l.searchFilterClear), findsNothing);
+      await t.tap(find.widgetWithText(Tab, l.communitiesDiscover));
+      await t.pumpAndSettle();
+      expect(find.text(l.communityListCategoryEmpty), findsOneWidget);
+      await t.enterText(find.byType(TextField), 'science');
+      await t.pump(const Duration(milliseconds: 350));
+      await t.pumpAndSettle();
+      expect(find.text('Search result'), findsOneWidget);
+      expect(find.text(l.searchFilterClear), findsNothing);
+    },
+  );
+
+  test('category reply cannot silently include a different category', () async {
+    final h = await harness();
+    h.backend.on(
+      'GET',
+      browse,
+      (_) => page(
+        items: [
+          {...publicRow(), 'category': 'Other'},
+        ],
+      ),
+    );
+    await expectLater(
+      h.services.communities.browseExact(
+        'u-me',
+        mine: false,
+        category: 'Science',
+      ),
+      throwsFormatException,
+    );
+  });
+
+  testWidgets(
     'query immediately retires old rows; stale result cannot adopt newer query',
     (t) async {
       final h = await harness(), delayed = Completer<Object?>();

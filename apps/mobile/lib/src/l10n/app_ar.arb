@@ -535,6 +535,8 @@
   "communityInvitesWithdrawn": "مسحوب",
   "communityInvitesWithdraw": "سحب",
   "communityListSearchHint": "ابحث في المجتمعات",
+  "communityListCategoryFilter": "الفئة: {category}",
+  "communityListCategoryEmpty": "لم تظهر مجتمعات متاحة لهذه الفئة.",
   "communityListEmptyTitle": "لا مجتمعات بعد",
   "communityListNoMatchesTitle": "لا نتائج مطابقة",
   "communityListEmptyBody": "ستظهر هنا المجتمعات التي ينشئها الناس.",

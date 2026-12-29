@@ -536,6 +536,8 @@
   "communityInvitesWithdrawn": "वापस ले लिया",
   "communityInvitesWithdraw": "वापस लें",
   "communityListSearchHint": "कम्युनिटी खोजें",
+  "communityListCategoryFilter": "कैटेगरी: {category}",
+  "communityListCategoryEmpty": "इस कैटेगरी में कोई उपलब्ध कम्युनिटी नहीं मिली।",
   "communityListEmptyTitle": "अभी कोई कम्युनिटी नहीं",
   "communityListNoMatchesTitle": "कुछ नहीं मिला",
   "communityListEmptyBody": "लोग जो कम्युनिटी बनाएंगे, वे यहां दिखेंगी।",
