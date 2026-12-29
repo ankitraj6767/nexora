@@ -1028,7 +1028,7 @@ public class PostService implements com.nexora.posts.api.PostComposition,
                 privacy.settingsOf(author.userId()).level(PrivacySetting.POST_VISIBILITY_CEILING));
 
         UUID postId = Uuid7.generate();
-        Instant now = clock.instant();
+        Instant now = persistedTransitionTime(clock.instant());
 
         PostEntity share = PostEntity.share(
                 postId,

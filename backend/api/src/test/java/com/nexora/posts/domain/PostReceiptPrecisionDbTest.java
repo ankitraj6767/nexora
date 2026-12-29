@@ -130,6 +130,38 @@ class PostReceiptPrecisionDbTest {
         }
     }
 
+    @Test void ordinaryPlainRepostCreationReceiptMatchesCommittedTimestampAndRepeat() {
+        try(var f=new Fixture()) {
+            UUID root=f.post();
+            when(f.visibility.decide(any(),any())).thenReturn(com.nexora.privacy.api.PrivacyDecision.allow());
+            var receipt=f.tx.execute(s->f.service.share(f.actor,root,null,Audience.PUBLIC));
+            f.ids.add(receipt.id());
+            var repeat=f.tx.execute(s->f.service.share(f.actor,root,null,Audience.PUBLIC));
+            assertThat(receipt.id()).isEqualTo(repeat.id());
+            assertThat(receipt.createdAt()).isEqualTo(f.live(receipt.id()).getCreatedAt())
+                    .isEqualTo(repeat.createdAt()).isEqualTo(Instant.parse("2026-12-01T10:00:00.123457Z"));
+            var event=org.mockito.ArgumentCaptor.forClass(PostCreated.class);
+            verify(f.events).publish(event.capture());
+            assertThat(event.getValue().createdAt()).isEqualTo(receipt.createdAt());
+        }
+    }
+
+    @Test void ordinaryQuoteReceiptMatchesCommittedTimestampAndEvent() {
+        Instant clock=Instant.parse("2026-12-01T10:00:00.123456499Z");
+        try(var f=new Fixture(clock)) {
+            UUID root=f.post();
+            when(f.visibility.decide(any(),any())).thenReturn(com.nexora.privacy.api.PrivacyDecision.allow());
+            var receipt=f.tx.execute(s->f.service.share(f.actor,root,"Ordinary quote",Audience.PUBLIC));
+            f.ids.add(receipt.id());
+            assertThat(receipt.body()).isEqualTo("Ordinary quote");
+            assertThat(receipt.createdAt()).isEqualTo(f.live(receipt.id()).getCreatedAt())
+                    .isEqualTo(Instant.parse("2026-12-01T10:00:00.123456Z"));
+            var event=org.mockito.ArgumentCaptor.forClass(PostCreated.class);
+            verify(f.events).publish(event.capture());
+            assertThat(event.getValue().createdAt()).isEqualTo(receipt.createdAt());
+        }
+    }
+
     private static NexoraPrincipal principal(UUID owner) {
         return new NexoraPrincipal(owner, UUID.randomUUID(), Set.of(), Set.of(),
                 NexoraPrincipal.AccountState.ACTIVE, NexoraPrincipal.TrustLevel.T1,
@@ -141,6 +173,7 @@ class PostReceiptPrecisionDbTest {
         final NexoraPrincipal actor = principal(owner);
         final DomainEventPublisher events = mock(DomainEventPublisher.class);
         final MediaAccess media = mock(MediaAccess.class);
+        final PostVisibility visibility = mock(PostVisibility.class);
         final List<UUID> ids = new ArrayList<>();
         final JdbcTemplate jdbc;
         final EntityManagerFactory emf;
@@ -185,7 +218,7 @@ class PostReceiptPrecisionDbTest {
             var privacy=mock(PrivacyDecisionService.class);
             when(privacy.settingsOf(owner)).thenReturn(com.nexora.privacy.api.PrivacySettings.defaults(owner,false));
             service = new PostService(posts,entities,mock(CustomAudienceMemberRepository.class),mock(PostMediaRepository.class),
-                    extractor,privacy,new VisibilityEvaluator(),mock(PostVisibility.class),
+                    extractor,privacy,new VisibilityEvaluator(),visibility,
                     accounts,mock(ViewerReactions.class),media,mock(RestrictionCheck.class),
                     mock(BookmarkRepository.class),mock(PollService.class),mock(RateLimiter.class),events,
                     mock(CommunityAccess.class),mock(PageAccess.class),clock,props,limits,mock(HashtagStore.class),
@@ -209,7 +242,7 @@ class PostReceiptPrecisionDbTest {
         }
 
         @Override public void close() {
-            ids.forEach(id -> jdbc.update("DELETE FROM posts_post WHERE id=? AND author_id=?",id,owner));
+            ids.reversed().forEach(id -> jdbc.update("DELETE FROM posts_post WHERE id=? AND author_id=?",id,owner));
             emf.close();
         }
     }
