@@ -8,6 +8,44 @@ import { readLibrary } from './library-read';
 
 export const metadata: Metadata = { title: 'Media library' };
 
+const KIND_OPTIONS = [
+  ['IMAGE', 'Images'],
+  ['VIDEO', 'Videos'],
+  ['GIF', 'GIFs'],
+  ['AUDIO', 'Audio'],
+  ['DOCUMENT', 'Documents'],
+] as const;
+const STATUS_OPTIONS = [
+  ['PENDING', 'Pending upload'],
+  ['UPLOADED', 'Uploaded'],
+  ['PROCESSING', 'Processing'],
+  ['READY', 'Ready'],
+  ['FAILED', 'Failed'],
+  ['REJECTED', 'Rejected'],
+] as const;
+
+type LibraryQuery = { cursor?: string; kind?: string | string[]; status?: string | string[] };
+
+function validFilter(
+  value: string | string[] | undefined,
+  options: readonly (readonly [string, string])[],
+): value is string | undefined {
+  return (
+    value === undefined ||
+    value === '' ||
+    (typeof value === 'string' && options.some(([key]) => key === value))
+  );
+}
+
+function libraryHref(cursor?: string | null, kind?: string, status?: string) {
+  const query = new URLSearchParams();
+  if (cursor) query.set('cursor', cursor);
+  if (kind) query.set('kind', kind);
+  if (status) query.set('status', status);
+  const suffix = query.toString();
+  return suffix ? `/library?${suffix}` : '/library';
+}
+
 /**
  * Where a file is used, in words, with a link when the studio has a page for it.
  *
@@ -52,11 +90,22 @@ function usage(item: MediaLibraryItem): { label: string; href?: string } {
 export default async function LibraryPage({
   searchParams,
 }: {
-  searchParams: Promise<{ cursor?: string }>;
+  searchParams: Promise<LibraryQuery>;
 }) {
-  const { cursor } = await searchParams;
+  const { cursor, kind, status } = await searchParams;
   const result = await readLibrary(cursor);
   const page = result.status === 'ready' ? result.page : null;
+  const valid = validFilter(kind, KIND_OPTIONS) && validFilter(status, STATUS_OPTIONS);
+  const selectedKind = valid && typeof kind === 'string' ? kind : '';
+  const selectedStatus = valid && typeof status === 'string' ? status : '';
+  const filtered = Boolean(selectedKind || selectedStatus);
+  const matches = valid
+    ? (page?.items ?? []).filter(
+        (item) =>
+          (!selectedKind || item.media.kind === selectedKind) &&
+          (!selectedStatus || item.media.status === selectedStatus),
+      )
+    : [];
 
   return (
     <>
@@ -68,6 +117,52 @@ export default async function LibraryPage({
       {result.status === 'ready' && !cursor ? (
         <LibraryUploader key={result.ownerId} ownerId={result.ownerId} />
       ) : null}
+      {page && valid ? (
+        <form action="/library" method="get" className="mb-16 space-y-8">
+          {cursor ? <input type="hidden" name="cursor" value={cursor} /> : null}
+          <p className="text-sm text-text-muted">
+            Filter the files on this page only. Older pages may contain other matches.
+          </p>
+          <div className="flex flex-wrap items-end gap-8">
+            <label className="flex flex-col gap-4 text-sm">
+              File type
+              <select name="kind" defaultValue={selectedKind} className="nx-input">
+                <option value="">All types</option>
+                {KIND_OPTIONS.map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="flex flex-col gap-4 text-sm">
+              Processing status
+              <select name="status" defaultValue={selectedStatus} className="nx-input">
+                <option value="">All statuses</option>
+                {STATUS_OPTIONS.map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button type="submit" className="nx-btn-secondary">
+              Apply filters
+            </button>
+            {filtered ? (
+              <Link href={libraryHref(cursor)} className="nx-btn-ghost">
+                Clear filters
+              </Link>
+            ) : null}
+          </div>
+          {filtered ? (
+            <p className="text-sm text-text-muted">
+              {matches.length} of {page.items.length} files on this page match.
+            </p>
+          ) : null}
+        </form>
+      ) : null}
+
       {result.status === 'denied' ? (
         <AccessNotice what="your media library" />
       ) : result.status !== 'ready' || page === null ? (
@@ -83,28 +178,46 @@ export default async function LibraryPage({
             {cursor ? 'Back to the newest' : 'Try again'}
           </Link>
         </div>
-      ) : page.items.length === 0 ? (
+      ) : !valid ? (
+        <>
+          <ErrorNote message="These library filters are not available." />
+          <Link href={libraryHref(cursor)} className="nx-btn-secondary">
+            Clear filters
+          </Link>
+        </>
+      ) : matches.length === 0 ? (
         <EmptyState
           title={
-            page.nextCursor ? 'No files on this page' : cursor ? 'No more files' : 'No uploads yet'
+            filtered && page.items.length > 0
+              ? 'No matching files on this page'
+              : page.nextCursor
+                ? 'No files on this page'
+                : cursor
+                  ? 'No more files'
+                  : 'No uploads yet'
           }
           body={
-            page.nextCursor
-              ? 'More files are available on the next page.'
-              : cursor
-                ? 'You have reached the end of your library.'
-                : 'Upload media here, or find files from your posts, stories and profile.'
+            filtered && page.items.length > 0
+              ? 'Change or clear your filters, or check the other pages.'
+              : page.nextCursor
+                ? 'More files are available on the next page.'
+                : cursor
+                  ? 'You have reached the end of your library.'
+                  : 'Upload media here, or find files from your posts, stories and profile.'
           }
           action={
             page.nextCursor ? (
               <Link
-                href={`/library?cursor=${encodeURIComponent(page.nextCursor)}`}
+                href={libraryHref(page.nextCursor, selectedKind, selectedStatus)}
                 className="nx-btn-secondary"
               >
                 Older files
               </Link>
             ) : cursor ? (
-              <Link href="/library" className="nx-btn-secondary">
+              <Link
+                href={libraryHref(null, selectedKind, selectedStatus)}
+                className="nx-btn-secondary"
+              >
                 Back to the newest
               </Link>
             ) : undefined
@@ -113,7 +226,7 @@ export default async function LibraryPage({
       ) : (
         <>
           <ul className="grid gap-12 sm:grid-cols-2 lg:grid-cols-3">
-            {page.items.map((item) => (
+            {matches.map((item) => (
               <MediaLibraryCard
                 key={result.ownerId + ':' + item.media.id}
                 ownerId={result.ownerId}
@@ -124,13 +237,16 @@ export default async function LibraryPage({
           </ul>
           <nav aria-label="Library pages" className="mt-12 flex gap-12">
             {cursor ? (
-              <Link href="/library" className="nx-btn-secondary">
+              <Link
+                href={libraryHref(null, selectedKind, selectedStatus)}
+                className="nx-btn-secondary"
+              >
                 Back to the newest
               </Link>
             ) : null}
             {page.nextCursor ? (
               <Link
-                href={`/library?cursor=${encodeURIComponent(page.nextCursor)}`}
+                href={libraryHref(page.nextCursor, selectedKind, selectedStatus)}
                 className="nx-btn-secondary"
               >
                 Older files

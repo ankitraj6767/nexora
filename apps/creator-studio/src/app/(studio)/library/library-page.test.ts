@@ -20,7 +20,12 @@ const load = compileFunction(source, ['exports', 'require']) as (
   out: { default: Page },
   dep: (name: string) => unknown,
 ) => void;
-async function render(result: LibraryRead, cursor?: string) {
+async function render(
+  result: LibraryRead,
+  cursor?: string,
+  kind?: string | string[],
+  status?: string | string[],
+) {
   const read = vi.fn().mockResolvedValue(result);
   const deps: Record<string, unknown> = {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
@@ -67,7 +72,9 @@ async function render(result: LibraryRead, cursor?: string) {
   });
   return {
     read,
-    html: renderToStaticMarkup(await out.default({ searchParams: Promise.resolve({ cursor }) })),
+    html: renderToStaticMarkup(
+      await out.default({ searchParams: Promise.resolve({ cursor, kind, status }) }),
+    ),
   };
 }
 
@@ -122,4 +129,57 @@ it('genuine empty and filtered empty with continuation do not conflate', async (
   expect(filtered.html).toContain('No files on this page');
   expect(filtered.html).toContain('Older files');
   expect(filtered.html).not.toContain('No uploads yet');
+});
+
+it('filters only the returned page by both type and status and preserves paging', async () => {
+  const id = '00000000-0000-4000-8000-000000000002';
+  const result: LibraryRead = {
+    status: 'ready',
+    ownerId,
+    page: {
+      items: [
+        {
+          media: { id, kind: 'IMAGE', status: 'READY', renditions: [] },
+          createdAt: '2026-12-26T00:00:00Z',
+        },
+        {
+          media: {
+            id: '00000000-0000-4000-8000-000000000003',
+            kind: 'IMAGE',
+            status: 'PROCESSING',
+            renditions: [],
+          },
+          createdAt: '2026-12-25T00:00:00Z',
+        },
+        {
+          media: {
+            id: '00000000-0000-4000-8000-000000000004',
+            kind: 'VIDEO',
+            status: 'READY',
+            renditions: [],
+          },
+          createdAt: '2026-12-24T00:00:00Z',
+        },
+      ],
+      nextCursor: 'older_cursor',
+    },
+  };
+  const match = await render(result, 'current_cursor', 'IMAGE', 'READY');
+  expect(match.read).toHaveBeenCalledExactlyOnceWith('current_cursor');
+  expect(match.html).toContain('Filter the files on this page only.');
+  expect(match.html).toContain('1 of 3 files on this page match.');
+  expect(match.html).toContain('data-id="' + id + '"');
+  expect(match.html).not.toContain('data-id="00000000-0000-4000-8000-000000000003"');
+  expect(match.html).not.toContain('data-id="00000000-0000-4000-8000-000000000004"');
+  expect(match.html).toContain('name="cursor" value="current_cursor"');
+  expect(match.html).toContain('/library?cursor=older_cursor&amp;kind=IMAGE&amp;status=READY');
+  expect(match.html).toContain('/library?kind=IMAGE&amp;status=READY');
+  const noMatch = await render(result, 'current_cursor', 'GIF', 'READY');
+  expect(noMatch.html).toContain('No matching files on this page');
+  expect(noMatch.html).toContain('/library?cursor=older_cursor&amp;kind=GIF&amp;status=READY');
+  expect(noMatch.html).not.toContain('No uploads yet');
+  const malformed = await render(result, 'current_cursor', ['IMAGE', 'VIDEO'], 'READY');
+  expect(malformed.html).toContain('These library filters are not available.');
+  expect(malformed.html).not.toContain('data-id=');
+  expect(malformed.html).toContain('/library?cursor=current_cursor');
 });
