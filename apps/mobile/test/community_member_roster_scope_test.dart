@@ -114,6 +114,82 @@ void main() {
     },
   );
   testWidgets(
+    'search filters only loaded member names and handles with no API request',
+    (t) async {
+      final h = await roster(
+        rows: [
+          member(),
+          member(
+            user: otherUser,
+            name: 'Other display',
+            handle: 'other-handle',
+          ),
+        ],
+      );
+      await open(t, h);
+      final l = await english();
+      final input = find.byKey(const Key('community-member-search'));
+      expect(find.text(l.communityMembersSearchLoaded), findsOneWidget);
+      final calls = h.backend.calls('GET', members).length;
+      await t.enterText(input, 'OTHER DISPLAY');
+      await t.pumpAndSettle();
+      expect(find.text('Other display'), findsOneWidget);
+      expect(find.text('Synthetic member'), findsNothing);
+      await t.enterText(input, '@synthetic-member');
+      await t.pumpAndSettle();
+      expect(find.text('Synthetic member'), findsOneWidget);
+      expect(find.text('Other display'), findsNothing);
+      await t.tap(find.byTooltip(l.messagesSearchClear));
+      await t.pumpAndSettle();
+      expect(find.text('Synthetic member'), findsOneWidget);
+      expect(find.text('Other display'), findsOneWidget);
+      expect(h.backend.calls('GET', members), hasLength(calls));
+    },
+  );
+
+  testWidgets(
+    'no loaded match keeps continuation; later matches retain existing row action',
+    (t) async {
+      final h = await roster();
+      h.backend.on('GET', members, (r) {
+        final params = r.url.queryParameters;
+        expect(params.containsKey('q'), isFalse);
+        if (params['cursor'] == null) {
+          return page(items: [member()], next: 'opaque-member-cursor');
+        }
+        expect(params['cursor'], 'opaque-member-cursor');
+        return page(
+          items: [
+            member(
+              user: otherUser,
+              name: 'Late result',
+              handle: 'later-handle',
+            ),
+          ],
+        );
+      });
+      await open(t, h);
+      final l = await english();
+      await t.enterText(
+        find.byKey(const Key('community-member-search')),
+        'later',
+      );
+      await t.pumpAndSettle();
+      expect(find.text(l.communityMembersNoLoadedMatches), findsOneWidget);
+      expect(find.text(l.communityMembersEmptyTitle), findsNothing);
+      expect(find.text('Synthetic member'), findsNothing);
+      await t.tap(find.text(l.communityMembersLoadMore));
+      await t.pumpAndSettle();
+      expect(find.text('Late result'), findsOneWidget);
+      expect(find.text(l.communityMembersNoLoadedMatches), findsNothing);
+      await menu(t, 'Late result');
+      expect(find.text(l.communityMembersViewProfile), findsOneWidget);
+      expect(find.text(l.communityMembersMakeModerator), findsOneWidget);
+      expect(h.backend.calls('PUT', '$members/$otherUser/role'), isEmpty);
+    },
+  );
+
+  testWidgets(
     'owner role change exact current userId, supported role only, refreshed roster',
     (t) async {
       final h = await roster();

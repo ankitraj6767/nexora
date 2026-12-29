@@ -801,6 +801,8 @@
     }
   },
   "communityMembersBanBody": "They are removed from the community immediately and cannot rejoin.",
+  "communityMembersSearchLoaded": "Search loaded members",
+  "communityMembersNoLoadedMatches": "No matching members in the loaded results.",
   "communityMembersEmptyTitle": "No available members",
   "communityMembersEmptyBody": "No member entries were returned for this view.",
   "communityMembersRoleOwner": "Owner",

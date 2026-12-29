@@ -482,6 +482,8 @@
   "communityMembersRemoveBody": "वे दोबारा जुड़ने का अनुरोध कर सकते हैं।",
   "communityMembersBanTitle": "{name} को बैन करें?",
   "communityMembersBanBody": "उन्हें तुरंत कम्युनिटी से हटा दिया जाएगा और वे दोबारा नहीं जुड़ पाएंगे।",
+  "communityMembersSearchLoaded": "लोड किए गए सदस्यों में खोजें",
+  "communityMembersNoLoadedMatches": "लोड किए गए नतीजों में कोई मेल खाने वाला सदस्य नहीं मिला।",
   "communityMembersEmptyTitle": "उपलब्ध सदस्य नहीं हैं",
   "communityMembersEmptyBody": "इस दृश्य में कोई सदस्य प्रविष्टि नहीं मिली।",
   "communityMembersRoleOwner": "ओनर",

@@ -481,6 +481,8 @@
   "communityMembersRemoveBody": "يمكنهم طلب الانضمام مجددًا.",
   "communityMembersBanTitle": "حظر {name}؟",
   "communityMembersBanBody": "تتم إزالتهم من المجتمع فورًا ولا يمكنهم الانضمام مجددًا.",
+  "communityMembersSearchLoaded": "البحث في الأعضاء المحمّلين",
+  "communityMembersNoLoadedMatches": "لا يوجد أعضاء مطابقون في النتائج المحمّلة.",
   "communityMembersEmptyTitle": "لا يوجد أعضاء متاحون",
   "communityMembersEmptyBody": "لم تُرجع أي إدخالات أعضاء لهذا العرض.",
   "communityMembersRoleOwner": "المالك",

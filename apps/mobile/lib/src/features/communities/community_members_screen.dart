@@ -26,6 +26,8 @@ class CommunityMembersScreen extends StatefulWidget {
 class _CommunityMembersScreenState extends State<CommunityMembersScreen> {
   Community? _community;
   List<CommunityMember> _rows = const [];
+  final _memberSearch = TextEditingController();
+  String _memberQuery = '';
   final _positions = <String, String?>{}, _seen = <String>{};
   String? _next;
   Object? _error, _moreError;
@@ -117,6 +119,7 @@ class _CommunityMembersScreenState extends State<CommunityMembersScreen> {
   void dispose() {
     _services.session.removeListener(_checkScope);
     _credentials?.cancel();
+    _memberSearch.dispose();
     _retirement.dispose();
     for (final signal in _signals) {
       signal.dispose();
@@ -676,6 +679,17 @@ class _CommunityMembersScreenState extends State<CommunityMembersScreen> {
     final l = L10n.of(context),
         colors = context.colors,
         generation = _generation;
+    final query = _memberQuery.trim().toLowerCase();
+    final visible = query.isEmpty
+        ? _rows
+        : _rows
+              .where(
+                (row) =>
+                    (row.displayName?.toLowerCase().contains(query) ?? false) ||
+                    (row.handle != null &&
+                        '@${row.handle}'.toLowerCase().contains(query)),
+              )
+              .toList();
     return Scaffold(
       appBar: AppBar(
         title: Text(l.communitiesMembers),
@@ -713,7 +727,7 @@ class _CommunityMembersScreenState extends State<CommunityMembersScreen> {
           ? const LoadingState()
           : _error != null
           ? ErrorStateView(error: _error!, onRetry: _load)
-          : _rows.isEmpty && _next == null
+          : _rows.isEmpty && _next == null && query.isEmpty
           ? EmptyStateView(
               title: l.communityMembersEmptyTitle,
               message: l.communityMembersEmptyBody,
@@ -721,7 +735,34 @@ class _CommunityMembersScreenState extends State<CommunityMembersScreen> {
             )
           : ListView(
               children: [
-                for (final row in _rows)
+                Padding(
+                  padding: const EdgeInsets.all(Space.x12),
+                  child: TextField(
+                    key: const Key('community-member-search'),
+                    controller: _memberSearch,
+                    onChanged: (value) => setState(() => _memberQuery = value),
+                    decoration: InputDecoration(
+                      labelText: l.communityMembersSearchLoaded,
+                      prefixIcon: const Icon(Icons.search),
+                      suffixIcon: _memberQuery.isEmpty
+                          ? null
+                          : IconButton(
+                              tooltip: l.messagesSearchClear,
+                              onPressed: () {
+                                _memberSearch.clear();
+                                setState(() => _memberQuery = '');
+                              },
+                              icon: const Icon(Icons.close),
+                            ),
+                    ),
+                  ),
+                ),
+                if (query.isNotEmpty && visible.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.all(Space.x16),
+                    child: Text(l.communityMembersNoLoadedMatches),
+                  ),
+                for (final row in visible)
                   ListTile(
                     onTap: _busy || _inviting || _more || !_identified(row)
                         ? null
