@@ -204,6 +204,9 @@ it('captures only present local draft text or attachment on retirement, and clea
   ).outputText;
   let slot: { current: unknown } | undefined;
   let cleanup: (() => void) | undefined;
+  function unmount() {
+    cleanup?.();
+  }
   const deps: Record<string, unknown> = {
     react: {
       useRef(value: unknown) {
@@ -232,7 +235,7 @@ it('captures only present local draft text or attachment on retirement, and clea
   const recover = vi.fn();
   exports.useRetiredCommentDraft({ text: '' }, recover);
   exports.useRetiredCommentDraft({ text: 'typed draft', attachment: true }, recover);
-  cleanup?.();
+  unmount();
   expect(recover).toHaveBeenCalledExactlyOnceWith({ text: 'typed draft', attachment: true });
   for (const draft of [
     { text: 'cancelled' },
@@ -243,7 +246,7 @@ it('captures only present local draft text or attachment on retirement, and clea
     cleanup = undefined;
     const clear = exports.useRetiredCommentDraft(draft, recover);
     clear();
-    cleanup?.();
+    unmount();
   }
   expect(recover).toHaveBeenCalledTimes(1);
 });
