@@ -13,6 +13,7 @@ export function LibraryUploader({ ownerId }: { ownerId: string }) {
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const busy = useRef(false);
+  const transferRef = useRef<AbortController | null>(null);
   const input = useRef<HTMLInputElement>(null);
 
   function reset() {
@@ -29,6 +30,12 @@ export function LibraryUploader({ ownerId }: { ownerId: string }) {
     setReceipt(result.upload ?? null);
     setError(result.error ?? null);
   }
+  function cancelTransfer() {
+    const transfer = transferRef.current;
+    if (!transfer || transfer.signal.aborted) return;
+    setPending('Stopping transfer…');
+    transfer.abort();
+  }
   async function upload() {
     if (busy.current || asset || !file) return;
     if (!acceptsVisual(file.type, file.size)) {
@@ -38,6 +45,7 @@ export function LibraryUploader({ ownerId }: { ownerId: string }) {
     busy.current = true;
     setError(null);
     setPending('Requesting upload…');
+    let transfer: AbortController | null = null;
     try {
       const result = await issueLibraryUpload(ownerId, file.type, file.size);
       if (!result.ticket) {
@@ -46,15 +54,26 @@ export function LibraryUploader({ ownerId }: { ownerId: string }) {
       }
       const ticket = result.ticket;
       setAsset(ticket.assetId);
+      transfer = new AbortController();
+      transferRef.current = transfer;
       setPending('Uploading…');
       const stored = await fetch(ticket.url, {
         method: ticket.method,
         headers: ticket.headers,
         body: file,
+        signal: transfer.signal,
         credentials: 'omit',
         redirect: 'error',
         referrerPolicy: 'no-referrer',
       });
+      // Cancellation can race a completed storage request. Never confirm the asset after an aborted PUT.
+      if (transfer.signal.aborted) {
+        setError(
+          'Transfer stopped. Storage may already have received the file. Check its status before trying again.',
+        );
+        return;
+      }
+      transferRef.current = null;
       if (!stored.ok) {
         setError('Storage did not confirm the file. Check its status before trying again.');
         return;
@@ -62,8 +81,13 @@ export function LibraryUploader({ ownerId }: { ownerId: string }) {
       setBytesSent(true);
       await confirm(ticket.assetId);
     } catch {
-      setError('The upload could not be confirmed. Check its status before trying again.');
+      setError(
+        transfer?.signal.aborted
+          ? 'Transfer stopped. Storage may already have received the file. Check its status before trying again.'
+          : 'The upload could not be confirmed. Check its status before trying again.',
+      );
     } finally {
+      transferRef.current = null;
       busy.current = false;
       setPending(null);
     }
@@ -128,6 +152,16 @@ export function LibraryUploader({ ownerId }: { ownerId: string }) {
           {pending}
         </p>
       )}
+      {pending === 'Uploading…' || pending === 'Stopping transfer…' ? (
+        <button
+          type="button"
+          className="nx-btn-secondary"
+          disabled={pending === 'Stopping transfer…'}
+          onClick={cancelTransfer}
+        >
+          Cancel upload
+        </button>
+      ) : null}
       {!pending && successful && (
         <p role="status" className="text-sm">
           {status === 'READY'

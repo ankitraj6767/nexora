@@ -116,6 +116,8 @@ it('uploads bytes only when explicitly requested, completes once, blocks duplica
   const sameRender = ui.render();
   await Promise.all([sameRender.click('Upload to library'), sameRender.click('Upload to library')]);
   expect(issue).toHaveBeenCalledExactlyOnceWith(OWNER, file.type, file.size);
+  const request = put.mock.calls[0]?.[1] as RequestInit;
+  expect(request.signal).toBeInstanceOf(AbortSignal);
   expect(put).toHaveBeenCalledExactlyOnceWith(ticket.url, {
     method: 'PUT',
     headers: ticket.headers,
@@ -123,6 +125,7 @@ it('uploads bytes only when explicitly requested, completes once, blocks duplica
     credentials: 'omit',
     redirect: 'error',
     referrerPolicy: 'no-referrer',
+    signal: request.signal,
   });
   expect(finish).toHaveBeenCalledExactlyOnceWith(OWNER, ASSET);
   expect(ui.render().status).toContain(
@@ -184,3 +187,42 @@ it('unconfirmed initiating actor keeps local file and never sends bytes or compl
   expect(issue).toHaveBeenNthCalledWith(2, OWNER, file.type, file.size);
   expect(put).not.toHaveBeenCalled();
 });
+
+it.each([true, false])(
+  'explicitly stops only the in-flight browser transfer and never completes even if storage settles successfully: %s',
+  async (lateSuccess) => {
+    const ui = fixture();
+    ui.render().choose(file);
+    issue.mockResolvedValue({ ticket });
+    let settle: (() => void) | undefined;
+    let signal: AbortSignal | undefined;
+    put.mockImplementation((_url: string, options: RequestInit) => {
+      signal = options.signal ?? undefined;
+      return new Promise((resolve, reject) => {
+        settle = () =>
+          lateSuccess ? resolve({ ok: true }) : reject(new DOMException('Aborted', 'AbortError'));
+      });
+    });
+    const inFlight = ui.render().click('Upload to library');
+    await vi.waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+    expect(signal?.aborted).toBe(false);
+    await ui.render().click('Cancel upload');
+    expect(signal?.aborted).toBe(true);
+    expect(ui.render().status).toContain('Stopping transfer…');
+    if (!settle) throw Error('Transfer not started');
+    settle();
+    await inFlight;
+    expect(ui.render().errors).toContain(
+      'Transfer stopped. Storage may already have received the file. Check its status before trying again.',
+    );
+    expect(finish).not.toHaveBeenCalled();
+    expect(() => ui.render().click('Finish upload')).toThrow('Finish upload');
+    read.mockResolvedValue({ upload: { assetId: ASSET, status: 'PENDING' } });
+    await ui.render().click('Check upload status');
+    expect(read).toHaveBeenCalledExactlyOnceWith(OWNER, ASSET);
+    expect(ui.render().status).toContain('The upload has not been confirmed yet.');
+    expect(issue).toHaveBeenCalledTimes(1);
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(finish).not.toHaveBeenCalled();
+  },
+);
