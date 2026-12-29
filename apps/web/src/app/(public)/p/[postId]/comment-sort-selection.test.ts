@@ -24,7 +24,7 @@ const first = { id: 'first', postId, replies: [] } as unknown as CommentView;
 const second = { id: 'second', postId, replies: [] } as unknown as CommentView;
 const initial = [first, second];
 type Result =
-  | { ok: true; sort: CommentSort; thread: CommentView[] }
+  | { ok: true; sort: CommentSort; thread: CommentView[]; nextCursor?: string }
   | { ok: false; denied?: boolean };
 
 function fixture() {
@@ -70,7 +70,10 @@ function fixture() {
         return [
           state[i],
           (value: unknown) => {
-            state[i] = value;
+            state[i] =
+              typeof value === 'function'
+                ? (value as (prior: unknown) => unknown)(state[i])
+                : value;
           },
         ];
       },
@@ -127,12 +130,14 @@ function fixture() {
     id = postId,
     serverSort: CommentSort = 'OLDEST',
     canPin = false,
+    nextCursor?: string,
   ) {
     cursor = 0;
     const tree = exports.CommentThread({
       postId: id,
       viewerId: '11111111-1111-4111-8111-111111111111',
       comments,
+      nextCursor,
       sort: serverSort,
       canPin,
       canComment: true,
@@ -168,6 +173,23 @@ function fixture() {
         (n) => Array.isArray(n.props.children) && n.props.children.includes('comments.empty'),
       ),
 
+      loadMore: () => {
+        const button = nodes.find(
+          (n) => n.type === 'button' && n.props.children === 'graphList.loadMore',
+        );
+        (button?.props.onClick as (() => void) | undefined)?.();
+      },
+      review: links.some((n) => n.props.children === 'comments.reviewThread'),
+      hasMore: nodes.some((n) => n.type === 'button' && n.props.children === 'graphList.loadMore'),
+      recover: nodes
+        .filter((n) => typeof n.type === 'function' && n.type.name === 'CommentItem')
+        .at(-1)?.props.onRecoverDraft as
+        | ((draft: { text: string; attachment?: boolean }) => void)
+        | undefined,
+      recovered: nodes.find((n) => n.props['aria-label'] === 'comments.recoveredDraft')?.props,
+      origins: nodes
+        .filter((n) => typeof n.type === 'function' && n.type.name === 'CommentItem')
+        .map((n) => n.props.originCursor),
       pin: async () => {
         const item = nodes.find(
           (n) => typeof n.type === 'function' && n.type.name === 'CommentItem',
@@ -377,4 +399,84 @@ it('old owner and late native read cannot disclose GIF after scope retirement, e
   f.viewer('11111111-1111-4111-8111-111111111111');
   expect(f.render([]).ids).toEqual([]);
   expect(f.render([]).gifNotice).toBeUndefined();
+});
+
+it('appends current native root windows, retains empty continuation, retries transient without retiring known rows', async () => {
+  const f = fixture(),
+    third = { ...first, id: 'third' };
+  const render = () => f.render(initial, postId, 'OLDEST', false, 'opaque_first');
+  render().loadMore();
+  expect(f.read).toHaveBeenCalledExactlyOnceWith(postId, 'OLDEST', 50, 'opaque_first');
+  await f.resolve(0, { ok: true, sort: 'OLDEST', thread: [], nextCursor: 'opaque_second' });
+  expect(render().ids).toEqual(['first', 'second']);
+  expect(render().hasMore).toBe(true);
+  render().loadMore();
+  await f.resolve(1, { ok: false });
+  expect(render().error).toBe(true);
+  expect(render().hasMore).toBe(true);
+  render().loadMore();
+  await f.resolve(2, { ok: true, sort: 'OLDEST', thread: [third] });
+  expect(render().ids).toEqual(['first', 'second', 'third']);
+  expect(render().origins).toEqual([undefined, undefined, 'opaque_second']);
+  expect(render().hasMore).toBe(false);
+});
+it('refuses repeated/duplicate continuation and preserves original rows', async () => {
+  const f = fixture();
+  const render = () => f.render(initial, postId, 'OLDEST', false, 'opaque_first');
+  render().loadMore();
+  await f.resolve(0, { ok: true, sort: 'OLDEST', thread: [first], nextCursor: 'opaque_next' });
+  expect(render().ids).toEqual(['first', 'second']);
+  expect(render().hasMore).toBe(true);
+  expect(render().error).toBe(true);
+});
+
+it('retains a retired later-row local draft only in the originating current owner and post', async () => {
+  const f = fixture();
+  f.render(initial, postId, 'OLDEST', false, 'cursor_one').loadMore();
+  await f.resolve(0, { ok: true, sort: 'OLDEST', thread: [{ ...first, id: 'third' }] });
+  const later = f.render(initial, postId, 'OLDEST', false, 'cursor_one');
+  expect(later.origins.at(-1)).toBe('cursor_one');
+  expect(later.recover).toBeTypeOf('function');
+  const staleRecovery = later.recover!;
+  expect(f.render(initial, postId, 'OLDEST', false, 'cursor_replaced').origins).toEqual([
+    undefined,
+    undefined,
+  ]);
+  staleRecovery({ text: 'owned draft', attachment: true });
+  expect(
+    JSON.stringify(f.render(initial, postId, 'OLDEST', false, 'cursor_replaced').recovered),
+  ).toContain('owned draft');
+  f.viewer('different-owner');
+  expect(f.render(initial, postId, 'OLDEST', false, 'cursor_replaced').recovered).toBeUndefined();
+  staleRecovery({ text: 'must not surface' });
+  f.viewer('11111111-1111-4111-8111-111111111111');
+  expect(f.render(initial, postId, 'OLDEST', false, 'cursor_replaced').recovered).toBeUndefined();
+});
+
+it('retires a local native snapshot continuation and recovers a typed later draft when only incoming cursor changes', async () => {
+  const f = fixture();
+  f.render(initial, postId, 'OLDEST', false, 'cursor_initial').click('comments.sortNewest');
+  await f.resolve(0, {
+    ok: true,
+    sort: 'NEWEST',
+    thread: [second, first],
+    nextCursor: 'cursor_local',
+  });
+  f.render(initial, postId, 'OLDEST', false, 'cursor_initial').loadMore();
+  await f.resolve(1, { ok: true, sort: 'NEWEST', thread: [{ ...first, id: 'later' }] });
+  const later = f.render(initial, postId, 'OLDEST', false, 'cursor_initial');
+  expect(later.ids).toEqual(['second', 'first', 'later']);
+  const retire = later.recover!;
+  const changed = f.render(initial, postId, 'OLDEST', false, 'cursor_replaced');
+  expect(changed.ids).toEqual(['second', 'first']);
+  expect(changed.hasMore).toBe(false);
+  expect(changed.review).toBe(true);
+  retire({ text: 'kept reply' });
+  expect(
+    JSON.stringify(f.render(initial, postId, 'OLDEST', false, 'cursor_replaced').recovered),
+  ).toContain('kept reply');
+  const old = f.render(initial, postId, 'OLDEST', false, 'cursor_initial');
+  expect(old.ids).toEqual(['second', 'first']);
+  expect(old.hasMore).toBe(false);
+  expect(old.review).toBe(true);
 });

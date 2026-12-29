@@ -5,14 +5,7 @@ import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
 import { brand } from '@nexora/design-tokens';
 import { api, ApiError } from '@/lib/api';
-import type {
-  CaptionTrackView,
-  CommentView,
-  MediaView,
-  PostInsights,
-  PostView,
-  ProfileView,
-} from '@/lib/types';
+import type { CaptionTrackView, MediaView, PostInsights, PostView, ProfileView } from '@/lib/types';
 import { absoluteTime, audienceLabel, relativeTime } from '@/lib/format';
 import { postByline } from '@/lib/byline';
 import { postContextLine } from '@/lib/feelings';
@@ -34,7 +27,12 @@ import { SharedPostCard } from '@/app/_post/SharedPostCard';
 import { LinkPreviewCard } from '@/app/_post/LinkPreviewCard';
 import { Translatable } from '@/app/_post/Translatable';
 import { CommentThread } from './CommentThread';
-import { COMMENT_SORTS, postCommentSelection, readHeldComments } from './post-comment-read';
+import {
+  COMMENT_SORTS,
+  postCommentSelection,
+  readHeldComments,
+  readInitialCommentPage,
+} from './post-comment-read';
 import { HeldComments } from './HeldComments';
 import { PostOwnerActions } from './PostOwnerActions';
 import { PublishedImageDescriptions } from './PublishedImageDescriptions';
@@ -165,9 +163,7 @@ export default async function PostPage({
     commentEditWindow,
     gifConfig,
   ] = await Promise.all([
-    api<CommentView[]>(`/api/v1/posts/${postId}/comments?limit=${COMMENT_PAGE_SIZE}&sort=${sort}`, {
-      anonymous,
-    }).catch(() => null),
+    readInitialCommentPage(postId, sort, COMMENT_PAGE_SIZE, anonymous).catch(() => null),
     anonymous ? Promise.resolve([]) : reportReasons(),
     anonymous ? publicAuthor(post) : Promise.resolve(null),
     // The edit dialog's feeling picker; only the author can open it.
@@ -480,7 +476,8 @@ export default async function PostPage({
           key={JSON.stringify([post.id, viewer.kind === 'signed-in' ? viewer.me.userId : null])}
           postId={post.id}
           postLanguage={post.language}
-          comments={comments}
+          comments={comments.comments}
+          nextCursor={comments.nextCursor}
           viewerId={ownerId}
           editWindowSeconds={commentEditWindow}
           gifConfig={gifConfig}

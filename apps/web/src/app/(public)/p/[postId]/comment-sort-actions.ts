@@ -8,9 +8,12 @@ import {
   type CommentCreateScope,
 } from '@/lib/comment-receipt';
 import { COMMENT_SORTS } from './post-comment-read';
+import { commentCursor, commentPagePath, readCommentCursor } from './comment-cursor';
 
 type Sort = (typeof COMMENT_SORTS)[number];
-type SortRead = { ok: true; sort: Sort; thread: CommentView[] } | { ok: false; denied?: boolean };
+type SortRead =
+  | { ok: true; sort: Sort; thread: CommentView[]; nextCursor?: string }
+  | { ok: false; denied?: boolean };
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
@@ -30,6 +33,7 @@ export async function readSortedComments(
   postId: string,
   sort: Sort,
   limit: number,
+  cursor?: string,
 ): Promise<SortRead> {
   if (
     typeof postId !== 'string' ||
@@ -37,16 +41,20 @@ export async function readSortedComments(
     !COMMENT_SORTS.includes(sort) ||
     !Number.isInteger(limit) ||
     limit < 1 ||
-    limit > 50
+    limit > 50 ||
+    (cursor !== undefined && !commentCursor(cursor))
   )
     return { ok: false };
   try {
-    const thread = await api<CommentView[]>(
-      `/api/v1/posts/${postId}/comments?limit=${limit}&sort=${sort}`,
-      { expectedStatus: 200 },
-    );
+    let nextCursor: string | undefined;
+    const thread = await api<CommentView[]>(commentPagePath(postId, sort, limit, cursor), {
+      expectedStatus: 200,
+      onHeaders: (headers) => {
+        nextCursor = readCommentCursor(headers, cursor);
+      },
+    });
     if (!Array.isArray(thread) || !samePost(thread, postId)) return { ok: false };
-    return { ok: true, sort, thread };
+    return { ok: true, sort, thread, ...(nextCursor ? { nextCursor } : {}) };
   } catch (caught) {
     return {
       ok: false,
@@ -63,6 +71,7 @@ export async function readConfirmedGifThread(
   scope: ConfirmedGifReadScope,
   sort: Sort,
   limit: number,
+  cursor?: string,
 ): Promise<SortRead> {
   if (
     !scope ||
@@ -74,17 +83,21 @@ export async function readConfirmedGifThread(
     !COMMENT_SORTS.includes(sort) ||
     !Number.isInteger(limit) ||
     limit < 1 ||
-    limit > 50
+    limit > 50 ||
+    (cursor !== undefined && !commentCursor(cursor))
   )
     return { ok: false };
   const exact = { expectedStatus: 200, noRetry: true, rejectRedirect: true } as const;
   try {
     const me = await api<{ userId?: unknown }>('/api/v1/users/me', exact);
     if (me?.userId !== scope.viewerId) return { ok: false, denied: true };
-    const thread = await api<CommentView[]>(
-      `/api/v1/posts/${scope.postId}/comments?limit=${limit}&sort=${sort}`,
-      exact,
-    );
+    let nextCursor: string | undefined;
+    const thread = await api<CommentView[]>(commentPagePath(scope.postId, sort, limit, cursor), {
+      ...exact,
+      onHeaders: (headers) => {
+        nextCursor = readCommentCursor(headers, cursor);
+      },
+    });
     if (!Array.isArray(thread)) return { ok: false };
     const seen = new Set<string>();
     let found: CommentView | undefined;
@@ -106,7 +119,7 @@ export async function readConfirmedGifThread(
       });
     }
     if (!currentRows(thread) || !confirmedCommentCreate(found, scope)) return { ok: false };
-    return { ok: true, sort, thread };
+    return { ok: true, sort, thread, ...(nextCursor ? { nextCursor } : {}) };
   } catch (caught) {
     return {
       ok: false,

@@ -20,7 +20,7 @@ it('returns authoritative server order with no revalidation or write', async () 
   });
   expect(api).toHaveBeenCalledExactlyOnceWith(
     `/api/v1/posts/${postId}/comments?limit=50&sort=NEWEST`,
-    { expectedStatus: 200 },
+    { expectedStatus: 200, onHeaders: expect.any(Function) as unknown },
   );
 });
 
@@ -49,3 +49,28 @@ it.each([401, 403, 404, 503])(
     });
   },
 );
+
+it('keeps native short or empty continuation and exact origin; malformed/repeated headers fail', async () => {
+  vi.mocked(api).mockImplementationOnce((_path, options) => {
+    options?.onHeaders?.(new Headers({ 'X-Next-Cursor': 'opaque_next' }));
+    return Promise.resolve([]);
+  });
+  expect(await readSortedComments(postId, 'NEWEST', 50, 'opaque_first')).toEqual({
+    ok: true,
+    sort: 'NEWEST',
+    thread: [],
+    nextCursor: 'opaque_next',
+  });
+  expect(api).toHaveBeenCalledExactlyOnceWith(
+    `/api/v1/posts/${postId}/comments?limit=50&sort=NEWEST&cursor=opaque_first`,
+    { expectedStatus: 200, onHeaders: expect.any(Function) as unknown },
+  );
+  vi.mocked(api).mockImplementationOnce((_path, options) => {
+    options?.onHeaders?.(new Headers({ 'X-Next-Cursor': 'opaque_first' }));
+    return Promise.resolve([]);
+  });
+  expect(await readSortedComments(postId, 'NEWEST', 50, 'opaque_first')).toEqual({
+    ok: false,
+    denied: false,
+  });
+});

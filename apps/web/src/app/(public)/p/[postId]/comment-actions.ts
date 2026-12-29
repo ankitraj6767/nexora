@@ -1,5 +1,7 @@
 'use server';
 
+import { commentCursor, commentPagePath, readCommentCursor } from './comment-cursor';
+
 import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
 import type { CommentView, MediaView, ReactionState } from '@/lib/types';
@@ -168,22 +170,28 @@ export async function pinComment(
   sort: 'OLDEST' | 'NEWEST' | 'MOST_LIKED' | 'RELEVANT',
   limit: number,
   viewerId: string,
-): Promise<ActionResult & { thread?: CommentView[] }> {
+  originCursor?: string,
+): Promise<ActionResult & { thread?: CommentView[]; nextCursor?: string }> {
   if (
     typeof pinned !== 'boolean' ||
     !['OLDEST', 'NEWEST', 'MOST_LIKED', 'RELEVANT'].includes(sort) ||
     !Number.isInteger(limit) ||
     limit < 1 ||
     limit > 50 ||
+    (originCursor !== undefined && !commentCursor(originCursor)) ||
     !(await currentCommentViewer(postId, commentId, viewerId))
   )
     return COMMENT_SCOPE;
-  const threadPath = `/api/v1/posts/${postId}/comments?limit=${limit}&sort=${sort}`;
+  const threadPath = commentPagePath(postId, sort, limit);
   // The only pin affordance is an authorized visible root of this exact current thread.
   try {
-    const before = await api<CommentView[]>(threadPath, {
+    let beforeCursor: string | undefined;
+    const before = await api<CommentView[]>(commentPagePath(postId, sort, limit, originCursor), {
       expectedStatus: 200,
       rejectRedirect: true,
+      onHeaders: (headers) => {
+        beforeCursor = readCommentCursor(headers, originCursor);
+      },
     });
     const target =
       Array.isArray(before) && before.every((row) => samePostRow(row, postId))
@@ -199,7 +207,9 @@ export async function pinComment(
     )
       return COMMENT_SCOPE;
     if (target.pinned === pinned)
-      return pinned && before[0]?.id !== commentId ? { ok: true } : { ok: true, thread: before };
+      return originCursor || (pinned && before[0]?.id !== commentId)
+        ? { ok: true }
+        : { ok: true, thread: before, ...(beforeCursor ? { nextCursor: beforeCursor } : {}) };
   } catch {
     return COMMENT_SCOPE;
   }
@@ -222,9 +232,13 @@ export async function pinComment(
   }
 
   try {
+    let nextCursor: string | undefined;
     const thread = await api<CommentView[]>(threadPath, {
       expectedStatus: 200,
       rejectRedirect: true,
+      onHeaders: (headers) => {
+        nextCursor = readCommentCursor(headers);
+      },
     });
     if (!Array.isArray(thread) || !thread.every((row) => samePostRow(row, postId)))
       return { ok: true };
@@ -234,7 +248,7 @@ export async function pinComment(
       (!pinned && target && target.pinned !== false)
     )
       return { ok: true };
-    return { ok: true, thread };
+    return { ok: true, thread, ...(nextCursor ? { nextCursor } : {}) };
   } catch {
     // Exact write was confirmed, but fresh read failed. Refresh instead of replaying.
     return { ok: true };
@@ -264,21 +278,23 @@ export async function revealMutedComment(
   sort: string,
   limit: number,
   viewerId: string,
+  originCursor?: string,
 ): Promise<ActionResult & { body?: string; gif?: MediaView; gifUnavailable?: true }> {
   if (
     !['OLDEST', 'NEWEST', 'MOST_LIKED', 'RELEVANT'].includes(sort) ||
     !Number.isInteger(limit) ||
     limit < 1 ||
     limit > 50 ||
+    (originCursor !== undefined && !commentCursor(originCursor)) ||
     !(await currentCommentViewer(postId, commentId, viewerId))
   )
     return COMMENT_SCOPE;
   let thread: CommentView[];
   try {
-    thread = await api<CommentView[]>(
-      `/api/v1/posts/${postId}/comments?limit=${limit}&sort=${encodeURIComponent(sort)}&showMuted=true`,
-      { expectedStatus: 200, rejectRedirect: true },
-    );
+    thread = await api<CommentView[]>(commentPagePath(postId, sort, limit, originCursor, true), {
+      expectedStatus: 200,
+      rejectRedirect: true,
+    });
   } catch (error) {
     return failure(error, 'We could not show that comment.');
   }

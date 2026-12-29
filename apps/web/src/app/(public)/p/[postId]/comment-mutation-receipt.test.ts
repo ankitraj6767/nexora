@@ -147,11 +147,10 @@ it('pin requires exact visible root, confirms correct receipt, then returns exac
     ok: true,
     thread: [pinned],
   });
-  expect(api).toHaveBeenNthCalledWith(
-    2,
-    `/api/v1/posts/${post}/comments?limit=50&sort=NEWEST`,
-    readOptions,
-  );
+  expect(api).toHaveBeenNthCalledWith(2, `/api/v1/posts/${post}/comments?limit=50&sort=NEWEST`, {
+    ...readOptions,
+    onHeaders: expect.any(Function) as unknown,
+  });
   expect(api).toHaveBeenNthCalledWith(3, `/api/v1/comments/${comment}/pin`, {
     method: 'PUT',
     body: { pinned: true },
@@ -159,11 +158,10 @@ it('pin requires exact visible root, confirms correct receipt, then returns exac
     rejectRedirect: true,
     noRetry: true,
   });
-  expect(api).toHaveBeenNthCalledWith(
-    4,
-    `/api/v1/posts/${post}/comments?limit=50&sort=NEWEST`,
-    readOptions,
-  );
+  expect(api).toHaveBeenNthCalledWith(4, `/api/v1/posts/${post}/comments?limit=50&sort=NEWEST`, {
+    ...readOptions,
+    onHeaders: expect.any(Function) as unknown,
+  });
   expect(revalidatePath).not.toHaveBeenCalled();
 });
 it('pin of wrong/invisible root never writes; exact committed write with failed read never replays', async () => {
@@ -206,4 +204,51 @@ it('muted reveal reads only current viewer and exact requested post row, not ext
     readOptions,
   );
   expect(confirmedCommentReaction({ total: 0, breakdown: {} }, undefined)).toBe(true);
+});
+
+it('pin preflight uses the originating later window but confirms first-page authoritative projection', async () => {
+  const pinned = { ...row, pinned: true };
+  vi.mocked(api)
+    .mockResolvedValueOnce(current)
+    .mockResolvedValueOnce([row])
+    .mockResolvedValueOnce(pinned)
+    .mockImplementationOnce((_path, options) => {
+      options?.onHeaders?.(new Headers({ 'X-Next-Cursor': 'opaque_next' }));
+      return Promise.resolve([pinned]);
+    });
+  expect(await pinComment(post, comment, true, 'NEWEST', 50, viewer, 'opaque_origin')).toEqual({
+    ok: true,
+    thread: [pinned],
+    nextCursor: 'opaque_next',
+  });
+  expect(api).toHaveBeenNthCalledWith(
+    2,
+    `/api/v1/posts/${post}/comments?limit=50&sort=NEWEST&cursor=opaque_origin`,
+    { ...readOptions, onHeaders: expect.any(Function) as unknown },
+  );
+  expect(api).toHaveBeenNthCalledWith(3, `/api/v1/comments/${comment}/pin`, {
+    method: 'PUT',
+    body: { pinned: true },
+    expectedStatus: 200,
+    rejectRedirect: true,
+    noRetry: true,
+  });
+  expect(api).toHaveBeenNthCalledWith(4, `/api/v1/posts/${post}/comments?limit=50&sort=NEWEST`, {
+    ...readOptions,
+    onHeaders: expect.any(Function) as unknown,
+  });
+});
+it('reveal reads the exact originating current page and returns only selected comment', async () => {
+  vi.mocked(api)
+    .mockResolvedValueOnce(current)
+    .mockResolvedValueOnce([{ ...row, body: 'Visible selected body' }]);
+  expect(await revealMutedComment(post, comment, 'OLDEST', 20, viewer, 'opaque_origin')).toEqual({
+    ok: true,
+    body: 'Visible selected body',
+  });
+  expect(api).toHaveBeenNthCalledWith(
+    2,
+    `/api/v1/posts/${post}/comments?limit=20&sort=OLDEST&cursor=opaque_origin&showMuted=true`,
+    readOptions,
+  );
 });

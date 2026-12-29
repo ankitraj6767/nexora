@@ -1,6 +1,6 @@
 'use client';
 
-import { useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { CommentView } from '@/lib/types';
 import { useT } from '@/i18n/client';
 import {
@@ -11,6 +11,25 @@ import {
 } from '@/lib/comment-receipt';
 import { editComment } from './comment-actions';
 import { useCommentRowOperation } from './useCommentRowOperation';
+
+export type RecoveredCommentDraft = { text: string; attachment?: boolean };
+export function useRetiredCommentDraft(
+  draft: RecoveredCommentDraft,
+  recover?: (draft: RecoveredCommentDraft) => void,
+) {
+  const current = useRef({ draft, recover });
+  current.current = { draft, recover };
+  useEffect(
+    () => () => {
+      const { draft, recover } = current.current;
+      if (draft.text || draft.attachment) recover?.(draft);
+    },
+    [],
+  );
+  return () => {
+    current.current.draft = { text: '' };
+  };
+}
 
 type EditFields = Pick<CommentView, 'body' | 'editedAt' | 'state' | 'pendingReview'>;
 type EditSnapshot = { scope: string; previous: EditFields[]; receipt: EditFields };
@@ -75,6 +94,7 @@ export function CommentEditControl({
   disabled,
   onSaved,
   onEditingChange,
+  onRecoverDraft,
 }: {
   comment: CommentView;
   viewerId: string;
@@ -82,6 +102,7 @@ export function CommentEditControl({
   disabled?: boolean;
   onSaved: (comment: CommentView) => void;
   onEditingChange: (open: boolean) => void;
+  onRecoverDraft?: (draft: RecoveredCommentDraft) => void;
 }) {
   const t = useT();
   const fieldId = useId();
@@ -98,6 +119,10 @@ export function CommentEditControl({
       scope.commentId !== comment.id ||
       scope.viewerId !== viewerId);
   const frozen = operation.frozen || changed;
+  const clearRecovery = useRetiredCommentDraft(
+    { text: scope && draft !== scope.previousBody ? draft : '' },
+    onRecoverDraft,
+  );
   if (!operation.ownerMatches) return null;
 
   function open() {
@@ -117,6 +142,7 @@ export function CommentEditControl({
   }
   function close() {
     if (frozen) return;
+    clearRecovery();
     setScope(null);
     setDraft('');
     setExpired(false);
@@ -142,6 +168,7 @@ export function CommentEditControl({
       },
       (result) => {
         if ('comment' in result && result.comment) {
+          clearRecovery();
           onSaved(result.comment);
           setScope(null);
           setDraft('');

@@ -60,11 +60,10 @@ it('reads exact current owner and authorized existing sort, returns native fresh
     thread: [row],
   });
   expect(api).toHaveBeenNthCalledWith(1, '/api/v1/users/me', exact);
-  expect(api).toHaveBeenNthCalledWith(
-    2,
-    `/api/v1/posts/${postId}/comments?limit=50&sort=OLDEST`,
-    exact,
-  );
+  expect(api).toHaveBeenNthCalledWith(2, `/api/v1/posts/${postId}/comments?limit=50&sort=OLDEST`, {
+    ...exact,
+    onHeaders: expect.any(Function) as unknown,
+  });
   expect(api).toHaveBeenCalledTimes(2);
 });
 it('can confirm exact current nested reply, never invents placement', async () => {
@@ -114,3 +113,23 @@ it.each([401, 403, 404, 503])(
     expect(api).toHaveBeenCalledTimes(2);
   },
 );
+
+it('checks later-page GIF in the originating current window only and retains its native cursor', async () => {
+  vi.mocked(api)
+    .mockResolvedValueOnce({ userId: viewerId })
+    .mockImplementationOnce((_path, options) => {
+      options?.onHeaders?.(new Headers({ 'X-Next-Cursor': 'opaque_next' }));
+      return Promise.resolve([row]);
+    });
+  expect(await readConfirmedGifThread(scope, 'OLDEST', 50, 'opaque_origin')).toEqual({
+    ok: true,
+    sort: 'OLDEST',
+    thread: [row],
+    nextCursor: 'opaque_next',
+  });
+  expect(api).toHaveBeenNthCalledWith(
+    2,
+    `/api/v1/posts/${postId}/comments?limit=50&sort=OLDEST&cursor=opaque_origin`,
+    { ...exact, onHeaders: expect.any(Function) as unknown },
+  );
+});

@@ -28,7 +28,12 @@ import { useCommentSubmission } from './useCommentSubmission';
 import { CommentGif, CommentGifAttachment } from './CommentGif';
 import { useCommentReaction, useCommentRowOperation } from './useCommentRowOperation';
 import { confirmedCommentReaction } from '@/lib/comment-receipt';
-import { CommentEditControl, useCommentEditProjection } from './CommentEditControl';
+import {
+  CommentEditControl,
+  useCommentEditProjection,
+  useRetiredCommentDraft,
+  type RecoveredCommentDraft,
+} from './CommentEditControl';
 
 export type CommentSort = 'OLDEST' | 'NEWEST' | 'MOST_LIKED' | 'RELEVANT';
 
@@ -91,6 +96,7 @@ export function CommentThread({
   sorts = [],
   canPin = false,
   pageSize = 50,
+  nextCursor,
 }: {
   postId: string;
   /**
@@ -114,10 +120,35 @@ export function CommentThread({
   canPin?: boolean;
   /** The `limit` this page was read with, so revealing a muted comment re-reads the same page. */
   pageSize?: number;
+  nextCursor?: string;
 }) {
   const { t } = useLocale();
   const router = useRouter();
   const activeViewer = useReactionViewer();
+  const ownerScope = JSON.stringify([postId, viewerId, activeViewer, interactive]);
+  const recoveryScope = useRef({ key: ownerScope, epoch: 0 });
+  if (recoveryScope.current.key !== ownerScope)
+    recoveryScope.current = { key: ownerScope, epoch: recoveryScope.current.epoch + 1 };
+  const recoveryEpoch = recoveryScope.current.epoch;
+  const [recovery, setRecovery] = useState<{
+    epoch: number;
+    drafts: RecoveredCommentDraft[];
+  } | null>(null);
+  if (recovery && recovery.epoch !== recoveryEpoch) setRecovery(null);
+  function recoverDraft(draft: RecoveredCommentDraft) {
+    if (
+      !viewerId ||
+      viewerId !== activeViewer ||
+      !interactive ||
+      recoveryScope.current.epoch !== recoveryEpoch
+    )
+      return;
+    setRecovery((old) => ({
+      epoch: recoveryEpoch,
+      drafts: [...(old?.epoch === recoveryEpoch ? old.drafts : []), draft],
+    }));
+  }
+
   const pinInFlight = useRef(false);
   const [pinning, setPinning] = useState(false);
   const query = useSearchParams();
@@ -138,28 +169,48 @@ export function CommentThread({
     // The server may catch up to an already selected local sort with the exact pre-pin rows.
     // Only this semantic handoff is compatible, not any arbitrary changed server projection.
     handoffSource?: string;
+    sourceCursor?: string;
+    handoffCursor?: string;
+    paginationRetired?: boolean;
     owner?: string;
     postId: string;
     sort: CommentSort;
     thread: CommentView[];
+    nextCursor?: string;
   } | null>(null);
   const [pendingSort, setPendingSort] = useState<{
     postId: string;
     source: string;
     candidate: CommentSort;
+    nextCursor?: string;
   } | null>(null);
-  const [sortFailure, setSortFailure] = useState<{ postId: string; source: string } | null>(null);
+  const [sortFailure, setSortFailure] = useState<{
+    postId: string;
+    source: string;
+    nextCursor?: string;
+  } | null>(null);
   const sorting =
-    pendingSort?.postId === postId && pendingSort.source === source ? pendingSort.candidate : null;
-  const sortError = sortFailure?.postId === postId && sortFailure.source === source;
+    pendingSort?.postId === postId &&
+    pendingSort.source === source &&
+    pendingSort.nextCursor === nextCursor
+      ? pendingSort.candidate
+      : null;
+  const sortError =
+    sortFailure?.postId === postId &&
+    sortFailure.source === source &&
+    sortFailure.nextCursor === nextCursor;
+  if (pendingSort && sorting === null) setPendingSort(null);
+  if (sortFailure && !sortError) setSortFailure(null);
   const requestId = useRef(0);
-  const scope = useRef({ postId, source });
+  const moreEpoch = useRef(0);
+  const scope = useRef({ postId, source, nextCursor });
   useEffect(() => {
-    scope.current = { postId, source };
+    scope.current = { postId, source, nextCursor };
     return () => {
       requestId.current += 1;
+      moreEpoch.current += 1;
     };
-  }, [postId, source]);
+  }, [postId, source, nextCursor]);
   // A delayed server render may catch up to the locally selected sort using precisely the
   // unpinned/pre-mutation rows that were visible before the confirmed write. That exact
   // handoff is not a new authoritative comment state. Any other viewer-filtered change,
@@ -178,11 +229,126 @@ export function CommentThread({
     // return to their previous values (for example a genuine later unpin in another tab).
     setThreadSnapshot(null);
   }
+  // The visible pin/GIF/sort confirmation can remain the exact native receipt, but an
+  // incoming cursor replacement retires its continuation. The opaque boundary itself
+  // is provenance even when the first visible rows are identical.
+  const cursorCompatible =
+    !snapshot ||
+    (snapshot.source === source && snapshot.sourceCursor === nextCursor) ||
+    (snapshot.handoffSource === source && snapshot.handoffCursor === nextCursor);
+  const snapshotRetired = Boolean(snapshot && (!cursorCompatible || snapshot.paginationRetired));
+  if (snapshot && !cursorCompatible && !snapshot.paginationRetired)
+    setThreadSnapshot({ ...snapshot, paginationRetired: true });
   const activeSort = snapshot?.sort ?? sort;
   const rows = snapshot?.thread ?? comments;
-  const total = countComments(rows);
+  const firstCursor = snapshot ? snapshot.nextCursor : nextCursor;
+  const continuationKey = JSON.stringify([
+    viewerId,
+    activeViewer,
+    interactive,
+    activeSort,
+    routeSort,
+    firstCursor,
+    nextCursor,
+    snapshotRetired,
+    commentThreadFingerprint(postId, activeSort, interactive, canComment, canPin, rows),
+  ]);
+  type LaterPage = { origin: string; thread: CommentView[]; nextCursor?: string };
+  const [more, setMore] = useState<{ key: string; pages: LaterPage[]; retired?: boolean } | null>(
+    null,
+  );
+  const [moreError, setMoreError] = useState<string | null>(null);
+  const [moreBusy, setMoreBusy] = useState(false);
+  const moreLock = useRef(false);
+  const liveContinuation = useRef({ key: continuationKey, sorting });
+  liveContinuation.current = { key: continuationKey, sorting };
+  const laterPages = more?.key === continuationKey ? more.pages : [];
+  if (more && more.key !== continuationKey) setMore(null);
+  const retiredMore = snapshotRetired || (more?.key === continuationKey && more.retired);
+  const continuation = retiredMore
+    ? undefined
+    : laterPages.length
+      ? laterPages.at(-1)?.nextCursor
+      : firstCursor;
+  const shown = [
+    ...rows.map((comment) => ({ comment, origin: undefined as string | undefined })),
+    ...laterPages.flatMap((page) =>
+      page.thread.map((comment) => ({ comment, origin: page.origin })),
+    ),
+  ];
+  const total = countComments(shown.map(({ comment }) => comment));
+  function uniquePages(pages: LaterPage[]) {
+    const seen = new Set<string>();
+    function visit(items: CommentView[]): boolean {
+      return items.every((item) => {
+        if (seen.has(item.id)) return false;
+        seen.add(item.id);
+        return !item.replies || visit(item.replies);
+      });
+    }
+    return visit(rows) && pages.every((page) => visit(page.thread));
+  }
+  async function loadMore() {
+    if (
+      !continuation ||
+      moreLock.current ||
+      sorting ||
+      activeSort !== routeSort ||
+      pinInFlight.current ||
+      (interactive && activeViewer !== viewerId)
+    )
+      return;
+    const captured = continuationKey,
+      origin = continuation,
+      epoch = ++moreEpoch.current,
+      initialHref = window.location.href;
+    moreLock.current = true;
+    setMoreBusy(true);
+    setMoreError(null);
+    try {
+      const result = await readSortedComments(postId, activeSort, pageSize, origin);
+      if (
+        liveContinuation.current.key !== captured ||
+        liveContinuation.current.sorting ||
+        pinInFlight.current ||
+        moreEpoch.current !== epoch ||
+        window.location.href !== initialHref
+      )
+        return;
+      if (!result.ok || result.sort !== activeSort) {
+        if (!result.ok && result.denied)
+          window.location.replace(
+            activeSort === 'OLDEST' ? `/p/${postId}` : `/p/${postId}?sort=${activeSort}`,
+          );
+        else setMoreError(captured);
+        return;
+      }
+      const pages = [
+        ...laterPages,
+        { origin, thread: result.thread, nextCursor: result.nextCursor },
+      ];
+      if (
+        (result.nextCursor && pages.some((page) => page.origin === result.nextCursor)) ||
+        !uniquePages(pages)
+      ) {
+        setMoreError(captured);
+        return;
+      }
+      setMore({ key: captured, pages });
+    } catch {
+      if (
+        liveContinuation.current.key === captured &&
+        moreEpoch.current === epoch &&
+        window.location.href === initialHref
+      )
+        setMoreError(captured);
+    } finally {
+      moreLock.current = false;
+      setMoreBusy(false);
+    }
+  }
   const gifReadSequence = useRef(0);
-  const gifScope = { postId, viewerId, activeViewer, source, sort: routeSort };
+  const gifScope = { postId, viewerId, activeViewer, source, nextCursor, sort: routeSort };
   const gifScopeRef = useRef(gifScope);
   gifScopeRef.current = gifScope;
   const [gifNotice, setGifNotice] = useState<
@@ -194,6 +360,7 @@ export function CommentThread({
     gifNotice.activeViewer === activeViewer &&
     activeViewer === viewerId &&
     gifNotice.source === source &&
+    gifNotice.nextCursor === nextCursor &&
     gifNotice.sort === routeSort
       ? gifNotice
       : null;
@@ -204,15 +371,17 @@ export function CommentThread({
   }
 
   function retireGifRead() {
+    moreEpoch.current++;
     gifReadSequence.current++;
     if (currentGifNotice?.phase === 'reading')
       setGifNotice({ ...currentGifNotice, phase: 'review' });
   }
 
-  async function reconcileGif(comment: CommentView) {
+  async function reconcileGif(comment: CommentView, originCursor?: string) {
     const assetId = comment.gif?.id;
     if (!viewerId || activeViewer !== viewerId || !assetId || !canComment) return;
     const captured = gifScope;
+    moreEpoch.current++;
     const sequence = ++gifReadSequence.current;
     setGifNotice({ ...captured, phase: 'reading' });
     if (pinInFlight.current || sorting !== null || activeSort !== routeSort) {
@@ -228,6 +397,7 @@ export function CommentThread({
         live.viewerId === captured.viewerId &&
         live.activeViewer === captured.viewerId &&
         live.source === captured.source &&
+        live.nextCursor === captured.nextCursor &&
         live.sort === captured.sort &&
         window.location.pathname === initialPath &&
         currentRouteSort() === captured.sort &&
@@ -246,15 +416,40 @@ export function CommentThread({
         },
         activeSort,
         pageSize,
+        ...(originCursor ? [originCursor] : []),
       );
       if (!current()) return;
       if (result.ok && result.sort === captured.sort) {
+        if (originCursor) {
+          const at = laterPages.findIndex((page) => page.origin === originCursor);
+          const pages =
+            at < 0
+              ? []
+              : [
+                  ...laterPages.slice(0, at),
+                  { origin: originCursor, thread: result.thread, nextCursor: result.nextCursor },
+                ];
+          if (
+            liveContinuation.current.key !== continuationKey ||
+            at < 0 ||
+            !uniquePages(pages) ||
+            (result.nextCursor && pages.some((page) => page.origin === result.nextCursor))
+          ) {
+            setGifNotice({ ...captured, phase: 'review' });
+            return;
+          }
+          setMore({ key: continuationKey, pages });
+          setGifNotice(null);
+          return;
+        }
         setThreadSnapshot({
           source,
+          sourceCursor: nextCursor,
           owner: viewerId,
           postId,
           sort: captured.sort,
           thread: result.thread,
+          nextCursor: result.nextCursor,
         });
         setGifNotice(null);
       } else {
@@ -280,12 +475,13 @@ export function CommentThread({
     const id = ++requestId.current;
     const initialPath = window.location.pathname;
     const initialHref = window.location.href;
-    setPendingSort({ postId, source, candidate });
+    setPendingSort({ postId, source, nextCursor, candidate });
     setSortFailure(null);
     const current = () =>
       requestId.current === id &&
       scope.current.postId === postId &&
       scope.current.source === source &&
+      scope.current.nextCursor === nextCursor &&
       window.location.pathname === initialPath;
     try {
       const result = await readSortedComments(postId, candidate, pageSize);
@@ -296,25 +492,32 @@ export function CommentThread({
           window.location.replace(href);
           return;
         }
-        setSortFailure({ postId, source });
+        setSortFailure({ postId, source, nextCursor });
         return;
       }
       if (result.sort !== candidate) {
-        setSortFailure({ postId, source });
+        setSortFailure({ postId, source, nextCursor });
         return;
       }
       // The authorized read succeeded: change selection, rows, and the shareable URL together.
       // This preserves the existing composer/draft and scroll rather than replacing the page's Flight tree.
       window.history.replaceState(null, '', href);
-      setThreadSnapshot({ source, postId, sort: candidate, thread: result.thread });
+      setThreadSnapshot({
+        source,
+        sourceCursor: nextCursor,
+        postId,
+        sort: candidate,
+        thread: result.thread,
+        nextCursor: result.nextCursor,
+      });
     } catch {
-      if (current()) setSortFailure({ postId, source });
+      if (current()) setSortFailure({ postId, source, nextCursor });
     } finally {
       if (current()) setPendingSort(null);
     }
   }
 
-  async function updatePin(commentId: string, pinned: boolean) {
+  async function updatePin(commentId: string, pinned: boolean, originCursor?: string) {
     if (!viewerId) return { ok: false, code: 'COMMENT_SCOPE_CHANGED' };
     if (pinInFlight.current || sorting !== null) return { ok: false };
     retireGifRead();
@@ -333,7 +536,15 @@ export function CommentThread({
     );
     const compatible = (candidate: string) => candidate === source || candidate === prePinSource;
     try {
-      const result = await pinComment(postId, commentId, pinned, activeSort, pageSize, viewerId);
+      const result = await pinComment(
+        postId,
+        commentId,
+        pinned,
+        activeSort,
+        pageSize,
+        viewerId,
+        ...(originCursor ? [originCursor] : []),
+      );
       if (
         result.ok &&
         scope.current.postId === postId &&
@@ -345,11 +556,15 @@ export function CommentThread({
           setThreadSnapshot({
             source,
             handoffSource: prePinSource,
+            sourceCursor: nextCursor,
+            handoffCursor: firstCursor,
             postId,
             sort: activeSort,
             thread: result.thread,
+            nextCursor: result.nextCursor,
           });
         } else {
+          setMore({ key: continuationKey, pages: [], retired: true });
           router.refresh();
         }
       }
@@ -364,9 +579,11 @@ export function CommentThread({
     <section aria-labelledby="comments-heading" className="space-y-16">
       <div className="flex flex-wrap items-center justify-between gap-8">
         <h2 id="comments-heading" className="text-lg">
-          {total === 0 ? t('comments.heading') : t('post.commentCount', { count: total })}
+          {total === 0 || continuation || retiredMore
+            ? t('comments.heading')
+            : t('post.commentCount', { count: total })}
         </h2>
-        {sorts.length > 1 && rows.length > 0 ? (
+        {sorts.length > 1 && (shown.length > 0 || continuation) ? (
           <nav
             aria-label={t('comments.sortLabel')}
             aria-busy={sorting !== null}
@@ -444,7 +661,32 @@ export function CommentThread({
         </div>
       ) : null}
 
-      {rows.length === 0 ? (
+      {recovery?.epoch === recoveryEpoch && recovery.drafts.length ? (
+        <section className="nx-card space-y-8 p-12" aria-label={t('comments.recoveredDraft')}>
+          <p>{t('comments.recoveredDraft')}</p>
+          {recovery.drafts.map((draft, index) => (
+            <div key={index}>
+              {draft.text ? (
+                <p className="whitespace-pre-wrap break-words select-text">{draft.text}</p>
+              ) : null}
+              {draft.attachment ? <p>{t('comments.recoveredAttachment')}</p> : null}
+            </div>
+          ))}
+          <a
+            href={`/p/${postId}?sort=${activeSort}#comments-heading`}
+            target="_blank"
+            rel="noreferrer"
+            className="nx-focusable underline"
+          >
+            {t('comments.reviewThread')}
+          </a>
+          <button type="button" className="nx-btn-ghost" onClick={() => setRecovery(null)}>
+            {t('common.close')}
+          </button>
+        </section>
+      ) : null}
+
+      {shown.length === 0 && !continuation ? (
         currentGifNotice ? null : (
           <p className="nx-card p-24 text-center text-sm text-text-muted">
             {t('comments.empty')}
@@ -453,7 +695,7 @@ export function CommentThread({
         )
       ) : (
         <ul className="space-y-4">
-          {rows.map((comment) => (
+          {shown.map(({ comment, origin }) => (
             <li key={comment.id}>
               <CommentItem
                 postId={postId}
@@ -465,16 +707,44 @@ export function CommentThread({
                 reportOptions={reportOptions}
                 interactive={interactive}
                 canPin={canPin}
-                onPin={updatePin}
-                onConfirmedGif={reconcileGif}
+                onPin={(id, pinned) => updatePin(id, pinned, origin)}
+                onConfirmedGif={(row) => reconcileGif(row, origin)}
                 pinning={pinning || sorting !== null}
                 sort={activeSort}
                 pageSize={pageSize}
+                onRecoverDraft={origin ? recoverDraft : undefined}
+                originCursor={origin}
               />
             </li>
           ))}
         </ul>
       )}
+      {moreError === continuationKey ? (
+        <p role="alert" className="text-sm text-danger">
+          {t('graphList.loadMoreFailed')}
+        </p>
+      ) : null}
+      {retiredMore ? (
+        <a
+          href={activeSort === 'OLDEST' ? `/p/${postId}` : `/p/${postId}?sort=${activeSort}`}
+          target="_blank"
+          rel="noreferrer"
+          className="nx-btn-secondary"
+        >
+          {t('comments.reviewThread')}
+        </a>
+      ) : continuation ? (
+        <button
+          type="button"
+          disabled={moreBusy || pinning || sorting !== null}
+          onClick={() => void loadMore()}
+          className="nx-btn-secondary"
+        >
+          {moreBusy ? t('common.loading') : t('graphList.loadMore')}
+        </button>
+      ) : laterPages.length ? (
+        <p className="text-sm text-text-muted">{t('common.endOfList')}</p>
+      ) : null}
     </section>
   );
 }
@@ -490,6 +760,7 @@ function CommentComposer({
   parentCommentId,
   onDone,
   onConfirmedGif,
+  onRecoverDraft,
   focusRequested = false,
   gifConfig,
 }: {
@@ -498,6 +769,7 @@ function CommentComposer({
   parentCommentId?: string;
   onDone?: () => void;
   onConfirmedGif?: (comment: CommentView) => void;
+  onRecoverDraft?: (draft: RecoveredCommentDraft) => void;
   focusRequested?: boolean;
   gifConfig?: CommentGifConfig | null;
 }) {
@@ -513,6 +785,7 @@ function CommentComposer({
     parentCommentId,
     gifAllowed: Boolean(gifConfig),
     onConfirmed: (comment) => {
+      clearRecovery();
       track('comment_created', {
         postId,
         isReply: Boolean(parentCommentId),
@@ -524,6 +797,13 @@ function CommentComposer({
     },
   });
   const { text, error, held, pending, unconfirmed, frozen, length } = submission;
+  const clearRecovery = useRetiredCommentDraft(
+    {
+      text,
+      attachment: Boolean(submission.gifAssetId) || submission.gifBusy || submission.gifError,
+    },
+    onRecoverDraft,
+  );
   const over = length > MAX_BODY;
   if (!submission.ownerMatches) return null;
 
@@ -591,6 +871,7 @@ function CommentComposer({
           <button
             type="button"
             onClick={() => {
+              clearRecovery();
               submission.discard();
               onDone();
             }}
@@ -635,6 +916,8 @@ function CommentItem({
   pinning,
   sort,
   pageSize,
+  originCursor,
+  onRecoverDraft,
 }: {
   postId: string;
   postLanguage?: string;
@@ -653,6 +936,8 @@ function CommentItem({
   pinning: boolean;
   sort: CommentSort;
   pageSize: number;
+  originCursor?: string;
+  onRecoverDraft?: (draft: RecoveredCommentDraft) => void;
 }) {
   const { t } = useLocale();
   const { comment, accept: acceptEdit } = useCommentEditProjection(sourceComment, viewerId);
@@ -721,7 +1006,14 @@ function CommentItem({
     setRevealError(null);
     void (async () => {
       try {
-        const result = await revealMutedComment(postId, comment.id, sort, pageSize, viewerId);
+        const result = await revealMutedComment(
+          postId,
+          comment.id,
+          sort,
+          pageSize,
+          viewerId,
+          ...(originCursor ? [originCursor] : []),
+        );
         if (result.ok && typeof result.body === 'string')
           setRevealed({
             source: revealSource,
@@ -919,6 +1211,7 @@ function CommentItem({
                       disabled={operation.frozen || revealPending}
                       onSaved={acceptEdit}
                       onEditingChange={setEditOpen}
+                      onRecoverDraft={onRecoverDraft}
                     />
                   ) : null}
                   {comment.isOwn ? (
@@ -1034,6 +1327,7 @@ function CommentItem({
                     onDone={() => setReplying(false)}
                     onConfirmedGif={onConfirmedGif}
                     focusRequested={replying}
+                    onRecoverDraft={onRecoverDraft}
                   />
                 </div>
               ) : null}
@@ -1061,6 +1355,8 @@ function CommentItem({
                 pinning={pinning}
                 sort={sort}
                 pageSize={pageSize}
+                originCursor={originCursor}
+                onRecoverDraft={onRecoverDraft}
               />
             </li>
           ))}

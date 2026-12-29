@@ -190,3 +190,60 @@ it('confirmed edit overlays only author fields while preserving real replies, th
   expect(render(receipt).comment).toEqual(receipt);
   expect(render(original).comment).toEqual(original);
 });
+
+it('captures only present local draft text or attachment on retirement, and clearing avoids recovery after cancel or receipt', () => {
+  const text = ts.transpileModule(
+    readFileSync(new URL('./CommentEditControl.tsx', import.meta.url), 'utf8'),
+    {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2022,
+        jsx: ts.JsxEmit.ReactJSX,
+      },
+    },
+  ).outputText;
+  let slot: { current: unknown } | undefined;
+  let cleanup: (() => void) | undefined;
+  const deps: Record<string, unknown> = {
+    react: {
+      useRef(value: unknown) {
+        return (slot ??= { current: value });
+      },
+      useEffect(effect: () => () => void) {
+        cleanup ??= effect();
+      },
+    },
+    'react/jsx-runtime': {},
+    '@/i18n/client': {},
+    '@/lib/comment-receipt': {},
+    './comment-actions': {},
+    './useCommentRowOperation': {},
+  };
+  const exports = {} as typeof import('./CommentEditControl');
+  (
+    compileFunction(text, ['exports', 'require']) as (
+      mod: typeof exports,
+      require: (key: string) => unknown,
+    ) => void
+  )(exports, (key) => {
+    if (!(key in deps)) throw Error('Unexpected recovery dependency ' + key);
+    return deps[key];
+  });
+  const recover = vi.fn();
+  exports.useRetiredCommentDraft({ text: '' }, recover);
+  exports.useRetiredCommentDraft({ text: 'typed draft', attachment: true }, recover);
+  cleanup?.();
+  expect(recover).toHaveBeenCalledExactlyOnceWith({ text: 'typed draft', attachment: true });
+  for (const draft of [
+    { text: 'cancelled' },
+    { text: 'confirmed receipt', attachment: true },
+    { text: '' },
+  ]) {
+    slot = undefined;
+    cleanup = undefined;
+    const clear = exports.useRetiredCommentDraft(draft, recover);
+    clear();
+    cleanup?.();
+  }
+  expect(recover).toHaveBeenCalledTimes(1);
+});

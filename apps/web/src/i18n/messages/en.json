@@ -519,6 +519,8 @@
     }
   },
   "comments": {
+    "recoveredDraft": "A draft was kept because the comment list changed. Copy your text and review the thread before trying again.",
+    "recoveredAttachment": "The GIF was not carried into this review. Check the thread before selecting another attachment.",
     "gifConfirmedReading": "GIF comment confirmed. Reading the current thread…",
     "gifConfirmedReview": "GIF comment confirmed. Review the current thread for the latest view.",
     "gifUnavailable": "This GIF isn’t available.",
