@@ -1430,6 +1430,8 @@
   "editProfileWorkplace": "कार्यस्थल",
   "editProfileEducation": "शिक्षा",
   "editProfilePrivacyNote": "इनमें से हर चीज़ कौन देख सकता है, यह सेटिंग्स → प्राइवेसी में तय होता है।",
+  "peopleListSearchLoaded": "लोड किए गए लोगों में खोजें",
+  "peopleListNoLoadedMatches": "लोड किए गए नतीजों में कोई मेल खाने वाला व्यक्ति नहीं मिला।",
   "peopleListEmptyTitle": "कोई व्यक्ति नहीं मिला",
   "peopleListNoFollowers": "इस दृश्य में कोई दिखने वाला फ़ॉलोअर नहीं मिला।",
   "peopleListNoFollowing": "इस दृश्य में कोई दिखने वाला फ़ॉलो किया गया खाता नहीं मिला।",

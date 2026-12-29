@@ -28,6 +28,71 @@ Map<String, Object?> summary(String id, String name) => {
 };
 
 void main() {
+  for (final kind in PeopleListKind.values) {
+    testWidgets(
+      'loaded local search preserves exact tuple and row navigation: ${kind.name}',
+      (t) async {
+        final h = TestHarness();
+        final graph = '/api/v1/graph/${kind.name}/$target';
+        Map<String, Object?> row(String id, String name) =>
+            kind == PeopleListKind.friends
+            ? {'userId': id, 'since': at}
+            : edge(id, name);
+        h.backend
+          ..on('GET', graph, (r) {
+            final params = r.url.queryParameters;
+            expect(params.containsKey('q'), isFalse);
+            if (params['beforeId'] == null) {
+              return [row(one, 'Initial edge')];
+            }
+            expect(params['beforeId'], one);
+            expect(params['before'], at);
+            return [row(two, 'Later edge')];
+          })
+          ..on(
+            'GET',
+            summaryPath,
+            (r) => r.url.queryParametersAll['ids']!.contains(one)
+                ? [summary(one, 'Initial person')]
+                : [
+                    {...summary(two, 'Later person'), 'handle': 'later_handle'},
+                  ],
+          );
+        await h.boot();
+        await pumpScreen(t, h, PeopleListScreen(handle: target, kind: kind));
+        await t.pumpAndSettle();
+        final l = await english();
+        final input = find.byKey(const Key('people-list-loaded-search'));
+        expect(find.text(l.peopleListSearchLoaded), findsOneWidget);
+        expect(find.text('Initial person'), findsOneWidget);
+        await t.enterText(input, 'LATER PERSON');
+        await t.pumpAndSettle();
+        expect(find.text(l.peopleListNoLoadedMatches), findsOneWidget);
+        expect(find.text(l.peopleListEmptyTitle), findsNothing);
+        expect(find.text('Initial person'), findsNothing);
+        expect(h.backend.calls('GET', graph), hasLength(1));
+        await t.tap(find.text(l.ownListLoadMore));
+        await t.pumpAndSettle();
+        expect(find.text('Later person'), findsOneWidget);
+        expect(find.text(l.peopleListNoLoadedMatches), findsNothing);
+        await t.enterText(input, '@later_handle');
+        await t.pumpAndSettle();
+        expect(find.text('Later person'), findsOneWidget);
+        await t.tap(find.byTooltip(l.messagesSearchClear));
+        await t.pumpAndSettle();
+        expect(find.text('Initial person'), findsOneWidget);
+        expect(find.text('Later person'), findsOneWidget);
+        expect(h.backend.calls('GET', graph), hasLength(2));
+        await t.enterText(input, 'later');
+        await t.pumpAndSettle();
+        await t.tap(find.text('Later person'));
+        await t.pumpAndSettle();
+        expect(find.text('route:/u/$two'), findsOneWidget);
+        expect(h.backend.calls('GET', graph), hasLength(2));
+      },
+    );
+  }
+
   testWidgets(
     'omitted summaries never fall back to edge identities and raw nanosecond cursor continues',
     (t) async {

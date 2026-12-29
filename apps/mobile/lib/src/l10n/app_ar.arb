@@ -1429,6 +1429,8 @@
   "editProfileWorkplace": "مكان العمل",
   "editProfileEducation": "التعليم",
   "editProfilePrivacyNote": "يمكنك التحكم في من يرى كلًّا منها من الإعدادات ← الخصوصية.",
+  "peopleListSearchLoaded": "البحث في الأشخاص المحمّلين",
+  "peopleListNoLoadedMatches": "لا يوجد أشخاص مطابقون في النتائج المحمّلة.",
   "peopleListEmptyTitle": "لم يتم إرجاع أشخاص",
   "peopleListNoFollowers": "لم يتم إرجاع متابعين مرئيين في هذا العرض.",
   "peopleListNoFollowing": "لم يتم إرجاع حسابات متابعة مرئية في هذا العرض.",

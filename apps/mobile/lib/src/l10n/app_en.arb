@@ -2549,6 +2549,8 @@
   "editProfileWorkplace": "Workplace",
   "editProfileEducation": "Education",
   "editProfilePrivacyNote": "Who can see each of these is controlled in Settings → Privacy.",
+  "peopleListSearchLoaded": "Search loaded people",
+  "peopleListNoLoadedMatches": "No matching people in the loaded results.",
   "peopleListEmptyTitle": "No people returned",
   "peopleListNoFollowers": "No visible followers were returned for this view.",
   "peopleListNoFollowing": "No visible followed accounts were returned for this view.",

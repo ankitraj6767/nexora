@@ -58,6 +58,7 @@ class _PeopleListScreenState extends State<PeopleListScreen> {
   String? _userId;
   Object? _denied;
   final _seen = <String>{};
+  final _loadedSearch = TextEditingController();
   GlobalKey<PagedListViewState<UserSummary>> _listKey = GlobalKey();
 
   _PeopleScope? _readScope() {
@@ -100,6 +101,7 @@ class _PeopleListScreenState extends State<PeopleListScreen> {
     setState(() {
       _scope = scope;
       _generation++;
+      _loadedSearch.clear();
       _denied = null;
       _resetList();
     });
@@ -126,6 +128,7 @@ class _PeopleListScreenState extends State<PeopleListScreen> {
   void dispose() {
     _services.session.removeListener(_scopeChanged);
     unawaited(_epochChanges?.cancel());
+    _loadedSearch.dispose();
     super.dispose();
   }
 
@@ -191,6 +194,7 @@ class _PeopleListScreenState extends State<PeopleListScreen> {
   @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context), scope = _scope, generation = _generation;
+    final query = _loadedSearch.text.trim().toLowerCase();
     final title = switch (widget.kind) {
       PeopleListKind.followers => l10n.profileFollowers,
       PeopleListKind.following => l10n.profileFollowing,
@@ -216,6 +220,36 @@ class _PeopleListScreenState extends State<PeopleListScreen> {
               key: _listKey,
               loader: (cursor) => _load(scope, generation, cursor),
               pageSize: _pageSize,
+              header: Padding(
+                padding: const EdgeInsets.all(Space.x12),
+                child: TextField(
+                  key: const Key('people-list-loaded-search'),
+                  controller: _loadedSearch,
+                  onChanged: (_) => setState(() {}),
+                  decoration: InputDecoration(
+                    labelText: l10n.peopleListSearchLoaded,
+                    prefixIcon: const Icon(Icons.search),
+                    suffixIcon: _loadedSearch.text.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: l10n.messagesSearchClear,
+                            onPressed: () {
+                              _loadedSearch.clear();
+                              setState(() {});
+                            },
+                            icon: const Icon(Icons.close),
+                          ),
+                  ),
+                ),
+              ),
+              loadedFilter: query.isEmpty
+                  ? null
+                  : (person) =>
+                        (person.displayName?.toLowerCase().contains(query) ??
+                            false) ||
+                        (person.handle != null &&
+                            '@${person.handle}'.toLowerCase().contains(query)),
+              loadedFilterEmptyMessage: l10n.peopleListNoLoadedMatches,
               emptyTitle: l10n.peopleListEmptyTitle,
               emptyMessage: switch (scope.kind) {
                 PeopleListKind.followers => l10n.peopleListNoFollowers,

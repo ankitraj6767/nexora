@@ -41,6 +41,8 @@ class PagedListView<T> extends StatefulWidget {
     this.emptyAction,
     this.header,
     this.scrollHeader = false,
+    this.loadedFilter,
+    this.loadedFilterEmptyMessage,
     this.separator,
     this.pageSize = 20,
     this.controller,
@@ -51,7 +53,12 @@ class PagedListView<T> extends StatefulWidget {
     this.emptyContinuationLabel,
     this.restartPageOnError,
     this.restartPageLabel,
-  });
+  }) : assert(
+         loadedFilter == null ||
+             (!scrollHeader &&
+                 loadedFilterEmptyMessage != null &&
+                 emptyContinuationLabel != null),
+       );
 
   /// Loads one page. Receives the cursor from the previous page, or null for the first.
   final Future<PageResult<T>> Function(Object? cursor) loader;
@@ -70,6 +77,12 @@ class PagedListView<T> extends StatefulWidget {
   /// Opt in when the header itself can exceed a small viewport. It then
   /// scrolls with the list rather than consuming all available height.
   final bool scrollHeader;
+
+  /// Optional local display predicate for the existing pinned-header list.
+  /// It never changes accumulated rows or the server cursor. While active,
+  /// only the explicit continuation action requests another page.
+  final bool Function(T)? loadedFilter;
+  final String? loadedFilterEmptyMessage;
 
   final Widget? separator;
   final int pageSize;
@@ -128,7 +141,7 @@ class PagedListViewState<T> extends State<PagedListView<T>> {
   }
 
   void _onScroll() {
-    if (!_scrollController.hasClients) return;
+    if (widget.loadedFilter != null || !_scrollController.hasClients) return;
     final position = _scrollController.position;
     // 600px of runway rather than "at the bottom": on a fast scroll, waiting for the edge produces a
     // visible stall at the end of every page.
@@ -381,6 +394,64 @@ class PagedListViewState<T> extends State<PagedListView<T>> {
     return RefreshIndicator(onRefresh: refresh, child: scroll);
   }
 
+  Widget _loadedFilteredList(Widget? header, bool Function(T) filter) {
+    final visible = _items.where(filter).toList(growable: false);
+    final separator = widget.separator;
+    final last = visible.length * (separator == null ? 1 : 2);
+    Widget footer() {
+      if (_hasMore && !_loadingMore && _pageError == null) {
+        return Center(
+          child: TextButton(
+            onPressed: _loadMore,
+            child: Text(widget.emptyContinuationLabel!),
+          ),
+        );
+      }
+      return _paginationFooter();
+    }
+
+    return RefreshIndicator(
+      onRefresh: refresh,
+      child: Column(
+        children: [
+          ?header,
+          Expanded(
+            child: ListView.builder(
+              controller: _scrollController,
+              physics: widget.physics ?? const AlwaysScrollableScrollPhysics(),
+              padding: widget.padding ?? EdgeInsets.zero,
+              itemCount: visible.isEmpty ? 2 : last + 1,
+              itemBuilder: (context, index) {
+                if (visible.isEmpty) {
+                  if (index == 0) {
+                    return Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Text(
+                        widget.loadedFilterEmptyMessage!,
+                        textAlign: TextAlign.center,
+                      ),
+                    );
+                  }
+                  return _hasMore || _loadingMore || _pageError != null
+                      ? footer()
+                      : const SizedBox.shrink();
+                }
+                if (index == last) return footer();
+                if (separator != null && index.isOdd) return separator;
+                final itemIndex = separator == null ? index : index ~/ 2;
+                return widget.itemBuilder(
+                  context,
+                  visible[itemIndex],
+                  itemIndex,
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final header = widget.header;
@@ -406,6 +477,11 @@ class PagedListViewState<T> extends State<PagedListView<T>> {
           ),
         ],
       );
+    }
+
+    final filter = widget.loadedFilter;
+    if (filter != null) {
+      return _loadedFilteredList(header, filter);
     }
 
     if (_items.isEmpty && _hasMore && widget.emptyContinuationLabel != null) {
