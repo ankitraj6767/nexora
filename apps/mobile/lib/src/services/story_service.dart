@@ -659,13 +659,62 @@ class StoryService {
     }
   }
 
-  /// Who watched — author-only, enforced server-side.
-  Future<List<StoryViewer>> viewers(String storyId, {int limit = 50}) async {
-    final json = await _api.get(
-      '/api/v1/stories/${Uri.encodeComponent(storyId)}/viewers',
-      query: {'limit': limit},
+  /// Who watched — the current native Page and its opaque continuation.
+  Future<CursorPage<StoryViewer>> viewersPage(
+    String storyId, {
+    String? cursor,
+    int limit = 50,
+  }) async {
+    if (!_highlightUuid.hasMatch(storyId) ||
+        limit < 1 ||
+        limit > 100 ||
+        (cursor != null && cursor.trim().isEmpty)) {
+      throw const FormatException('Invalid story viewer window');
+    }
+    var whole = false;
+    final query = Uri(
+      queryParameters: {'limit': '$limit', 'cursor': ?cursor},
+    ).query;
+    final raw = await _api.readExactSession(
+      '/api/v1/stories/${Uri.encodeComponent(storyId)}/viewers?$query',
+      fresh: true,
+      onHeaders: (h) => whole = _wholeHighlightJson(h),
     );
-    return _array(json).map(StoryViewer.fromJson).toList(growable: false);
+    if (!whole ||
+        raw is! Map<String, dynamic> ||
+        raw['items'] is! List ||
+        (raw['items'] as List).length > limit ||
+        !raw.containsKey('nextCursor') ||
+        !raw.containsKey('totalCount') ||
+        raw['totalCount'] != null) {
+      throw const FormatException('Unconfirmed story viewers');
+    }
+    final next = raw['nextCursor'];
+    if (next != null &&
+        (next is! String || next.trim().isEmpty || next == cursor)) {
+      throw const FormatException('Invalid viewer continuation');
+    }
+    final rows = <StoryViewer>[], seen = <String>{};
+    for (final row in raw['items'] as List) {
+      if (row is! Map<String, dynamic> ||
+          row['userId'] is! String ||
+          !_highlightUuid.hasMatch(row['userId'] as String) ||
+          !seen.add(row['userId'] as String) ||
+          row['completed'] is! bool ||
+          _reportInstant(row['viewedAt']) == null ||
+          (row['handle'] != null && row['handle'] is! String) ||
+          (row['displayName'] != null && row['displayName'] is! String) ||
+          (row['avatarMediaId'] != null &&
+              (row['avatarMediaId'] is! String ||
+                  !_highlightUuid.hasMatch(row['avatarMediaId'] as String)))) {
+        throw const FormatException('Invalid story viewer row');
+      }
+      rows.add(StoryViewer.fromJson(row));
+    }
+    return CursorPage(
+      items: List.unmodifiable(rows),
+      nextCursor: next as String?,
+    );
   }
 
   // -------------------------------------------------------------- short video

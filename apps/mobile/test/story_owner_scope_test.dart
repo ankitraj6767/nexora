@@ -97,13 +97,18 @@ void main() {
         ..on(
           'GET',
           '$endpoint/viewers',
-          (_) => [
-            {
-              'userId': 'private-viewer',
-              'displayName': 'Private old viewer',
-              'viewedAt': '2026-12-01T00:00:00Z',
-            },
-          ],
+          (_) => {
+            'items': [
+              {
+                'userId': '33333333-3333-4333-8333-333333333333',
+                'displayName': 'Private old viewer',
+                'viewedAt': '2026-12-01T00:00:00Z',
+                'completed': false,
+              },
+            ],
+            'nextCursor': null,
+            'totalCount': null,
+          },
         );
       await openStory(
         tester,
@@ -121,6 +126,203 @@ void main() {
       expect(h.backend.calls('GET', '$endpoint/viewers'), hasLength(1));
     },
   );
+
+  testWidgets(
+    'own viewer sheet shows loaded count, completion and exact continuation',
+    (t) async {
+      final h = TestHarness();
+      const next = 'opaque+viewer/cursor';
+      final viewerPath = '$endpoint/viewers';
+      Map<String, Object?> row(String id, String name, bool completed) => {
+        'userId': id,
+        'displayName': name,
+        'completed': completed,
+        'viewedAt': '2026-12-01T00:00:00Z',
+      };
+      h.backend
+        ..on('GET', endpoint, (_) => story())
+        ..on('GET', viewerPath, (r) {
+          final cursor = r.url.queryParameters['cursor'];
+          if (cursor == null) {
+            return {
+              'items': [row(first, 'Synthetic completed', true)],
+              'nextCursor': next,
+              'totalCount': null,
+            };
+          }
+          expect(cursor, next);
+          return {
+            'items': [row(second, 'Synthetic not completed', false)],
+            'nextCursor': null,
+            'totalCount': null,
+          };
+        });
+      await openStory(t, h, const StoryViewerScreen.single(storyId: first));
+      final l = await english();
+      await t.tap(find.byTooltip(l.storiesViewers));
+      await t.pumpAndSettle();
+      expect(find.text(l.storyViewerLoadedCount(1)), findsOneWidget);
+      expect(
+        find.textContaining(' · ${l.storyViewerCompleted}'),
+        findsOneWidget,
+      );
+      await t.tap(find.text(l.storyViewerLoadMore));
+      await t.pumpAndSettle();
+      expect(find.text(l.storyViewerLoadedCount(2)), findsOneWidget);
+      expect(
+        find.textContaining(' · ${l.storyViewerIncomplete}'),
+        findsOneWidget,
+      );
+      expect(find.text(l.storyViewerLoadMore), findsNothing);
+      expect(h.backend.calls('GET', viewerPath), hasLength(2));
+    },
+  );
+
+  testWidgets(
+    'failed viewer continuation explicitly reloads first page; no false empty',
+    (t) async {
+      final h = TestHarness();
+      final viewerPath = '$endpoint/viewers';
+      var firstReads = 0;
+      h.backend
+        ..on('GET', endpoint, (_) => story())
+        ..on('GET', viewerPath, (r) {
+          if (r.url.queryParameters['cursor'] != null) {
+            return http.Response('{}', 400);
+          }
+          return {
+            'items': [
+              if (++firstReads == 1)
+                {
+                  'userId': first,
+                  'displayName': 'Synthetic viewer',
+                  'completed': false,
+                  'viewedAt': '2026-12-01T00:00:00Z',
+                },
+            ],
+            'nextCursor': firstReads == 1 ? 'expired-cursor' : null,
+            'totalCount': null,
+          };
+        });
+      await openStory(t, h, const StoryViewerScreen.single(storyId: first));
+      final l = await english();
+      await t.tap(find.byTooltip(l.storiesViewers));
+      await t.pumpAndSettle();
+      await t.tap(find.text(l.storyViewerLoadMore));
+      await t.pumpAndSettle();
+      expect(find.text(l.storyViewerReloadViewers), findsOneWidget);
+      expect(find.text('Synthetic viewer'), findsNothing);
+      expect(find.text(l.storyViewerLoadedCount(0)), findsNothing);
+      expect(find.text(l.storiesNoViewers), findsNothing);
+      await t.tap(find.text(l.storyViewerReloadViewers));
+      await t.pumpAndSettle();
+      expect(find.text(l.storiesNoViewers), findsOneWidget);
+      expect(
+        h.backend.calls('GET', viewerPath).last.url.queryParameters['cursor'],
+        isNull,
+      );
+      expect(h.backend.calls('GET', viewerPath), hasLength(3));
+    },
+  );
+
+  testWidgets(
+    'route replacement retires own viewer modal and late continuation',
+    (t) async {
+      final h = TestHarness();
+      final viewerPath = '$endpoint/viewers';
+      final pending = Completer<Object?>();
+      h.backend
+        ..on('GET', endpoint, (_) => story())
+        ..on(
+          'GET',
+          secondEndpoint,
+          (_) => story(id: second, text: 'Replacement story'),
+        )
+        ..on(
+          'GET',
+          viewerPath,
+          (r) => r.url.queryParameters['cursor'] == null
+              ? {
+                  'items': [
+                    {
+                      'userId': first,
+                      'displayName': 'Initial viewer',
+                      'completed': true,
+                      'viewedAt': '2026-12-01T00:00:00Z',
+                    },
+                  ],
+                  'nextCursor': 'opaque-late',
+                  'totalCount': null,
+                }
+              : pending.future,
+        );
+      await h.boot();
+      late StateSetter update;
+      var selected = first;
+      await pumpScreen(
+        t,
+        h,
+        StatefulBuilder(
+          builder: (_, setState) {
+            update = setState;
+            return StoryViewerScreen.single(storyId: selected);
+          },
+        ),
+      );
+      await t.pump(const Duration(milliseconds: 100));
+      final l = await english();
+      await t.tap(find.byTooltip(l.storiesViewers));
+      await t.pumpAndSettle();
+      expect(find.text('Initial viewer'), findsOneWidget);
+      await t.tap(find.text(l.storyViewerLoadMore));
+      await t.pump();
+      expect(h.backend.calls('GET', viewerPath), hasLength(2));
+      update(() => selected = second);
+      await t.pump(const Duration(milliseconds: 100));
+      pending.complete({
+        'items': [
+          {
+            'userId': second,
+            'displayName': 'Late viewer',
+            'completed': false,
+            'viewedAt': '2026-12-01T00:00:00Z',
+          },
+        ],
+        'nextCursor': null,
+        'totalCount': null,
+      });
+      await t.pumpAndSettle();
+      expect(find.text('Initial viewer'), findsNothing);
+      expect(find.text('Late viewer'), findsNothing);
+      expect(h.backend.calls('GET', '$secondEndpoint/viewers'), isEmpty);
+    },
+  );
+
+  test('viewer parser rejects old bare array and missing completion', () async {
+    final h = TestHarness();
+    final viewerPath = '$endpoint/viewers';
+    await h.boot();
+    h.backend.on('GET', viewerPath, (_) => <Object>[]);
+    await expectLater(
+      h.services.stories.viewersPage(first),
+      throwsFormatException,
+    );
+    h.backend.on(
+      'GET',
+      viewerPath,
+      (_) => {
+        'items': [
+          {'userId': first, 'viewedAt': '2026-12-01T00:00:00Z'},
+        ],
+        'nextCursor': null,
+        'totalCount': null,
+      },
+    );
+    await expectLater(
+      h.services.stories.viewersPage(first),
+      throwsFormatException,
+    );
+  });
 
   testWidgets(
     'old delete confirmation cannot delete with replacement credentials',

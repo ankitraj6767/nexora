@@ -1955,6 +1955,12 @@
   "reportSheetWhatHappened": "What happened?",
   "reportSheetSubmit": "Submit report",
   "reportSheetUnconfirmed": "Couldn’t confirm whether your report was received.",
+  "storyViewerLoadedCount": "{count, plural, =1{1 loaded viewer} other{{count} loaded viewers}}",
+  "storyViewerCompleted": "Completed",
+  "storyViewerIncomplete": "Not completed",
+  "storyViewerLoadMore": "Load more viewers",
+  "storyViewerReloadViewers": "Could not load more. Reload viewers",
+  "@storyViewerLoadedCount": {"placeholders": {"count": {"type": "int"}}},
   "storyViewerViewCount": "{count, plural, =1{1 view} other{{count} views}}",
   "@storyViewerViewCount": {
     "placeholders": {

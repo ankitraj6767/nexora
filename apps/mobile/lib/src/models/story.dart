@@ -30,19 +30,19 @@ class StoryTrayEntry {
   String get title => isSelf
       ? 'Your story'
       : ((authorDisplayName != null && authorDisplayName!.isNotEmpty)
-          ? authorDisplayName!
-          : (authorHandle != null ? '@$authorHandle' : 'Someone'));
+            ? authorDisplayName!
+            : (authorHandle != null ? '@$authorHandle' : 'Someone'));
 
   factory StoryTrayEntry.fromJson(Map<String, dynamic> json) => StoryTrayEntry(
-        authorId: json['authorId'] as String,
-        authorHandle: json['authorHandle'] as String?,
-        authorDisplayName: json['authorDisplayName'] as String?,
-        authorAvatarMediaId: json['authorAvatarMediaId'] as String?,
-        storyCount: (json['storyCount'] as num?)?.toInt() ?? 0,
-        unwatchedCount: (json['unwatchedCount'] as num?)?.toInt() ?? 0,
-        newestAt: _date(json['newestAt']),
-        isSelf: json['isSelf'] as bool? ?? false,
-      );
+    authorId: json['authorId'] as String,
+    authorHandle: json['authorHandle'] as String?,
+    authorDisplayName: json['authorDisplayName'] as String?,
+    authorAvatarMediaId: json['authorAvatarMediaId'] as String?,
+    storyCount: (json['storyCount'] as num?)?.toInt() ?? 0,
+    unwatchedCount: (json['unwatchedCount'] as num?)?.toInt() ?? 0,
+    newestAt: _date(json['newestAt']),
+    isSelf: json['isSelf'] as bool? ?? false,
+  );
 }
 
 /// A sticker overlaid on a story — the API's `StoryStickerView`. Positions are fractions of the frame, not
@@ -76,20 +76,25 @@ class StorySticker {
   String? get userId => payload['userId'] as String?;
   String? get handle => payload['handle'] as String?;
   String? get question => payload['question'] as String?;
-  List<String> get options =>
-      (payload['options'] as List<dynamic>? ?? const []).whereType<String>().toList(growable: false);
+  List<String> get options => (payload['options'] as List<dynamic>? ?? const [])
+      .whereType<String>()
+      .toList(growable: false);
 
   /// Free text for the display-only kinds (`HASHTAG`, `LOCATION`, …), whichever field the kind uses.
-  String? get label => (payload['tag'] ?? payload['name'] ?? payload['text']) as String?;
+  String? get label =>
+      (payload['tag'] ?? payload['name'] ?? payload['text']) as String?;
 
   /// A mention draft. Only the id is sent — the server resolves the handle it shows.
-  factory StorySticker.mention({required String userId, double positionX = 0.5, required double positionY}) =>
-      StorySticker(
-        kind: 'MENTION',
-        payload: {'userId': userId},
-        positionX: positionX,
-        positionY: positionY,
-      );
+  factory StorySticker.mention({
+    required String userId,
+    double positionX = 0.5,
+    required double positionY,
+  }) => StorySticker(
+    kind: 'MENTION',
+    payload: {'userId': userId},
+    positionX: positionX,
+    positionY: positionY,
+  );
 
   /// A poll draft, trimmed as the server would. Positioned where the author placed it (`StickerLayout`).
   factory StorySticker.pollDraft({
@@ -97,44 +102,43 @@ class StorySticker {
     required List<String> options,
     double positionX = 0.5,
     double positionY = 0.7,
-  }) =>
-      StorySticker(
-        kind: 'POLL',
-        payload: {
-          'question': question.trim(),
-          'options': options.map((option) => option.trim()).toList(growable: false),
-        },
-        positionX: positionX,
-        positionY: positionY,
-      );
+  }) => StorySticker(
+    kind: 'POLL',
+    payload: {
+      'question': question.trim(),
+      'options': options.map((option) => option.trim()).toList(growable: false),
+    },
+    positionX: positionX,
+    positionY: positionY,
+  );
 
   StorySticker withPoll(StoryPollResults results) => StorySticker(
-        id: id,
-        kind: kind,
-        payload: payload,
-        positionX: positionX,
-        positionY: positionY,
-        poll: results,
-      );
+    id: id,
+    kind: kind,
+    payload: payload,
+    positionX: positionX,
+    positionY: positionY,
+    poll: results,
+  );
 
   factory StorySticker.fromJson(Map<String, dynamic> json) => StorySticker(
-        id: json['id'] as String?,
-        kind: json['kind'] as String? ?? 'MENTION',
-        payload: (json['payload'] as Map<String, dynamic>?) ?? const {},
-        positionX: ((json['positionX'] as num?)?.toDouble() ?? 0.5).clamp(0.0, 1.0),
-        positionY: ((json['positionY'] as num?)?.toDouble() ?? 0.5).clamp(0.0, 1.0),
-        poll: json['poll'] is Map<String, dynamic>
-            ? StoryPollResults.fromJson(json['poll'] as Map<String, dynamic>)
-            : null,
-      );
+    id: json['id'] as String?,
+    kind: json['kind'] as String? ?? 'MENTION',
+    payload: (json['payload'] as Map<String, dynamic>?) ?? const {},
+    positionX: ((json['positionX'] as num?)?.toDouble() ?? 0.5).clamp(0.0, 1.0),
+    positionY: ((json['positionY'] as num?)?.toDouble() ?? 0.5).clamp(0.0, 1.0),
+    poll: json['poll'] is Map<String, dynamic>
+        ? StoryPollResults.fromJson(json['poll'] as Map<String, dynamic>)
+        : null,
+  );
 
   /// The create request's `StickerRequest` shape.
   Map<String, Object?> toJson() => {
-        'kind': kind,
-        'payload': payload,
-        'positionX': positionX,
-        'positionY': positionY,
-      };
+    'kind': kind,
+    'payload': payload,
+    'positionX': positionX,
+    'positionY': positionY,
+  };
 }
 
 /// The rules the create screen checks before sending a sticker set. They mirror the server's
@@ -153,9 +157,16 @@ class StoryStickerRules {
     final q = question.trim();
     if (q.isEmpty || q.runes.length > pollQuestionMax) return false;
     final answers = options.map((option) => option.trim()).toList();
-    if (answers.length < pollOptionsMin || answers.length > pollOptionsMax) return false;
-    if (answers.any((answer) => answer.isEmpty || answer.runes.length > pollOptionMax)) return false;
-    return answers.map((answer) => answer.toLowerCase()).toSet().length == answers.length;
+    if (answers.length < pollOptionsMin || answers.length > pollOptionsMax) {
+      return false;
+    }
+    if (answers.any(
+      (answer) => answer.isEmpty || answer.runes.length > pollOptionMax,
+    )) {
+      return false;
+    }
+    return answers.map((answer) => answer.toLowerCase()).toSet().length ==
+        answers.length;
   }
 
   /// Where the n-th mention sits: stacked from the top, never below the poll's band.
@@ -187,12 +198,17 @@ class StoryPollResults {
   int percentFor(int index) {
     final total = totalVotes ?? 0;
     final list = counts;
-    if (total <= 0 || list == null || index < 0 || index >= list.length) return 0;
+    if (total <= 0 || list == null || index < 0 || index >= list.length) {
+      return 0;
+    }
     return (list[index] * 100 / total).round();
   }
 
-  factory StoryPollResults.fromJson(Map<String, dynamic> json) => StoryPollResults(
-        options: (json['options'] as List<dynamic>? ?? const []).whereType<String>().toList(growable: false),
+  factory StoryPollResults.fromJson(Map<String, dynamic> json) =>
+      StoryPollResults(
+        options: (json['options'] as List<dynamic>? ?? const [])
+            .whereType<String>()
+            .toList(growable: false),
         counts: (json['counts'] as List<dynamic>?)
             ?.map((count) => (count as num?)?.toInt() ?? 0)
             .toList(growable: false),
@@ -256,8 +272,11 @@ class StoryHighlightDetail {
   final StoryHighlight highlight;
   final List<Story> stories;
 
-  factory StoryHighlightDetail.fromJson(Map<String, dynamic> json) => StoryHighlightDetail(
-        highlight: StoryHighlight.fromJson(json['highlight'] as Map<String, dynamic>),
+  factory StoryHighlightDetail.fromJson(Map<String, dynamic> json) =>
+      StoryHighlightDetail(
+        highlight: StoryHighlight.fromJson(
+          json['highlight'] as Map<String, dynamic>,
+        ),
         stories: (json['stories'] as List<dynamic>? ?? const [])
             .whereType<Map<String, dynamic>>()
             .map(Story.fromJson)
@@ -272,7 +291,9 @@ class HighlightOrder {
   /// [ids] with the entry at [from] moved one step by [delta] (−1 earlier, +1 later). Out of range is a no-op.
   static List<String> move(List<String> ids, int from, int delta) {
     final to = from + delta;
-    if (from < 0 || from >= ids.length || to < 0 || to >= ids.length) return List.of(ids);
+    if (from < 0 || from >= ids.length || to < 0 || to >= ids.length) {
+      return List.of(ids);
+    }
     final next = List.of(ids);
     final moved = next.removeAt(from);
     next.insert(to, moved);
@@ -321,6 +342,7 @@ class Story {
   /// colour, so a text story respects light and dark themes.
   final String? background;
   final MediaAsset? media;
+
   /// Mutable so a poll vote can swap in the fresh tally the server returns.
   List<StorySticker> stickers;
   final String audience;
@@ -347,41 +369,43 @@ class Story {
     return const Duration(seconds: 5);
   }
 
-  String get authorTitle => (authorDisplayName != null && authorDisplayName!.isNotEmpty)
+  String get authorTitle =>
+      (authorDisplayName != null && authorDisplayName!.isNotEmpty)
       ? authorDisplayName!
       : (authorHandle != null ? '@$authorHandle' : 'Someone');
 
   factory Story.fromJson(Map<String, dynamic> json) => Story(
-        id: json['id'] as String,
-        authorId: json['authorId'] as String? ?? '',
-        authorHandle: json['authorHandle'] as String?,
-        authorDisplayName: json['authorDisplayName'] as String?,
-        authorAvatarMediaId: json['authorAvatarMediaId'] as String?,
-        kind: json['kind'] as String? ?? 'TEXT',
-        textBody: json['textBody'] as String?,
-        background: json['background'] as String?,
-        media: json['media'] is Map<String, dynamic>
-            ? MediaAsset.fromJson(json['media'] as Map<String, dynamic>)
-            : null,
-        stickers: (json['stickers'] as List<dynamic>? ?? const [])
-            .whereType<Map<String, dynamic>>()
-            .map(StorySticker.fromJson)
-            .toList(growable: false),
-        audience: json['audience'] as String? ?? 'FOLLOWERS',
-        createdAt: _date(json['createdAt']) ?? DateTime.now(),
-        expiresAt: _date(json['expiresAt']),
-        archivedAt: _date(json['archivedAt']),
-        viewCount: (json['viewCount'] as num?)?.toInt() ?? 0,
-        viewerHasViewed: json['viewerHasViewed'] as bool? ?? false,
-        reactionCount: (json['reactionCount'] as num?)?.toInt() ?? 0,
-        viewerReaction: json['viewerReaction'] as String?,
-      );
+    id: json['id'] as String,
+    authorId: json['authorId'] as String? ?? '',
+    authorHandle: json['authorHandle'] as String?,
+    authorDisplayName: json['authorDisplayName'] as String?,
+    authorAvatarMediaId: json['authorAvatarMediaId'] as String?,
+    kind: json['kind'] as String? ?? 'TEXT',
+    textBody: json['textBody'] as String?,
+    background: json['background'] as String?,
+    media: json['media'] is Map<String, dynamic>
+        ? MediaAsset.fromJson(json['media'] as Map<String, dynamic>)
+        : null,
+    stickers: (json['stickers'] as List<dynamic>? ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .map(StorySticker.fromJson)
+        .toList(growable: false),
+    audience: json['audience'] as String? ?? 'FOLLOWERS',
+    createdAt: _date(json['createdAt']) ?? DateTime.now(),
+    expiresAt: _date(json['expiresAt']),
+    archivedAt: _date(json['archivedAt']),
+    viewCount: (json['viewCount'] as num?)?.toInt() ?? 0,
+    viewerHasViewed: json['viewerHasViewed'] as bool? ?? false,
+    reactionCount: (json['reactionCount'] as num?)?.toInt() ?? 0,
+    viewerReaction: json['viewerReaction'] as String?,
+  );
 }
 
 /// Somebody who watched a story, for the author's own viewer list.
 class StoryViewer {
   const StoryViewer({
     required this.userId,
+    required this.completed,
     this.handle,
     this.displayName,
     this.avatarMediaId,
@@ -390,6 +414,7 @@ class StoryViewer {
   });
 
   final String userId;
+  final bool completed;
   final String? handle;
   final String? displayName;
   final String? avatarMediaId;
@@ -401,13 +426,14 @@ class StoryViewer {
       : (handle != null ? '@$handle' : 'Someone');
 
   factory StoryViewer.fromJson(Map<String, dynamic> json) => StoryViewer(
-        userId: json['userId'] as String? ?? '',
-        handle: json['handle'] as String?,
-        displayName: json['displayName'] as String?,
-        avatarMediaId: json['avatarMediaId'] as String?,
-        viewedAt: _date(json['viewedAt']),
-        reaction: json['reaction'] as String?,
-      );
+    userId: json['userId'] as String? ?? '',
+    completed: json['completed'] as bool,
+    handle: json['handle'] as String?,
+    displayName: json['displayName'] as String?,
+    avatarMediaId: json['avatarMediaId'] as String?,
+    viewedAt: _date(json['viewedAt']),
+    reaction: json['reaction'] as String?,
+  );
 }
 
 DateTime? _date(Object? value) =>

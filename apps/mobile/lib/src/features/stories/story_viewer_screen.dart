@@ -8,6 +8,7 @@ import 'package:video_player/video_player.dart';
 import '../../core/api_exception.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/media.dart';
+import '../../models/cursor_page.dart';
 import '../../models/story.dart';
 import '../../services/services.dart';
 import '../../services/session_controller.dart';
@@ -87,6 +88,8 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
   late final int _scopeSession;
   late final int _scopeCredential;
   ValueNotifier<bool>? _reportRetired;
+  ValueNotifier<bool>? _viewersRetired;
+  final _viewerRedraws = <ValueNotifier<bool>>{};
   Timer? _reportExpiry;
   bool _reportBusy = false;
   StreamSubscription<void>? _scopeEpoch;
@@ -115,6 +118,7 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
     if (_ownsScope || _retired || !mounted) return;
     _retired = true;
     _retireReport();
+    _retireViewers();
     _loadGeneration++;
     _progress.stop();
     setState(() {
@@ -181,6 +185,7 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
         oldWidget.storyId != widget.storyId ||
         oldWidget.highlightId != widget.highlightId) {
       _retireReport();
+      _retireViewers();
       _loadGeneration++;
       _progress.stop();
       _stories = const [];
@@ -207,6 +212,20 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
     if (signal != null && !signal.value) signal.value = true;
   }
 
+  void _retireViewers() {
+    final signal = _viewersRetired;
+    // Retire callbacks synchronously. The sheet lives in a different overlay
+    // subtree, so redraw after the current frame even on a route reuse build.
+    _viewersRetired = null;
+    if (signal != null && !signal.value) {
+      _viewerRedraws.add(signal);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_viewerRedraws.remove(signal)) signal.value = true;
+      });
+      WidgetsBinding.instance.ensureVisualUpdate();
+    }
+  }
+
   @override
   void dispose() {
     _services.session.removeListener(_retireIfScopeChanged);
@@ -214,6 +233,7 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
     _lifecycle.dispose();
     _videoClock.stop();
     _retireReport();
+    _retireViewers();
     _progress.dispose();
     super.dispose();
   }
@@ -221,6 +241,7 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
   Future<void> _load() async {
     if (!_ownsScope) return;
     _retireReport();
+    _retireViewers();
     final generation = ++_loadGeneration;
     _progress.stop();
     bool current() => _ownsScope && generation == _loadGeneration;
@@ -492,6 +513,7 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
   void _advance() {
     if (!_ownsScope || _stories.isEmpty) return;
     _retireReport();
+    _retireViewers();
     if (_index + 1 >= _stories.length) {
       if (context.canPop()) {
         context.pop();
@@ -507,6 +529,7 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
   void _back() {
     if (!_ownsScope || _stories.isEmpty) return;
     _retireReport();
+    _retireViewers();
     if (_index == 0) {
       _progress.value = 0;
       _syncClock();
@@ -587,73 +610,60 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
 
   Future<void> _showViewers(Story story) async {
     final scope = SensitiveActionScope(_services);
-    if (!_ownsStory(story) || story.authorId != _scopeOwner || !scope.current) {
+    if (!_ownsStory(story) ||
+        story.authorId != _scopeOwner ||
+        !scope.current ||
+        _viewersRetired != null) {
       return;
     }
+    final signal = ValueNotifier(false);
+    _viewersRetired = signal;
+    bool current() =>
+        mounted &&
+        _ownsStory(story) &&
+        scope.current &&
+        identical(_viewersRetired, signal) &&
+        !signal.value;
     _setOverlayPaused(story, true);
     try {
-      final viewers = await _services.stories.viewers(story.id);
-      if (!mounted || !_ownsStory(story) || !scope.current) return;
+      final initial = await _services.stories.viewersPage(story.id);
+      if (!mounted || !current()) return;
       final l10n = L10n.of(context);
+      final unavailable = SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(Space.x32),
+          child: Text(l10n.storyUnavailableBody),
+        ),
+      );
       await showModalBottomSheet<void>(
         context: context,
         builder: (context) => ScopedSensitiveContent(
           scope: scope,
-          retired: SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.all(Space.x32),
-              child: Text(l10n.storyUnavailableBody),
+          retired: unavailable,
+          child: ValueListenableBuilder<bool>(
+            valueListenable: signal,
+            builder: (_, retired, child) =>
+                retired || !current() ? unavailable : child!,
+            child: _StoryViewersList(
+              initial: initial,
+              current: current,
+              load: (cursor) =>
+                  _services.stories.viewersPage(story.id, cursor: cursor),
             ),
-          ),
-          child: SafeArea(
-            child: viewers.isEmpty
-                ? Padding(
-                    padding: const EdgeInsets.all(Space.x32),
-                    child: Text(
-                      l10n.storiesNoViewers,
-                      textAlign: TextAlign.center,
-                    ),
-                  )
-                : ListView(
-                    shrinkWrap: true,
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.all(Space.x16),
-                        child: Text(
-                          l10n.storyViewerViewCount(viewers.length),
-                          style: Theme.of(context).textTheme.titleMedium,
-                        ),
-                      ),
-                      for (final viewer in viewers)
-                        ListTile(
-                          leading: Avatar(
-                            label: viewer.title,
-                            seed: viewer.userId,
-                            size: 36,
-                          ),
-                          title: Text(
-                            viewer.title,
-                            style: const TextStyle(fontSize: 14),
-                          ),
-                          subtitle: Text(
-                            relativeTime(viewer.viewedAt),
-                            style: TextStyle(
-                              color: context.colors.textMuted,
-                              fontSize: 12,
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
           ),
         ),
       );
     } catch (error) {
-      if (mounted && _ownsStory(story) && scope.current) {
+      if (mounted && current()) {
         showMessage(context, describeError(error), isError: true);
       }
     } finally {
-      if (mounted && _ownsStory(story)) _setOverlayPaused(story, false);
+      if (identical(_viewersRetired, signal)) {
+        _viewersRetired = null;
+        if (mounted && _ownsStory(story)) _setOverlayPaused(story, false);
+      }
+      _viewerRedraws.remove(signal);
+      signal.dispose();
     }
   }
 
@@ -1111,4 +1121,120 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
   /// Palette tokens from mobile and `#RRGGBB` from the web — see [storyBackground].
   static Color _backgroundFor(BuildContext context, String? token) =>
       storyBackground(context, token);
+}
+
+/// The already-open viewer sheet follows only the selected story's continuation.
+class _StoryViewersList extends StatefulWidget {
+  const _StoryViewersList({
+    required this.initial,
+    required this.current,
+    required this.load,
+  });
+  final CursorPage<StoryViewer> initial;
+  final bool Function() current;
+  final Future<CursorPage<StoryViewer>> Function(String?) load;
+
+  @override
+  State<_StoryViewersList> createState() => _StoryViewersListState();
+}
+
+class _StoryViewersListState extends State<_StoryViewersList> {
+  late List<StoryViewer> _rows = widget.initial.items;
+  late String? _next = widget.initial.nextCursor;
+  final _consumed = <String>{};
+  bool _loading = false, _failed = false;
+
+  Future<void> _load({bool restart = false}) async {
+    final cursor = restart ? null : _next;
+    if (!widget.current() || _loading || (!restart && cursor == null)) return;
+    setState(() => _loading = true);
+    try {
+      final page = await widget.load(cursor);
+      if (!mounted || !widget.current()) return;
+      final ids = _rows.map((row) => row.userId).toSet();
+      if (!restart &&
+          ((page.nextCursor != null && _consumed.contains(page.nextCursor)) ||
+              page.items.any((row) => ids.contains(row.userId)))) {
+        throw const FormatException('Invalid story viewer continuation');
+      }
+      setState(() {
+        if (restart) {
+          _consumed.clear();
+          _rows = page.items;
+        } else {
+          _consumed.add(cursor!);
+          _rows = List.unmodifiable([..._rows, ...page.items]);
+        }
+        _next = page.nextCursor;
+        _failed = false;
+      });
+    } catch (_) {
+      if (mounted && widget.current()) {
+        setState(() {
+          _rows = const [];
+          _next = null;
+          _consumed.clear();
+          _failed = true;
+        });
+      }
+    } finally {
+      if (mounted && widget.current()) setState(() => _loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = L10n.of(context);
+    return SafeArea(
+      child: ListView(
+        shrinkWrap: true,
+        children: [
+          if (!_failed)
+            Padding(
+              padding: const EdgeInsets.all(Space.x16),
+              child: Text(
+                l.storyViewerLoadedCount(_rows.length),
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
+          if (_rows.isEmpty && _next == null && !_failed)
+            Padding(
+              padding: const EdgeInsets.all(Space.x16),
+              child: Text(l.storiesNoViewers, textAlign: TextAlign.center),
+            ),
+          for (final viewer in _rows)
+            ListTile(
+              leading: Avatar(
+                label: viewer.title,
+                seed: viewer.userId,
+                size: 36,
+              ),
+              title: Text(viewer.title, style: const TextStyle(fontSize: 14)),
+              subtitle: Text(
+                '${relativeTime(viewer.viewedAt)} · ${viewer.completed ? l.storyViewerCompleted : l.storyViewerIncomplete}',
+                style: TextStyle(color: context.colors.textMuted, fontSize: 12),
+              ),
+            ),
+          if (_loading)
+            const LoadingState()
+          else if (_failed)
+            Padding(
+              padding: const EdgeInsets.all(Space.x16),
+              child: OutlinedButton(
+                onPressed: () => _load(restart: true),
+                child: Text(l.storyViewerReloadViewers),
+              ),
+            )
+          else if (_next != null)
+            Padding(
+              padding: const EdgeInsets.all(Space.x16),
+              child: OutlinedButton(
+                onPressed: _load,
+                child: Text(l.storyViewerLoadMore),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
 }
