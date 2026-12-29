@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { checkedFollowerSeries } from './follower-receipt';
+import { checkedFollowerSeries, selectedFollowerWindow } from './follower-receipt';
 import type { FollowerSeriesDay } from '@/lib/types';
 const from = '2026-12-01',
   to = '2026-12-30';
@@ -75,3 +75,11 @@ it.each([
 ])('malformed dates, count arithmetic or invented total cannot render %j', (raw) =>
   expect(checkedFollowerSeries(raw)).toBeNull(),
 );
+
+it('only supports explicit singular period options and defaults to 30', () => {
+  expect(selectedFollowerWindow(undefined)).toBe(30);
+  expect(selectedFollowerWindow('7')).toBe(7);
+  expect(selectedFollowerWindow('30')).toBe(30);
+  expect(selectedFollowerWindow('90')).toBe(90);
+  for (const raw of ['', '01', '91', ['7'], 7]) expect(selectedFollowerWindow(raw)).toBeNull();
+});

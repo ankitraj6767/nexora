@@ -1,6 +1,13 @@
 import type { CreatorFollowerSeries, FollowerSeriesDay } from '@/lib/types';
 const DAY = 86_400_000;
 export const FOLLOWER_WINDOW = 30;
+export const FOLLOWER_WINDOWS = [7, 30, 90] as const;
+export type FollowerWindow = (typeof FOLLOWER_WINDOWS)[number];
+
+export function selectedFollowerWindow(raw: unknown): FollowerWindow | null {
+  if (raw === undefined) return FOLLOWER_WINDOW;
+  return FOLLOWER_WINDOWS.find((window) => String(window) === raw) ?? null;
+}
 function object(raw: unknown): Record<string, unknown> | null {
   return raw && typeof raw === 'object' && !Array.isArray(raw)
     ? (raw as Record<string, unknown>)
@@ -15,7 +22,10 @@ function date(raw: unknown): raw is string {
   return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === raw;
 }
 /** The service walks newest-first from the live count. Once it cannot reconstruct a total, every earlier total is absent. */
-export function checkedFollowerSeries(raw: unknown): CreatorFollowerSeries | null {
+export function checkedFollowerSeries(
+  raw: unknown,
+  window: FollowerWindow = FOLLOWER_WINDOW,
+): CreatorFollowerSeries | null {
   const r = object(raw);
   if (
     !r ||
@@ -23,11 +33,11 @@ export function checkedFollowerSeries(raw: unknown): CreatorFollowerSeries | nul
     !date(r.to) ||
     !count(r.followers) ||
     !Array.isArray(r.days) ||
-    r.days.length !== FOLLOWER_WINDOW
+    r.days.length !== window
   )
     return null;
   const from = Date.parse(r.from);
-  if (Date.parse(r.to) - from !== (FOLLOWER_WINDOW - 1) * DAY) return null;
+  if (Date.parse(r.to) - from !== (window - 1) * DAY) return null;
   const days: FollowerSeriesDay[] = [];
   let gains = 0,
     losses = 0;

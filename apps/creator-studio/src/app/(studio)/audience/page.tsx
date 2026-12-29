@@ -1,7 +1,12 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { api, ApiError, redirectUnauthenticated } from '@/lib/api';
-import { checkedFollowerSeries, FOLLOWER_WINDOW } from './follower-receipt';
+import {
+  checkedFollowerSeries,
+  FOLLOWER_WINDOW,
+  FOLLOWER_WINDOWS,
+  selectedFollowerWindow,
+} from './follower-receipt';
 import { compactCount, exactCount, shortDate } from '@/lib/format';
 import {
   AccessNotice,
@@ -38,7 +43,12 @@ function signedCount(value: number): string {
  * links to; a cross-page time series would need a demographics join the platform deliberately does not offer.
  */
 
-export default async function AudiencePage() {
+export default async function AudiencePage({
+  searchParams,
+}: {
+  searchParams: Promise<{ days?: string | string[] }>;
+}) {
+  const days = selectedFollowerWindow((await searchParams).days);
   const own = await readOwnScope();
   const pageList =
     own.status === 'ready' ? await readManagedPages(own.value.actor) : { status: own.status };
@@ -53,13 +63,14 @@ export default async function AudiencePage() {
   const personalFollowers = own.status === 'ready' ? own.value.followers : null;
   let series: CreatorFollowerSeries | null = null,
     seriesDenied = own.status === 'denied';
-  if (own.status === 'ready') {
+  if (own.status === 'ready' && days !== null) {
     try {
       series = checkedFollowerSeries(
-        await api<unknown>(`/api/v1/creators/me/followers/series?days=${FOLLOWER_WINDOW}`, {
+        await api<unknown>(`/api/v1/creators/me/followers/series?days=${days}`, {
           expectedStatus: 200,
           cache: 'no-store',
         }),
+        days,
       );
     } catch (error) {
       if (error instanceof ApiError && error.isUnauthenticated) await redirectUnauthenticated();
@@ -91,7 +102,31 @@ export default async function AudiencePage() {
         follower relationships, not unique people.
       </p>
 
-      {series ? (
+      {own.status === 'ready' ? (
+        <form action="/audience" method="get" className="mb-12 flex flex-wrap items-end gap-8">
+          <label className="flex flex-col gap-4 text-sm">
+            Profile follower growth period (UTC)
+            <select name="days" defaultValue={String(days ?? FOLLOWER_WINDOW)} className="nx-input">
+              {FOLLOWER_WINDOWS.map((window) => (
+                <option key={window} value={window}>
+                  Last {window} days
+                </option>
+              ))}
+            </select>
+          </label>
+          <button type="submit" className="nx-btn-secondary">
+            Apply period
+          </button>
+        </form>
+      ) : null}
+      {own.status === 'ready' && days === null ? (
+        <div className="mb-24">
+          <ErrorNote message="Choose a supported follower growth period." />
+          <Link href="/audience" className="nx-btn-secondary">
+            Return to last 30 days
+          </Link>
+        </div>
+      ) : series ? (
         <FollowerGrowth series={series} />
       ) : (
         <div className="mb-24">

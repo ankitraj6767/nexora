@@ -41,6 +41,7 @@ async function render(
   raw: unknown,
   pageList: unknown = { status: 'ready', value: [] },
   own: unknown = { status: 'ready', value: { actor: owner, followers: 3 } },
+  days?: string | string[],
 ) {
   const api = vi.fn((_path: string, _options: unknown) => {
     return raw instanceof Error ? Promise.reject(raw) : Promise.resolve(raw);
@@ -85,7 +86,10 @@ async function render(
     if (!(n in deps)) throw Error(n);
     return deps[n];
   });
-  return { api, html: renderToStaticMarkup(await out.default()) };
+  return {
+    api,
+    html: renderToStaticMarkup(await out.default({ searchParams: Promise.resolve({ days }) })),
+  };
 }
 it('valid own native200 30-day series verifies real zero and retains independently loaded profile', async () => {
   const { api, html } = await render(valid);
@@ -172,3 +176,41 @@ it('native ready page exact counts aggregate, denied and unavailable do not rend
     );
   }
 });
+
+it.each([7, 90] as const)(
+  'reads exact selected %i-day period and keeps other totals independent',
+  async (period) => {
+    const end = Date.parse(valid.to);
+    const points = Array.from({ length: period }, (_, i) => ({
+      ...valid.days[0],
+      date: new Date(end - (period - 1 - i) * 86_400_000).toISOString().slice(0, 10),
+    }));
+    const series = { ...valid, from: points[0]?.date, days: points };
+    const result = await render(series, undefined, undefined, String(period));
+    expect(result.api).toHaveBeenCalledExactlyOnceWith(
+      `/api/v1/creators/me/followers/series?days=${period}`,
+      {
+        expectedStatus: 200,
+        cache: 'no-store',
+      },
+    );
+    expect(result.html).toContain(`value="${period}" selected=""`);
+    expect(result.html).toContain('Followers now: 3');
+    expect(result.html).toContain('Profile followers: 3');
+    expect(result.html).toContain('by UTC day');
+    const stale = await render(valid, undefined, undefined, String(period));
+    expect(stale.html).toContain('Profile follower growth could not be confirmed right now.');
+    expect(stale.html).not.toContain('Gained: 0');
+  },
+);
+it.each(['0', '31', '', ['7', '90']])(
+  'invalid period never requests growth or hides independently confirmed figures: %j',
+  async (days) => {
+    const result = await render(valid, undefined, undefined, days);
+    expect(result.api).not.toHaveBeenCalled();
+    expect(result.html).toContain('Choose a supported follower growth period.');
+    expect(result.html).toContain('Return to last 30 days');
+    expect(result.html).toContain('Profile followers: 3');
+    expect(result.html).not.toContain('Gained: 0');
+  },
+);
