@@ -2483,5 +2483,10 @@
   "reportHistoryUnknownStatus": "समीक्षा स्थिति उपलब्ध नहीं",
   "reportHistoryWithdrawn": "वापस ली गई",
   "reportHistoryUnknownReason": "कारण उपलब्ध नहीं",
-  "storyArchiveViewStory": "स्टोरी देखें"
+  "storyArchiveViewStory": "स्टोरी देखें",
+  "followedHashtagsTitle": "फ़ॉलो किए गए हैशटैग",
+  "followedHashtagsSubtitle": "आपके फ़ॉलो किए गए विषय देखें और प्रबंधित करें",
+  "followedHashtagsEmptyTitle": "कोई फ़ॉलो किया गया हैशटैग नहीं",
+  "followedHashtagsEmptyBody": "आपके फ़ॉलो किए गए टैग यहाँ दिखाई देंगे। प्रबंधित करने के लिए टैग खोलें।",
+  "followedHashtagsUnavailable": "फ़ॉलो किए गए हैशटैग उपलब्ध नहीं हैं।"
 }

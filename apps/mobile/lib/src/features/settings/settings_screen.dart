@@ -159,6 +159,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
             route: '/settings/interests',
           ),
           _Row(
+            icon: Icons.tag,
+            label: l10n.followedHashtagsTitle,
+            subtitle: l10n.followedHashtagsSubtitle,
+            route: '/settings/followed-hashtags',
+          ),
+          _Row(
             icon: Icons.person_add_alt_1_outlined,
             label: l10n.invitesTitle,
             subtitle: l10n.invitesRowSubtitle(Brand.name),

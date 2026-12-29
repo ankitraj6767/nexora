@@ -4575,5 +4575,10 @@
   "reportHistoryUnknownStatus": "Review status unavailable",
   "reportHistoryWithdrawn": "Withdrawn",
   "reportHistoryUnknownReason": "Reason unavailable",
-  "storyArchiveViewStory": "View story"
+  "storyArchiveViewStory": "View story",
+  "followedHashtagsTitle": "Followed hashtags",
+  "followedHashtagsSubtitle": "Browse and manage topics you follow",
+  "followedHashtagsEmptyTitle": "No followed hashtags",
+  "followedHashtagsEmptyBody": "Tags you follow will appear here. Open a tag to manage it.",
+  "followedHashtagsUnavailable": "Followed hashtags are unavailable."
 }

@@ -66,6 +66,7 @@ import 'features/settings/delete_account_screen.dart';
 import 'features/settings/interaction_limits_screen.dart';
 import 'features/settings/language_region_screen.dart';
 import 'features/settings/invites_screen.dart';
+import 'features/settings/followed_hashtags_screen.dart';
 import 'features/settings/muted_words_screen.dart';
 import 'features/settings/own_list_screen.dart';
 import 'features/settings/notification_settings_screen.dart';
@@ -644,6 +645,10 @@ GoRouter buildRouter(Services services) {
           GoRoute(
             path: 'interests',
             builder: (context, state) => const InterestsScreen(),
+          ),
+          GoRoute(
+            path: 'followed-hashtags',
+            builder: (context, state) => const FollowedHashtagsScreen(),
           ),
           GoRoute(
             path: 'username',

@@ -1563,14 +1563,48 @@ class PostService {
     String? cursor,
     int limit = 50,
   }) async {
-    final json = await _api.get(
-      '/api/v1/users/me/hashtags',
-      query: {'cursor': cursor, 'limit': limit},
-    );
-    if (json is Map<String, dynamic>) {
-      return CursorPage.fromJson(json, (row) => row['tag'] as String? ?? '');
+    if (limit < 1 || limit > 100 || (cursor != null && cursor.trim().isEmpty)) {
+      throw const FormatException('Invalid followed hashtags window');
     }
-    return const CursorPage(items: []);
+    var complete = false;
+    final query = Uri(
+      queryParameters: {'limit': '$limit', 'cursor': ?cursor},
+    ).query;
+    final raw = await _api.readExactSession(
+      '/api/v1/users/me/hashtags?$query',
+      fresh: true,
+      onHeaders: (h) => complete = _wholeDiscussionJson(h),
+    );
+    if (!complete ||
+        raw is! Map<String, dynamic> ||
+        raw['items'] is! List ||
+        (raw['items'] as List).length > limit ||
+        !raw.containsKey('nextCursor') ||
+        !raw.containsKey('totalCount') ||
+        raw['totalCount'] != null) {
+      throw const FormatException('Unconfirmed followed hashtags page');
+    }
+    final next = raw['nextCursor'];
+    if (next != null &&
+        (next is! String || next.trim().isEmpty || next == cursor)) {
+      throw const FormatException('Invalid followed hashtags continuation');
+    }
+    final tags = <String>[], seen = <String>{};
+    for (final row in raw['items'] as List) {
+      if (row is! Map<String, dynamic> ||
+          row['tag'] is! String ||
+          canonicalHashtag(row['tag'] as String) != row['tag'] ||
+          !seen.add(row['tag'] as String) ||
+          row['followedAt'] is! String ||
+          DateTime.tryParse(row['followedAt'] as String) == null) {
+        throw const FormatException('Unconfirmed followed hashtag');
+      }
+      tags.add(row['tag'] as String);
+    }
+    return CursorPage(
+      items: List.unmodifiable(tags),
+      nextCursor: next as String?,
+    );
   }
 
   /// Current signed-in header. Unknown is never false or a zero count.

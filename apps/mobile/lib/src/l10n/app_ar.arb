@@ -2482,5 +2482,10 @@
   "reportHistoryUnknownStatus": "حالة المراجعة غير متاحة",
   "reportHistoryWithdrawn": "تم السحب",
   "reportHistoryUnknownReason": "السبب غير متاح",
-  "storyArchiveViewStory": "عرض القصة"
+  "storyArchiveViewStory": "عرض القصة",
+  "followedHashtagsTitle": "الوسوم المتابَعة",
+  "followedHashtagsSubtitle": "تصفح المواضيع التي تتابعها وأدِرها",
+  "followedHashtagsEmptyTitle": "لا توجد وسوم متابَعة",
+  "followedHashtagsEmptyBody": "ستظهر هنا الوسوم التي تتابعها. افتح وسمًا لإدارته.",
+  "followedHashtagsUnavailable": "الوسوم المتابَعة غير متاحة."
 }
