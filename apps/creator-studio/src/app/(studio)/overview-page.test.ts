@@ -46,6 +46,7 @@ async function render(
   pages: unknown = { items: [] },
   insights: Record<string, unknown> = {},
   engagement: unknown = { status: 'denied' },
+  dashboards: Record<string, unknown> = {},
 ) {
   const api = vi.fn((path: string, _options: unknown) => {
     let result: unknown;
@@ -64,7 +65,9 @@ async function render(
     },
     '@/lib/api': {
       api,
-      apiOrForbidden: vi.fn().mockResolvedValue(null),
+      apiOrForbidden: vi.fn((path: string) =>
+        Promise.resolve(dashboards[path.split('days=')[1] ?? ''] ?? null),
+      ),
       ApiError,
       redirectUnauthenticated: () => {
         throw Error('AUTH');
@@ -151,4 +154,44 @@ it('overview preserves verified chart and distinguishes forbidden from unavailab
   expect(unavailable.html).not.toContain('Verified daily engagement chart');
   const ready = await render([], undefined, {}, { status: 'ready', series: { days: [] } });
   expect(ready.html).toContain('Verified daily engagement chart');
+});
+
+it('renders native interactions-per-impression above 100%, genuine zero and no impressions distinctly', async () => {
+  const dashboard = (
+    reactions: number,
+    comments: number,
+    shares: number,
+    impressions: number,
+    engagementRate?: number,
+  ) => ({
+    pages: [
+      {
+        pageId: a,
+        slug: 'fixture',
+        name: 'Fixture page',
+        category: 'BUSINESS',
+        state: 'PUBLISHED',
+        verified: false,
+        followerCount: 4,
+        role: 'ADMIN',
+        canPublish: true,
+        performance: { posts: 1, reactions, comments, shares, impressions, engagementRate },
+      },
+    ],
+    totals: { posts: 1, reactions, comments, shares, impressions, engagementRate },
+  });
+  const { html } = await render([], undefined, {}, undefined, {
+    '7': dashboard(2, 1, 0, 2, 1.5),
+    '30': dashboard(0, 0, 0, 1, 0),
+    '90': dashboard(0, 0, 0, 0),
+  });
+  expect(html).toContain('Interactions per 100 impressions');
+  expect(html).toContain('150.0%');
+  expect(html).toContain('0.0%');
+  expect(html).toContain('No impressions');
+  expect(html).not.toContain('>100.0%<');
+  expect(html).toContain('current totals, not interactions that happened only during the window');
+  const malformed = await render([], undefined, {}, undefined, { '7': dashboard(2, 1, 0, 2, 1) });
+  expect(malformed.html).toContain('Not available');
+  expect(malformed.html).not.toContain('>100.0%<');
 });

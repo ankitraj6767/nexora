@@ -87,3 +87,29 @@ export function alignedPageGains(
   }
   return { covered: aligned.length, points };
 }
+
+/** Native PagePerformance.Totals counts interactions per impression, not a bounded viewer fraction. */
+export function pageEngagementRate(raw: unknown): string {
+  const totals = object(raw);
+  if (
+    !totals ||
+    !count(totals.reactions) ||
+    !count(totals.comments) ||
+    !count(totals.shares) ||
+    !count(totals.impressions)
+  )
+    return 'Not available';
+  const interactions = totals.reactions + totals.comments + totals.shares;
+  if (!Number.isSafeInteger(interactions)) return 'Not available';
+  if (totals.impressions === 0)
+    return totals.engagementRate == null ? 'No impressions' : 'Not available';
+  const rate = totals.engagementRate;
+  if (
+    typeof rate !== 'number' ||
+    !Number.isFinite(rate) ||
+    rate < 0 ||
+    rate !== interactions / totals.impressions
+  )
+    return 'Not available';
+  return `${(rate * 100).toFixed(1)}%`;
+}

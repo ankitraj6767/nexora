@@ -1,5 +1,10 @@
 import { expect, it } from 'vitest';
-import { alignedPageGains, checkedManagedPages, checkedRecentEngagement } from './overview-receipt';
+import {
+  alignedPageGains,
+  checkedManagedPages,
+  checkedRecentEngagement,
+  pageEngagementRate,
+} from './overview-receipt';
 import type { PageInsights } from '@/lib/types';
 const viewer = '00000000-0000-4000-8000-000000000001';
 const pageA = '00000000-0000-4000-8000-000000000002';
@@ -89,4 +94,28 @@ it('only same UTC window is aggregated, latest window selected if fanout crosses
   expect(
     alignedPageGains([insight(pageA, 1, Number.MAX_SAFE_INTEGER), insight(pageB, 1, 1)]),
   ).toBeNull();
+});
+
+it('page engagement rates require coherent exact native counts, never clamp or invent a zero', () => {
+  const base = { reactions: 2, comments: 1, shares: 0, impressions: 2, engagementRate: 1.5 };
+  expect(pageEngagementRate(base)).toBe('150.0%');
+  expect(pageEngagementRate({ ...base, reactions: 0, comments: 0, engagementRate: 0 })).toBe(
+    '0.0%',
+  );
+  expect(pageEngagementRate({ ...base, impressions: 0, engagementRate: null })).toBe(
+    'No impressions',
+  );
+  expect(pageEngagementRate({ ...base, impressions: 0, engagementRate: undefined })).toBe(
+    'No impressions',
+  );
+  for (const invalid of [
+    null,
+    { ...base, engagementRate: 1 },
+    { ...base, engagementRate: NaN },
+    { ...base, engagementRate: -1 },
+    { ...base, impressions: 0, engagementRate: 0 },
+    { ...base, reactions: Number.MAX_SAFE_INTEGER },
+    { ...base, impressions: -2 },
+  ])
+    expect(pageEngagementRate(invalid)).toBe('Not available');
 });

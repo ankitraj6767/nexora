@@ -1,8 +1,13 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { api, apiOrForbidden, ApiError, redirectUnauthenticated } from '@/lib/api';
-import { compactCount, exactCount, percent, shortDate } from '@/lib/format';
-import { checkedRecentEngagement, checkedManagedPages, alignedPageGains } from './overview-receipt';
+import { compactCount, exactCount, shortDate } from '@/lib/format';
+import {
+  checkedRecentEngagement,
+  checkedManagedPages,
+  alignedPageGains,
+  pageEngagementRate,
+} from './overview-receipt';
 import { checkedPageInsights } from './pages/[pageId]/insights/insights-receipt';
 import { MANAGED_PAGE_LIMIT } from '@/lib/audience-summary';
 import { AccessNotice, ErrorNote, PageHeader, StatTile, VerifiedBadge } from '@/components/ui';
@@ -203,12 +208,12 @@ export default async function OverviewPage() {
       {hasDashboard ? (
         <>
           <h2 className="mb-12 text-sm font-semibold uppercase tracking-wide text-text-muted">
-            Page engagement over time
+            Page post engagement by publication window
           </h2>
           <div className="nx-card mb-24 overflow-x-auto">
             <table className="nx-table">
               <caption className="sr-only">
-                Page engagement across the pages returned for each of the last 7, 30 and 90 day
+                Page engagement totals for posts published in each of the last 7, 30 and 90 UTC day
                 windows
               </caption>
               <thead>
@@ -220,7 +225,7 @@ export default async function OverviewPage() {
                   <th scope="col">Comments</th>
                   <th scope="col">Shares</th>
                   <th scope="col">Impressions</th>
-                  <th scope="col">Engagement rate</th>
+                  <th scope="col">Interactions per 100 impressions</th>
                 </tr>
               </thead>
               <tbody>
@@ -237,8 +242,8 @@ export default async function OverviewPage() {
                         <td className="nx-num">{exactCount(dashboard.totals.comments)}</td>
                         <td className="nx-num">{exactCount(dashboard.totals.shares)}</td>
                         <td className="nx-num">{exactCount(dashboard.totals.impressions)}</td>
-                        {/* Absent means nothing was seen — not that nobody engaged. "—", never 0%. */}
-                        <td className="nx-num">{percent(dashboard.totals.engagementRate)}</td>
+                        {/* Native no-impression denominator is distinct from a confirmed zero rate. */}
+                        <td className="nx-num">{pageEngagementRate(dashboard.totals)}</td>
                       </>
                     ) : (
                       <td colSpan={7} className="text-text-muted">
@@ -251,9 +256,11 @@ export default async function OverviewPage() {
             </table>
           </div>
           <p className="-mt-12 mb-24 text-xs text-text-subtle">
-            Each window covers the pages returned by its dashboard response (up to 25). Impressions
-            are reconciled rather than counted exactly; the engagement rate is blank when nothing
-            was seen.
+            Each UTC window covers live posts published during that window on the pages returned (up
+            to 25). These are their current totals, not interactions that happened only during the
+            window. Impressions are reconciled rather than exact. The rate counts reactions,
+            comments and shares together per 100 impressions; it can exceed 100% and is not the
+            share of viewers who engaged. No impressions means no rate.
           </p>
         </>
       ) : null}
