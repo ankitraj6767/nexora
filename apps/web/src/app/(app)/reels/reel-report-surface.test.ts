@@ -3,6 +3,7 @@ import { compileFunction } from 'node:vm';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 import type { ShortVideoView } from '@/lib/types';
+import { normaliseTag, tagPath } from '@/lib/hashtags';
 
 const author = '11111111-1111-4111-8111-111111111111';
 const viewer = '22222222-2222-4222-8222-222222222222';
@@ -37,13 +38,20 @@ const code = ts.transpileModule(readFileSync(new URL('./ReelCard.tsx', import.me
   },
 }).outputText;
 
-function render(viewerId?: string) {
-  const reports: unknown[] = [];
+function render(viewerId?: string, hashtags: string[] = []) {
+  const reports: unknown[] = [],
+    links: unknown[] = [],
+    spans: unknown[] = [];
+  function linkMarker() {
+    return null;
+  }
   function reportMarker() {
     return null;
   }
   const jsx = (type: unknown, props: unknown) => {
     if (type === reportMarker) reports.push(props);
+    if (type === linkMarker) links.push(props);
+    if (type === 'span') spans.push(props);
     return { type, props };
   };
   const deps: Record<string, unknown> = {
@@ -53,7 +61,8 @@ function render(viewerId?: string) {
       useState: (initial: unknown) => [initial, vi.fn()],
     },
     'react/jsx-runtime': { jsx, jsxs: jsx },
-    'next/link': {},
+    'next/link': { default: linkMarker },
+    '@/lib/hashtags': { normaliseTag, tagPath },
     './ReelComments': {},
     '@/lib/format': { compactCount: String, relativeTime: String },
     '../Avatar': {},
@@ -72,12 +81,12 @@ function render(viewerId?: string) {
     if (!(key in deps)) throw Error('Unexpected reel fixture dependency ' + key);
     return deps[key];
   });
-  exports.ReelCard({ video: fixture, viewerId, reportOptions: [reason] });
-  return reports;
+  exports.ReelCard({ video: { ...fixture, hashtags }, viewerId, reportOptions: [reason] });
+  return { reports, links, spans };
 }
 
 it('offers current non-own viewers exact visible reel ID (not companion post ID), and never own or unidentified viewers', () => {
-  expect(render(viewer)).toEqual([
+  expect(render(viewer).reports).toEqual([
     {
       targetType: 'SHORT_VIDEO',
       targetId: reel,
@@ -88,6 +97,29 @@ it('offers current non-own viewers exact visible reel ID (not companion post ID)
       compact: true,
     },
   ]);
-  expect(render(author)).toEqual([]);
-  expect(render()).toEqual([]);
+  expect(render(author).reports).toEqual([]);
+  expect(render().reports).toEqual([]);
+});
+
+it('native canonical reel hashtags link to the same existing route, including attached Hindi marks', () => {
+  const { links, spans } = render(viewer, ['cycling', 'नमस्ते', '2026', 'bad tag', 'Cycling']);
+  expect(links).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ href: '/tags/cycling', children: ['#', 'cycling'] }),
+      expect.objectContaining({
+        href: `/tags/${encodeURIComponent('नमस्ते')}`,
+        children: ['#', 'नमस्ते'],
+      }),
+      expect.objectContaining({ href: `/p/${post}` }),
+    ]),
+  );
+  expect(
+    links.filter(
+      (entry) =>
+        typeof (entry as { href?: unknown }).href === 'string' &&
+        (entry as { href: string }).href.startsWith('/tags/'),
+    ),
+  ).toHaveLength(2);
+  for (const tag of ['2026', 'bad tag', 'Cycling'])
+    expect(spans).toContainEqual(expect.objectContaining({ children: ['#', tag] }));
 });

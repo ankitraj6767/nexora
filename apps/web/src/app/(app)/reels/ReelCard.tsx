@@ -12,6 +12,7 @@ import { ReportDialog } from '../ReportDialog';
 import { recordWatch, type WatchEvent } from '../shortvideo-actions';
 import { VideoPlayer } from '../VideoPlayer';
 import { useT } from '@/i18n/client';
+import { normaliseTag, tagPath } from '@/lib/hashtags';
 
 /**
  * One short video in the reels surface.
@@ -124,9 +125,19 @@ export function ReelCard({
 
         {video.hashtags.length > 0 ? (
           <p className="mt-8 flex flex-wrap gap-6 text-xs text-accent-text">
-            {video.hashtags.map((tag) => (
-              <span key={tag}>#{tag}</span>
-            ))}
+            {video.hashtags.map((tag, index) =>
+              normaliseTag(tag) === tag ? (
+                <Link
+                  key={`${tag}:${index}`}
+                  href={tagPath(tag)}
+                  className="nx-focusable rounded-sm hover:underline"
+                >
+                  #{tag}
+                </Link>
+              ) : (
+                <span key={`${tag}:${index}`}>#{tag}</span>
+              ),
+            )}
           </p>
         ) : null}
 
