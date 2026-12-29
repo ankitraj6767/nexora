@@ -1305,6 +1305,14 @@
       }
     }
   },
+  "discoverTrendingTransparency": "Rising hashtags, measured by distinct authors of public posts, not post counts or searches.",
+  "discoverTrendingUnavailable": "Trending is unavailable right now.",
+  "discoverTrendingNotReady": "Trending has not been calculated yet.",
+  "discoverTrendingEmpty": "No rising hashtags were returned in the latest calculation.",
+  "discoverTrendingComputedAt": "Calculated {date}, {time} (local time)",
+  "discoverTrendingAuthors": "{count, plural, =1{1 author} other{{count} authors}}",
+  "@discoverTrendingComputedAt": {"placeholders": {"date": {"type": "String"}, "time": {"type": "String"}}},
+  "@discoverTrendingAuthors": {"placeholders": {"count": {"type": "int"}}},
   "discoverTrending": "Trending",
   "discoverPeople": "People you may know",
   "discoverNotInterested": "Not interested",

@@ -40,6 +40,7 @@ class PagedListView<T> extends StatefulWidget {
     this.emptyIcon = Icons.inbox_outlined,
     this.emptyAction,
     this.header,
+    this.scrollHeader = false,
     this.separator,
     this.pageSize = 20,
     this.controller,
@@ -65,6 +66,10 @@ class PagedListView<T> extends StatefulWidget {
   /// Pinned above the list and shown even when the list is empty, so a tray or a filter row does not
   /// disappear exactly when the user needs it to get out of an empty state.
   final Widget? header;
+
+  /// Opt in when the header itself can exceed a small viewport. It then
+  /// scrolls with the list rather than consuming all available height.
+  final bool scrollHeader;
 
   final Widget? separator;
   final int pageSize;
@@ -295,9 +300,93 @@ class PagedListViewState<T> extends State<PagedListView<T>> {
     setState(() => _items.insert(0, item));
   }
 
+  Widget _scrollableHeader(Widget header) {
+    final separator = widget.separator;
+    final lastIndex = _items.length * (separator == null ? 1 : 2);
+    final slivers = <Widget>[
+      SliverToBoxAdapter(child: header),
+      if (_loadingFirst && _items.isEmpty)
+        const SliverFillRemaining(child: SkeletonFeed())
+      else if (_firstError != null && _items.isEmpty)
+        SliverFillRemaining(
+          hasScrollBody: false,
+          child: ErrorStateView(error: _firstError!, onRetry: _loadFirst),
+        )
+      else if (_items.isEmpty &&
+          _hasMore &&
+          widget.emptyContinuationLabel != null)
+        SliverToBoxAdapter(
+          child: _loadingMore || _pageError != null
+              ? _paginationFooter()
+              : Center(
+                  child: TextButton(
+                    onPressed: _loadMore,
+                    child: Text(widget.emptyContinuationLabel!),
+                  ),
+                ),
+        )
+      else if (_items.isEmpty)
+        SliverFillRemaining(
+          hasScrollBody: false,
+          child: EmptyStateView(
+            title: widget.emptyTitle,
+            message: widget.emptyMessage,
+            icon: widget.emptyIcon,
+            action: widget.emptyAction,
+          ),
+        )
+      else
+        SliverPadding(
+          padding: widget.padding ?? EdgeInsets.zero,
+          sliver: SliverList.builder(
+            itemCount: lastIndex + 1,
+            itemBuilder: (context, index) {
+              if (index == lastIndex) {
+                if (widget.emptyContinuationLabel != null &&
+                    _hasMore &&
+                    !_loadingMore &&
+                    _pageError == null) {
+                  return Center(
+                    child: TextButton(
+                      onPressed: _loadMore,
+                      child: Text(widget.emptyContinuationLabel!),
+                    ),
+                  );
+                }
+                return _paginationFooter();
+              }
+              if (separator != null) {
+                if (index.isOdd) return separator;
+                final itemIndex = index ~/ 2;
+                return widget.itemBuilder(
+                  context,
+                  _items[itemIndex],
+                  itemIndex,
+                );
+              }
+              return widget.itemBuilder(context, _items[index], index);
+            },
+          ),
+        ),
+    ];
+    final scroll = CustomScrollView(
+      controller: _scrollController,
+      physics: widget.physics ?? const AlwaysScrollableScrollPhysics(),
+      slivers: slivers,
+    );
+    if (_loadingFirst && _items.isEmpty ||
+        _firstError != null && _items.isEmpty) {
+      return scroll;
+    }
+    return RefreshIndicator(onRefresh: refresh, child: scroll);
+  }
+
   @override
   Widget build(BuildContext context) {
     final header = widget.header;
+    if (widget.scrollHeader && header != null) {
+      return _scrollableHeader(header);
+    }
 
     if (_loadingFirst && _items.isEmpty) {
       return Column(

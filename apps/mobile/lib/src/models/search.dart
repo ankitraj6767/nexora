@@ -53,12 +53,14 @@ class SearchResult {
     final kind = (json['kind'] ?? json['type'] ?? 'USER') as String;
     // The projections differ per kind, so the title is resolved from whichever field that kind
     // populates rather than requiring the server to duplicate a `title` onto all of them.
-    final title = (json['title'] ??
-            json['displayName'] ??
-            json['name'] ??
-            (json['hashtag'] != null ? '#${json['hashtag']}' : null) ??
-            json['handle'] ??
-            '') as String;
+    final title =
+        (json['title'] ??
+                json['displayName'] ??
+                json['name'] ??
+                (json['hashtag'] != null ? '#${json['hashtag']}' : null) ??
+                json['handle'] ??
+                '')
+            as String;
     return SearchResult(
       kind: kind,
       id: (json['id'] ?? json['userId'] ?? json['targetId'] ?? '') as String,
@@ -88,7 +90,12 @@ class SearchResult {
 /// Dates are calendar days. The server reads each as a UTC day and treats [until] as including that whole day,
 /// which is what somebody choosing "until 3 March" in a date picker means.
 class SearchPostFilters {
-  const SearchPostFilters({this.since, this.until, this.hasMedia, this.recent = false});
+  const SearchPostFilters({
+    this.since,
+    this.until,
+    this.hasMedia,
+    this.recent = false,
+  });
 
   /// Earliest day, inclusive. Only the date part is sent.
   final DateTime? since;
@@ -105,16 +112,30 @@ class SearchPostFilters {
 
   static const none = SearchPostFilters();
 
-  bool get isActive => since != null || until != null || hasMedia != null || recent;
+  bool get isActive =>
+      since != null || until != null || hasMedia != null || recent;
 
   SearchPostFilters withDates(DateTime? since, DateTime? until) =>
-      SearchPostFilters(since: since, until: until, hasMedia: hasMedia, recent: recent);
+      SearchPostFilters(
+        since: since,
+        until: until,
+        hasMedia: hasMedia,
+        recent: recent,
+      );
 
-  SearchPostFilters withMedia(bool? hasMedia) =>
-      SearchPostFilters(since: since, until: until, hasMedia: hasMedia, recent: recent);
+  SearchPostFilters withMedia(bool? hasMedia) => SearchPostFilters(
+    since: since,
+    until: until,
+    hasMedia: hasMedia,
+    recent: recent,
+  );
 
-  SearchPostFilters withRecent(bool recent) =>
-      SearchPostFilters(since: since, until: until, hasMedia: hasMedia, recent: recent);
+  SearchPostFilters withRecent(bool recent) => SearchPostFilters(
+    since: since,
+    until: until,
+    hasMedia: hasMedia,
+    recent: recent,
+  );
 
   /// Query parameters for the request; nulls are omitted by the API client.
   ///
@@ -163,14 +184,14 @@ class SearchResponse {
   final String? nextCursor;
 
   factory SearchResponse.fromJson(Map<String, dynamic> json) => SearchResponse(
-        results: (json['results'] as List<dynamic>? ?? const [])
-            .whereType<Map<String, dynamic>>()
-            .map(SearchResult.fromJson)
-            .toList(growable: false),
-        degraded: json['degraded'] as bool? ?? false,
-        hasMore: json['hasMore'] as bool? ?? false,
-        nextCursor: json['nextCursor'] as String?,
-      );
+    results: (json['results'] as List<dynamic>? ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .map(SearchResult.fromJson)
+        .toList(growable: false),
+    degraded: json['degraded'] as bool? ?? false,
+    hasMore: json['hasMore'] as bool? ?? false,
+    nextCursor: json['nextCursor'] as String?,
+  );
 }
 
 /// A trending term.
@@ -179,17 +200,29 @@ class SearchResponse {
 /// queries, because the query log is hashed and carries no actor. So gaming the list costs accounts
 /// rather than effort.
 class TrendingTerm {
-  const TrendingTerm({required this.term, required this.volume, this.computedAt});
+  const TrendingTerm({
+    required this.term,
+    required this.volume,
+    this.computedAt,
+  });
 
   final String term;
   final int volume;
   final DateTime? computedAt;
 
   factory TrendingTerm.fromJson(Map<String, dynamic> json) => TrendingTerm(
-        term: json['term'] as String? ?? '',
-        volume: (json['volume'] as num?)?.toInt() ?? 0,
-        computedAt: _date(json['computedAt']),
-      );
+    term: json['term'] as String? ?? '',
+    volume: (json['volume'] as num?)?.toInt() ?? 0,
+    computedAt: _date(json['computedAt']),
+  );
+}
+
+/// The aggregate trending snapshot, including whether a computation exists.
+class TrendingSnapshot {
+  const TrendingSnapshot({required this.terms, required this.computedAt});
+
+  final List<TrendingTerm> terms;
+  final DateTime? computedAt;
 }
 
 /// A recommendation candidate — the API's `RecommendationView`.
@@ -224,9 +257,13 @@ class Recommendation {
       case 'MUTUAL_FRIENDS':
         return n == 1 ? '1 mutual friend' : '$n mutual friends';
       case 'MUTUAL_FOLLOWS':
-        return n == 1 ? 'Followed by 1 person you follow' : 'Followed by $n people you follow';
+        return n == 1
+            ? 'Followed by 1 person you follow'
+            : 'Followed by $n people you follow';
       case 'SHARED_COMMUNITY':
-        return n == 1 ? 'In 1 community you are in' : 'In $n communities you are in';
+        return n == 1
+            ? 'In 1 community you are in'
+            : 'In $n communities you are in';
       case 'SHARED_INTEREST':
         return 'Shares your interests';
       case 'POPULAR_NEARBY':
@@ -239,13 +276,13 @@ class Recommendation {
   }
 
   factory Recommendation.fromJson(Map<String, dynamic> json) => Recommendation(
-        domain: json['domain'] as String? ?? 'PEOPLE',
-        candidateId: json['candidateId'] as String? ?? '',
-        score: (json['score'] as num?)?.toDouble() ?? 0,
-        reasonCode: json['reasonCode'] as String?,
-        reasonDetail: (json['reasonDetail'] as num?)?.toInt(),
-        explainable: json['explainable'] as bool? ?? false,
-      );
+    domain: json['domain'] as String? ?? 'PEOPLE',
+    candidateId: json['candidateId'] as String? ?? '',
+    score: (json['score'] as num?)?.toDouble() ?? 0,
+    reasonCode: json['reasonCode'] as String?,
+    reasonDetail: (json['reasonDetail'] as num?)?.toInt(),
+    explainable: json['explainable'] as bool? ?? false,
+  );
 }
 
 DateTime? _date(Object? value) =>

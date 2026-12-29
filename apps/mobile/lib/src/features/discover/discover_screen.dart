@@ -46,8 +46,12 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   final List<ValueNotifier<bool>> _oldSignals = [];
   StreamSubscription<void>? _credentials;
 
-  String? get _actor => _services.api.hasSession && _services.session.isValidated &&
-      _services.session.status == AuthStatus.signedIn ? _services.session.profileCacheOwner : null;
+  String? get _actor =>
+      _services.api.hasSession &&
+          _services.session.isValidated &&
+          _services.session.status == AuthStatus.signedIn
+      ? _services.session.profileCacheOwner
+      : null;
 
   @override
   void initState() {
@@ -62,7 +66,8 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
 
   void _sync() {
     if (!mounted) return;
-    final owner = _actor, epoch = _services.api.credentialEpoch,
+    final owner = _actor,
+        epoch = _services.api.credentialEpoch,
         session = _services.api.sessionGeneration;
     if (owner == _owner && epoch == _epoch && session == _session) return;
     _retired.value = true;
@@ -84,18 +89,29 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     _credentials?.cancel();
     _retired.value = true;
     _retired.dispose();
-    for (final signal in _oldSignals) { signal.dispose(); }
+    for (final signal in _oldSignals) {
+      signal.dispose();
+    }
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
-    final owner = _owner, epoch = _epoch, session = _session,
-        generation = _generation, signal = _retired, key = _listKey;
-    bool current() => mounted && owner != null && owner == _actor &&
-        owner == _owner && epoch == _services.api.credentialEpoch &&
-        session == _services.api.sessionGeneration && generation == _generation;
+    final owner = _owner,
+        epoch = _epoch,
+        session = _session,
+        generation = _generation,
+        signal = _retired,
+        key = _listKey;
+    bool current() =>
+        mounted &&
+        owner != null &&
+        owner == _actor &&
+        owner == _owner &&
+        epoch == _services.api.credentialEpoch &&
+        session == _services.api.sessionGeneration &&
+        generation == _generation;
 
     return Scaffold(
       appBar: AppBar(
@@ -108,34 +124,58 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
           ),
         ],
       ),
-      body: !current() ? const SizedBox.shrink() : PagedListView<Post>(
-        key: key,
-        header: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [_DiscoverHeader(key:_headerKey), const _RecommendedPostsHeading()],
-        ),
-        loader: (cursor) async {
-          if (!current()) throw StateError('Discover scope retired');
-          final before = cursor is DateTime ? cursor : null;
-          final page = await _services.feed.discover(before: before, limit:20);
-          if (!current()) throw StateError('Discover scope retired');
-          return PageResult(page.items, nextCursor:page.nextCursor);
-        },
-        emptyContinuationLabel: l10n.ownListLoadMore,
-        emptyTitle: l10n.discoverRecommendedEmptyTitle,
-        emptyMessage: l10n.discoverRecommendedEmptyBody,
-        emptyIcon: Icons.explore_outlined,
-        itemBuilder: (context, post, index) => !current() ? const SizedBox.shrink() : PostCard(
-          key: ValueKey(post.id),
-          post: post,
-          privateScopeCurrent: current,
-          privateScopeRetired: signal,
-          onChanged: () {},
-          onRemoved: () { if (current()) key.currentState?.removeWhere((item) => item.id == post.id); },
-          onEdited: (post) { if (current()) key.currentState?.replaceWhere((item) => item.id == post.id,post); },
-        ),
-      ),
+      body: !current()
+          ? const SizedBox.shrink()
+          : PagedListView<Post>(
+              key: key,
+              scrollHeader: true,
+              header: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _DiscoverHeader(key: _headerKey),
+                  const _RecommendedPostsHeading(),
+                ],
+              ),
+              loader: (cursor) async {
+                if (!current()) throw StateError('Discover scope retired');
+                final before = cursor is DateTime ? cursor : null;
+                final page = await _services.feed.discover(
+                  before: before,
+                  limit: 20,
+                );
+                if (!current()) throw StateError('Discover scope retired');
+                return PageResult(page.items, nextCursor: page.nextCursor);
+              },
+              emptyContinuationLabel: l10n.ownListLoadMore,
+              emptyTitle: l10n.discoverRecommendedEmptyTitle,
+              emptyMessage: l10n.discoverRecommendedEmptyBody,
+              emptyIcon: Icons.explore_outlined,
+              itemBuilder: (context, post, index) => !current()
+                  ? const SizedBox.shrink()
+                  : PostCard(
+                      key: ValueKey(post.id),
+                      post: post,
+                      privateScopeCurrent: current,
+                      privateScopeRetired: signal,
+                      onChanged: () {},
+                      onRemoved: () {
+                        if (current()) {
+                          key.currentState?.removeWhere(
+                            (item) => item.id == post.id,
+                          );
+                        }
+                      },
+                      onEdited: (post) {
+                        if (current()) {
+                          key.currentState?.replaceWhere(
+                            (item) => item.id == post.id,
+                            post,
+                          );
+                        }
+                      },
+                    ),
+            ),
     );
   }
 }
@@ -148,7 +188,8 @@ class _DiscoverHeader extends StatefulWidget {
 }
 
 class _DiscoverHeaderState extends State<_DiscoverHeader> {
-  List<TrendingTerm> _trending = const [];
+  TrendingSnapshot? _trending;
+  bool _trendingRefreshing = false;
   List<Recommendation> _people = const [];
   Map<String, UserSummary> _profiles = const {};
   List<Community> _communities = const [];
@@ -162,22 +203,31 @@ class _DiscoverHeaderState extends State<_DiscoverHeader> {
   int _loadSequence = 0;
   StreamSubscription<void>? _credentials;
 
-  bool get _ownsScope => _scopeOwner != null &&
+  bool get _ownsScope =>
+      _scopeOwner != null &&
       _scopeOwner == _services.session.profileCacheOwner &&
       _scopeSession == _services.api.sessionGeneration &&
       _scopeEpoch == _services.api.credentialEpoch &&
-      _services.session.isValidated && _services.api.hasSession;
+      _services.session.isValidated &&
+      _services.api.hasSession;
 
   void _syncScope() {
     final owner = _services.session.profileCacheOwner;
-    final session = _services.api.sessionGeneration, epoch = _services.api.credentialEpoch;
-    if (!mounted || (owner == _scopeOwner && session == _scopeSession && epoch == _scopeEpoch)) return;
+    final session = _services.api.sessionGeneration,
+        epoch = _services.api.credentialEpoch;
+    if (!mounted ||
+        (owner == _scopeOwner &&
+            session == _scopeSession &&
+            epoch == _scopeEpoch)) {
+      return;
+    }
     _scopeOwner = owner;
     _scopeSession = session;
     _scopeEpoch = epoch;
     _loadSequence++;
     setState(() {
-      _trending = const [];
+      _trending = null;
+      _trendingRefreshing = false;
       _people = const [];
       _profiles = const {};
       _communities = const [];
@@ -198,7 +248,9 @@ class _DiscoverHeaderState extends State<_DiscoverHeader> {
     _scopeSession = _services.api.sessionGeneration;
     _scopeEpoch = _services.api.credentialEpoch;
     _services.session.addListener(_syncScope);
-    _credentials = _services.api.credentialEpochChanges.listen((_) => _syncScope());
+    _credentials = _services.api.credentialEpochChanges.listen(
+      (_) => _syncScope(),
+    );
     _load();
   }
 
@@ -216,9 +268,11 @@ class _DiscoverHeaderState extends State<_DiscoverHeader> {
     final services = _services;
     // Both fail soft: this is a header above a working list, so an error here hides the section rather
     // than replacing content the user can already use.
-    final trending = await services.discovery.trending(limit: 8).catchError((_) => <TrendingTerm>[]);
+    final trending = await _readTrending();
     if (!current()) return;
-    final people = await services.discovery.currentPeople(limit: 10).catchError((_) => <Recommendation>[]);
+    final people = await services.discovery
+        .currentPeople(limit: 10)
+        .catchError((_) => <Recommendation>[]);
     if (!current()) return;
     final profiles = people.isEmpty
         ? <String, UserSummary>{}
@@ -236,21 +290,49 @@ class _DiscoverHeaderState extends State<_DiscoverHeader> {
     });
   }
 
+  Future<TrendingSnapshot?> _readTrending() async {
+    try {
+      return await _services.discovery.trendingSnapshot();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _retryTrending() async {
+    if (!_ownsScope || _trendingRefreshing) return;
+    final sequence = _loadSequence;
+    setState(() => _trendingRefreshing = true);
+    final snapshot = await _readTrending();
+    if (!mounted || !_ownsScope || sequence != _loadSequence) return;
+    setState(() {
+      _trending = snapshot;
+      _trendingRefreshing = false;
+    });
+  }
+
   /// Communities recommended for the viewer, falling back to the public directory when the recommender has none
   /// yet (a new account). Each candidate is re-read through `GET /communities/{id}`, which applies the viewer's
   /// visibility; one that is refused is dropped rather than shown by id. Communities the viewer already belongs
   /// to are not suggestions.
-  Future<List<Community>> _suggestedCommunities(Services services, bool Function() current) async {
+  Future<List<Community>> _suggestedCommunities(
+    Services services,
+    bool Function() current,
+  ) async {
     const shown = 4;
-    final recommended =
-        await services.discovery.communities(limit: shown).catchError((_) => <Recommendation>[]);
+    final recommended = await services.discovery
+        .communities(limit: shown)
+        .catchError((_) => <Recommendation>[]);
     if (!current()) return const [];
     List<Community> found;
     if (recommended.isNotEmpty) {
-      final loaded = await Future.wait(recommended.map((r) => services.communities
-          .byId(r.candidateId)
-          .then<Community?>((community) => community)
-          .catchError((_) => null)));
+      final loaded = await Future.wait(
+        recommended.map(
+          (r) => services.communities
+              .byId(r.candidateId)
+              .then<Community?>((community) => community)
+              .catchError((_) => null),
+        ),
+      );
       found = loaded.whereType<Community>().toList();
     } else {
       found = await services.communities
@@ -258,60 +340,101 @@ class _DiscoverHeaderState extends State<_DiscoverHeader> {
           .then((page) => page.items)
           .catchError((_) => <Community>[]);
     }
-    return found.where((community) => community.viewerRole == null).take(shown).toList();
+    return found
+        .where((community) => community.viewerRole == null)
+        .take(shown)
+        .toList();
   }
 
   Future<void> _follow(Recommendation recommendation) async {
-    if (!_ownsScope || _followBusy.contains(recommendation.candidateId) ||
-        _dismissBusy.contains(recommendation.candidateId) || _dismissReview.contains(recommendation.candidateId) ||
-        _dismissRefreshing || !_people.contains(recommendation)) {
+    if (!_ownsScope ||
+        _followBusy.contains(recommendation.candidateId) ||
+        _dismissBusy.contains(recommendation.candidateId) ||
+        _dismissReview.contains(recommendation.candidateId) ||
+        _dismissRefreshing ||
+        !_people.contains(recommendation)) {
       return;
     }
     final owner = _scopeOwner;
     final session = _scopeSession, epoch = _scopeEpoch;
-    bool current() => mounted && _ownsScope && owner == _scopeOwner && session == _scopeSession && epoch == _scopeEpoch;
+    bool current() =>
+        mounted &&
+        _ownsScope &&
+        owner == _scopeOwner &&
+        session == _scopeSession &&
+        epoch == _scopeEpoch;
     final words = L10n.of(context);
     setState(() => _followBusy.add(recommendation.candidateId));
     try {
       final outcome = await _services.social.follow(recommendation.candidateId);
       if (!mounted || !current()) return;
       if (outcome == FollowOutcome.following) {
-        _services.analytics.record('follow_created', properties: {
-          'targetUserId': recommendation.candidateId,
-          'source': 'suggestion',
-        });
+        _services.analytics.record(
+          'follow_created',
+          properties: {
+            'targetUserId': recommendation.candidateId,
+            'source': 'suggestion',
+          },
+        );
       }
-      setState(() => _people = _people.where((r) => r.candidateId != recommendation.candidateId).toList());
-      showMessage(context, outcome == FollowOutcome.following ? words.actionFollowing : words.profileRequestSent);
+      setState(
+        () => _people = _people
+            .where((r) => r.candidateId != recommendation.candidateId)
+            .toList(),
+      );
+      showMessage(
+        context,
+        outcome == FollowOutcome.following
+            ? words.actionFollowing
+            : words.profileRequestSent,
+      );
       // Ranking feedback is independent of the confirmed follow receipt.
       if (!current()) return;
-      await _services.discovery.acceptRecommendation(
-        domain: recommendation.domain,
-        candidateId: recommendation.candidateId,
-      ).catchError((_) {});
+      await _services.discovery
+          .acceptRecommendation(
+            domain: recommendation.domain,
+            candidateId: recommendation.candidateId,
+          )
+          .catchError((_) {});
     } catch (error) {
-      if (mounted && current()) showMessage(context, describeError(error), isError: true);
+      if (mounted && current()) {
+        showMessage(context, describeError(error), isError: true);
+      }
     } finally {
-      if (current()) setState(() => _followBusy.remove(recommendation.candidateId));
+      if (current()) {
+        setState(() => _followBusy.remove(recommendation.candidateId));
+      }
     }
   }
 
   Future<void> _dismiss(Recommendation recommendation) async {
     final id = recommendation.candidateId;
-    if (!_ownsScope || recommendation.domain!='PEOPLE' || !_people.contains(recommendation) ||
-        _followBusy.contains(id) || _dismissBusy.contains(id) || _dismissReview.contains(id) ||
+    if (!_ownsScope ||
+        recommendation.domain != 'PEOPLE' ||
+        !_people.contains(recommendation) ||
+        _followBusy.contains(id) ||
+        _dismissBusy.contains(id) ||
+        _dismissReview.contains(id) ||
         _dismissRefreshing) {
       return;
     }
     final owner = _scopeOwner, session = _scopeSession, epoch = _scopeEpoch;
-    bool current() => mounted && _ownsScope && owner==_scopeOwner && session==_scopeSession &&
-        epoch==_scopeEpoch && _people.contains(recommendation);
+    bool current() =>
+        mounted &&
+        _ownsScope &&
+        owner == _scopeOwner &&
+        session == _scopeSession &&
+        epoch == _scopeEpoch &&
+        _people.contains(recommendation);
     setState(() => _dismissBusy.add(id));
     try {
-      await _services.discovery.dismissRecommendation(domain:recommendation.domain,candidateId:id);
+      await _services.discovery.dismissRecommendation(
+        domain: recommendation.domain,
+        candidateId: id,
+      );
       if (!current()) return;
       setState(() {
-        _people = _people.where((r) => !identical(r,recommendation)).toList();
+        _people = _people.where((r) => !identical(r, recommendation)).toList();
         _dismissBusy.remove(id);
       });
     } catch (_) {
@@ -327,16 +450,28 @@ class _DiscoverHeaderState extends State<_DiscoverHeader> {
   /// This deliberately fetches current suggestions (not a dismissal status).
   /// Absence from the new set is never presented as confirmation of the old action.
   Future<void> _refreshSuggestions() async {
-    if (!_ownsScope || _dismissRefreshing || _dismissBusy.isNotEmpty || _followBusy.isNotEmpty) return;
+    if (!_ownsScope ||
+        _dismissRefreshing ||
+        _dismissBusy.isNotEmpty ||
+        _followBusy.isNotEmpty) {
+      return;
+    }
     final owner = _scopeOwner, session = _scopeSession, epoch = _scopeEpoch;
-    bool current() => mounted && _ownsScope && owner==_scopeOwner &&
-        session==_scopeSession && epoch==_scopeEpoch;
+    bool current() =>
+        mounted &&
+        _ownsScope &&
+        owner == _scopeOwner &&
+        session == _scopeSession &&
+        epoch == _scopeEpoch;
     setState(() => _dismissRefreshing = true);
     try {
-      final people = await _services.discovery.currentPeople(limit:10);
+      final people = await _services.discovery.currentPeople(limit: 10);
       if (!current()) return;
-      final profiles = people.isEmpty ? <String,UserSummary>{} :
-          await _services.profiles.summaries(people.map((r)=>r.candidateId));
+      final profiles = people.isEmpty
+          ? <String, UserSummary>{}
+          : await _services.profiles.summaries(
+              people.map((r) => r.candidateId),
+            );
       if (!current()) return;
       setState(() {
         _people = people;
@@ -344,7 +479,13 @@ class _DiscoverHeaderState extends State<_DiscoverHeader> {
         _dismissReview.clear();
       });
     } catch (_) {
-      if (mounted && current()) showMessage(context,L10n.of(context).discoverRefreshSuggestionsFailed,isError:true);
+      if (mounted && current()) {
+        showMessage(
+          context,
+          L10n.of(context).discoverRefreshSuggestionsFailed,
+          isError: true,
+        );
+      }
     } finally {
       if (current()) setState(() => _dismissRefreshing = false);
     }
@@ -355,7 +496,7 @@ class _DiscoverHeaderState extends State<_DiscoverHeader> {
     final l10n = L10n.of(context);
     final colors = context.colors;
     if (!_ownsScope || !_loaded) return const SizedBox.shrink();
-    if (_trending.isEmpty && _people.isEmpty && _communities.isEmpty) return const SizedBox.shrink();
+    final trending = _trending;
 
     return Container(
       decoration: BoxDecoration(
@@ -366,43 +507,86 @@ class _DiscoverHeaderState extends State<_DiscoverHeader> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (_trending.isNotEmpty) ...[
-            _SectionLabel(l10n.discoverTrending),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: Space.x12),
-              child: Wrap(
-                spacing: Space.x6,
-                runSpacing: Space.x6,
-                children: [
-                  for (final term in _trending)
-                    ActionChip(
-                      label: Text('#${term.term}', style: const TextStyle(fontSize: 12)),
-                      onPressed: () => context.push(hashtagRoute(term.term)),
-                      side: BorderSide(color: colors.border),
-                      backgroundColor: colors.surface,
-                      visualDensity: VisualDensity.compact,
+          _SectionLabel(l10n.discoverTrending),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: Space.x12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(l10n.discoverTrendingTransparency),
+                if (_trendingRefreshing)
+                  const LinearProgressIndicator()
+                else if (trending == null) ...[
+                  Text(l10n.discoverTrendingUnavailable),
+                  TextButton(
+                    onPressed: _retryTrending,
+                    child: Text(l10n.actionRetry),
+                  ),
+                ] else if (trending.computedAt == null)
+                  Text(l10n.discoverTrendingNotReady)
+                else ...[
+                  Text(
+                    l10n.discoverTrendingComputedAt(
+                      MaterialLocalizations.of(
+                        context,
+                      ).formatShortDate(trending.computedAt!.toLocal()),
+                      MaterialLocalizations.of(context).formatTimeOfDay(
+                        TimeOfDay.fromDateTime(trending.computedAt!.toLocal()),
+                      ),
+                    ),
+                  ),
+                  if (trending.terms.isEmpty)
+                    Text(l10n.discoverTrendingEmpty)
+                  else
+                    Wrap(
+                      spacing: Space.x6,
+                      runSpacing: Space.x6,
+                      children: [
+                        for (final term in trending.terms)
+                          ActionChip(
+                            label: Text(
+                              '#${term.term} · ${l10n.discoverTrendingAuthors(term.volume)}',
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                            onPressed: () =>
+                                context.push(hashtagRoute(term.term)),
+                            side: BorderSide(color: colors.border),
+                            backgroundColor: colors.surface,
+                            visualDensity: VisualDensity.compact,
+                          ),
+                      ],
                     ),
                 ],
-              ),
+              ],
             ),
-            const SizedBox(height: Space.x8),
-          ],
+          ),
+          const SizedBox(height: Space.x8),
           if (_dismissReview.isNotEmpty)
             NoticeBanner(
-              message:l10n.discoverDismissUnconfirmed,
-              icon:Icons.info_outline,tone:NoticeTone.warning,
-              actionLabel:_dismissRefreshing || _dismissBusy.isNotEmpty || _followBusy.isNotEmpty
-                  ? null : l10n.discoverRefreshSuggestions,
-              onAction:_refreshSuggestions,
+              message: l10n.discoverDismissUnconfirmed,
+              icon: Icons.info_outline,
+              tone: NoticeTone.warning,
+              actionLabel:
+                  _dismissRefreshing ||
+                      _dismissBusy.isNotEmpty ||
+                      _followBusy.isNotEmpty
+                  ? null
+                  : l10n.discoverRefreshSuggestions,
+              onAction: _refreshSuggestions,
             ),
           if (_people.isNotEmpty) ...[
             _SectionLabel(l10n.discoverPeople),
             SizedBox(
               // Allow the actual card's name, two-line explanation and
               // accessible button to fit, including enlarged text.
-              height: 192 + (MediaQuery.textScalerOf(context).scale(13) +
-                  2 * MediaQuery.textScalerOf(context).scale(11) +
-                  MediaQuery.textScalerOf(context).scale(12) - 47).clamp(0.0, 160.0) * 1.5,
+              height:
+                  192 +
+                  (MediaQuery.textScalerOf(context).scale(13) +
+                              2 * MediaQuery.textScalerOf(context).scale(11) +
+                              MediaQuery.textScalerOf(context).scale(12) -
+                              47)
+                          .clamp(0.0, 160.0) *
+                      1.5,
               child: ListView.builder(
                 scrollDirection: Axis.horizontal,
                 padding: const EdgeInsets.symmetric(horizontal: Space.x12),
@@ -414,15 +598,21 @@ class _DiscoverHeaderState extends State<_DiscoverHeader> {
                   // correct: rendering a card labelled with a raw UUID would be worse than one fewer
                   // suggestion.
                   if (profile == null) return const SizedBox.shrink();
-                  final unavailable = _dismissBusy.contains(recommendation.candidateId) ||
+                  final unavailable =
+                      _dismissBusy.contains(recommendation.candidateId) ||
                       _dismissReview.contains(recommendation.candidateId) ||
-                      _followBusy.contains(recommendation.candidateId) || _dismissRefreshing;
+                      _followBusy.contains(recommendation.candidateId) ||
+                      _dismissRefreshing;
                   return _PersonCard(
                     key: ValueKey(recommendation.candidateId),
                     profile: profile,
                     reason: recommendation.reason,
-                    onFollow: unavailable ? null : () => _follow(recommendation),
-                    onDismiss: unavailable ? null : () => _dismiss(recommendation),
+                    onFollow: unavailable
+                        ? null
+                        : () => _follow(recommendation),
+                    onDismiss: unavailable
+                        ? null
+                        : () => _dismiss(recommendation),
                   );
                 },
               ),
@@ -438,13 +628,25 @@ class _DiscoverHeaderState extends State<_DiscoverHeader> {
                   width: 40,
                   height: 40,
                   alignment: Alignment.center,
-                  decoration: BoxDecoration(color: colors.surfaceSunken, shape: BoxShape.circle),
-                  child: Icon(Icons.groups_outlined, size: 19, color: colors.textMuted),
+                  decoration: BoxDecoration(
+                    color: colors.surfaceSunken,
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(
+                    Icons.groups_outlined,
+                    size: 19,
+                    color: colors.textMuted,
+                  ),
                 ),
-                title: Text(community.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                title: Text(
+                  community.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
                 subtitle: Text(
                   l10n.discoverCommunityMembers(community.memberCount),
                   style: TextStyle(color: colors.textMuted, fontSize: 12),
@@ -473,7 +675,12 @@ class _SectionLabel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsetsDirectional.fromSTEB(Space.x16, Space.x16, Space.x16, Space.x8),
+      padding: const EdgeInsetsDirectional.fromSTEB(
+        Space.x16,
+        Space.x16,
+        Space.x16,
+        Space.x8,
+      ),
       child: Text(
         label,
         style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
@@ -495,7 +702,12 @@ class _RecommendedPostsHeading extends StatelessWidget {
     return Semantics(
       container: true,
       child: Padding(
-        padding: const EdgeInsetsDirectional.fromSTEB(Space.x16, Space.x16, Space.x16, Space.x8),
+        padding: const EdgeInsetsDirectional.fromSTEB(
+          Space.x16,
+          Space.x16,
+          Space.x16,
+          Space.x8,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -503,7 +715,10 @@ class _RecommendedPostsHeading extends StatelessWidget {
               header: true,
               child: Text(
                 l10n.discoverRecommendedPosts,
-                style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+                style: const TextStyle(
+                  fontWeight: FontWeight.w600,
+                  fontSize: 14,
+                ),
               ),
             ),
             const SizedBox(height: Space.x4),
@@ -537,7 +752,10 @@ class _PersonCard extends StatelessWidget {
     final l10n = L10n.of(context);
     final colors = context.colors;
     return Container(
-      width: 156 + (MediaQuery.textScalerOf(context).scale(13) - 13).clamp(0.0, 32.0) * 2,
+      width:
+          156 +
+          (MediaQuery.textScalerOf(context).scale(13) - 13).clamp(0.0, 32.0) *
+              2,
       margin: const EdgeInsetsDirectional.only(end: Space.x8),
       padding: const EdgeInsets.all(Space.x12),
       decoration: BoxDecoration(
@@ -547,28 +765,37 @@ class _PersonCard extends StatelessWidget {
       child: Column(
         children: [
           SizedBox(
-            width:double.infinity,height:48,
-            child:Stack(
-              alignment:Alignment.center,
+            width: double.infinity,
+            height: 48,
+            child: Stack(
+              alignment: Alignment.center,
               children: [
-              GestureDetector(
-                onTap: () => context.push('/u/${profile.handle ?? profile.userId}'),
-                child: Avatar(label: profile.title, seed: profile.userId, size: 44),
-              ),
-              PositionedDirectional(
-                end: 0,
-                top: 0,
-                child: IconButton(
-                  onPressed: onDismiss,
-                  icon: const Icon(Icons.close),
-                  iconSize: 14,
-                  visualDensity: VisualDensity.compact,
-                  constraints:const BoxConstraints(minWidth:48,minHeight:48),
-                  tooltip: l10n.discoverNotInterested,
-                  color: colors.textSubtle,
+                GestureDetector(
+                  onTap: () =>
+                      context.push('/u/${profile.handle ?? profile.userId}'),
+                  child: Avatar(
+                    label: profile.title,
+                    seed: profile.userId,
+                    size: 44,
+                  ),
                 ),
-              ),
-            ],
+                PositionedDirectional(
+                  end: 0,
+                  top: 0,
+                  child: IconButton(
+                    onPressed: onDismiss,
+                    icon: const Icon(Icons.close),
+                    iconSize: 14,
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints(
+                      minWidth: 48,
+                      minHeight: 48,
+                    ),
+                    tooltip: l10n.discoverNotInterested,
+                    color: colors.textSubtle,
+                  ),
+                ),
+              ],
             ),
           ),
           const SizedBox(height: Space.x8),
@@ -594,7 +821,10 @@ class _PersonCard extends StatelessWidget {
               onPressed: onFollow,
               style: FilledButton.styleFrom(
                 minimumSize: const Size(0, 32),
-                textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                textStyle: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
               child: Text(l10n.actionFollow),
             ),

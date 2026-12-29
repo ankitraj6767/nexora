@@ -245,6 +245,58 @@ class DiscoveryService {
     return const [];
   }
 
+  /// Discover's actual aggregate snapshot. The existing search suggestions
+  /// still consume their original terms-only method.
+  Future<TrendingSnapshot> trendingSnapshot({int limit = 8}) async {
+    final raw = await _api.get(
+      '/api/v1/search/trending',
+      query: {'limit': limit},
+    );
+    if (raw is! Map<String, dynamic> ||
+        raw['terms'] is! List ||
+        (raw['terms'] as List).length > limit) {
+      throw const FormatException('Invalid trending snapshot');
+    }
+    DateTime? instant(Object? value) {
+      if (value == null) return null;
+      final time = value is String ? DateTime.tryParse(value) : null;
+      if (time == null || !time.isUtc) {
+        throw const FormatException('Invalid trending time');
+      }
+      return time;
+    }
+
+    final computedAt = instant(raw['computedAt']);
+    final terms = <TrendingTerm>[];
+    final seen = <String>{};
+    for (final row in raw['terms'] as List) {
+      if (row is! Map<String, dynamic> ||
+          row['term'] is! String ||
+          (row['term'] as String).trim().isEmpty ||
+          !seen.add(row['term'] as String) ||
+          row['volume'] is! int ||
+          (row['volume'] as int) < 0 ||
+          computedAt == null) {
+        throw const FormatException('Invalid trending term');
+      }
+      final rowTime = instant(row['computedAt']);
+      if (rowTime == null) {
+        throw const FormatException('Missing trending term time');
+      }
+      terms.add(
+        TrendingTerm(
+          term: row['term'] as String,
+          volume: row['volume'] as int,
+          computedAt: rowTime,
+        ),
+      );
+    }
+    return TrendingSnapshot(
+      terms: List.unmodifiable(terms),
+      computedAt: computedAt,
+    );
+  }
+
   // ---------------------------------------------------------- recent searches
 
   int _recentRevision = 0;
