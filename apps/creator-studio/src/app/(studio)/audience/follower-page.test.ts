@@ -214,3 +214,17 @@ it.each(['0', '31', '', ['7', '90']])(
     expect(result.html).not.toContain('Gained: 0');
   },
 );
+
+it('renders the exact UTC dates in the reported range and day table', async () => {
+  const expected = (day: string) =>
+    new Intl.DateTimeFormat(undefined, {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      timeZone: 'UTC',
+    }).format(new Date(day));
+  const { html } = await render(valid);
+  expect(html).toContain(`${expected(valid.from)} to ${expected(valid.to)}, by UTC day`);
+  expect(html).toContain(`<td>${expected(valid.from)}</td>`);
+  expect(html).toContain(`<td>${expected(valid.to)}</td>`);
+});

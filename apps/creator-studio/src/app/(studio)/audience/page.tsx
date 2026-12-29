@@ -7,7 +7,7 @@ import {
   FOLLOWER_WINDOWS,
   selectedFollowerWindow,
 } from './follower-receipt';
-import { compactCount, exactCount, shortDate } from '@/lib/format';
+import { compactCount, exactCount, shortUtcDate } from '@/lib/format';
 import {
   AccessNotice,
   ErrorNote,
@@ -223,7 +223,7 @@ function FollowerGrowth({ series }: { series: CreatorFollowerSeries }) {
         Profile follower growth
       </h2>
       <p className="mb-12 text-xs text-text-subtle">
-        {shortDate(series.from)} to {shortDate(series.to)}, by UTC day
+        {shortUtcDate(series.from)} to {shortUtcDate(series.to)}, by UTC day
       </p>
       <div className="mb-12 grid grid-cols-2 gap-12 sm:grid-cols-4">
         <StatTile value={series.followers} label="Followers now" />
@@ -248,7 +248,7 @@ function FollowerGrowth({ series }: { series: CreatorFollowerSeries }) {
       {missingTotals ? (
         <p className="mt-8 text-xs text-text-subtle">
           {firstWithTotal
-            ? `There is no running total before ${shortDate(firstWithTotal.date)}. `
+            ? `There is no running total before ${shortUtcDate(firstWithTotal.date)}. `
             : 'There is no running total for this window. '}
           It is rebuilt backwards from today&rsquo;s count, and some past losses were never recorded
           — unfollows from before loss tracking began, and followers whose accounts were deleted —
@@ -284,7 +284,7 @@ function FollowerGrowth({ series }: { series: CreatorFollowerSeries }) {
               .reverse()
               .map((day) => (
                 <tr key={day.date}>
-                  <td>{shortDate(day.date)}</td>
+                  <td>{shortUtcDate(day.date)}</td>
                   <td className="nx-num text-right">{exactCount(day.gained)}</td>
                   <td className="nx-num text-right">{exactCount(day.lost)}</td>
                   <td className="nx-num text-right">{signedCount(day.net)}</td>

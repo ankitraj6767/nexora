@@ -6,6 +6,7 @@ import {
   relativeTime,
   shortDate,
   shortDateTime,
+  shortUtcDate,
 } from './format';
 
 /*
@@ -121,5 +122,22 @@ describe('percent', () => {
     for (const value of [null, undefined, Number.NaN, Number.POSITIVE_INFINITY]) {
       expect(percent(value), String(value)).toBe('—');
     }
+  });
+});
+
+describe('shortUtcDate', () => {
+  it('preserves the UTC calendar day regardless of the runtime time zone', () => {
+    const day = '2026-12-01';
+    const expected = new Intl.DateTimeFormat(undefined, {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      timeZone: 'UTC',
+    }).format(new Date(day));
+    expect(shortUtcDate(day)).toBe(expected);
+  });
+  it('never normalizes malformed calendar days or local instants', () => {
+    for (const day of [undefined, null, '', '2026-02-30', '2026-12-01T00:00:00Z'])
+      expect(shortUtcDate(day)).toBe('');
   });
 });

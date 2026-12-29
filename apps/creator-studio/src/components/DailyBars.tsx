@@ -1,4 +1,4 @@
-import { exactCount, shortDate } from '@/lib/format';
+import { exactCount, shortUtcDate } from '@/lib/format';
 import { barHeight, seriesPeak } from '@/lib/series';
 
 /**
@@ -51,14 +51,14 @@ export function DailyBars({
               height={height}
               className="fill-accent"
             >
-              <title>{`${shortDate(point.date)}: ${exactCount(point.value)}`}</title>
+              <title>{`${shortUtcDate(point.date)}: ${exactCount(point.value)}`}</title>
             </rect>
           );
         })}
       </svg>
       <div className="mt-8 flex justify-between text-xs text-text-subtle" aria-hidden="true">
-        <span>{first ? shortDate(first.date) : ''}</span>
-        <span>{last ? shortDate(last.date) : ''}</span>
+        <span>{first ? shortUtcDate(first.date) : ''}</span>
+        <span>{last ? shortUtcDate(last.date) : ''}</span>
       </div>
       <table className="sr-only">
         <caption>{label}, by day (UTC)</caption>
@@ -71,7 +71,7 @@ export function DailyBars({
         <tbody>
           {points.map((point) => (
             <tr key={point.date}>
-              <td>{shortDate(point.date)}</td>
+              <td>{shortUtcDate(point.date)}</td>
               <td>{exactCount(point.value)}</td>
             </tr>
           ))}

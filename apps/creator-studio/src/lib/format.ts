@@ -50,6 +50,19 @@ export function shortDate(iso: string | null | undefined): string {
   }).format(date);
 }
 
+/** Format a server-reported UTC calendar day without shifting it into the host's time zone. */
+export function shortUtcDate(day: string | null | undefined): string {
+  if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return '';
+  const date = new Date(`${day}T00:00:00Z`);
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== day) return '';
+  return new Intl.DateTimeFormat(undefined, {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  }).format(date);
+}
+
 /**
  * An absolute date and time, e.g. "31 Aug 2026, 14:05". For "as of" lines, where the minute matters and a
  * relative time would drift while the page stays open.
