@@ -140,6 +140,9 @@ public class ReactionService implements ViewerReactions {
         ReactableTarget.Resolved target = resolver.resolveForActor(actor, targetId)
                 .orElseThrow(() -> NexoraException.notFound(targetType.notFoundCode()));
 
+        // Read the current own reaction only after any preceding desired-state PUT has committed.
+        // That keeps both the edge and its per-type delta based on the same prior state.
+        reactions.lockPut(targetType.name(), targetId, actor.userId());
         Optional<ReactionEntity> existing =
                 reactions.findOwn(targetType.name(), targetId, actor.userId());
 

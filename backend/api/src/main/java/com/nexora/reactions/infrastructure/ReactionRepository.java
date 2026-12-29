@@ -16,6 +16,14 @@ import java.util.UUID;
 @Repository
 public interface ReactionRepository extends JpaRepository<ReactionEntity, UUID> {
 
+    /** Serializes desired-state reaction PUTs for a single actor and target. */
+    @Query(value = """
+            SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(
+                concat('nexora:reactions:put:v1:', :targetType, ':', CAST(:targetId AS text), ':', CAST(:actorId AS text)), 0))
+            """, nativeQuery = true)
+    Integer lockPut(@Param("targetType") String targetType, @Param("targetId") UUID targetId,
+                    @Param("actorId") UUID actorId);
+
     @Query("""
             SELECT r FROM ReactionEntity r
              WHERE r.targetType = :targetType
