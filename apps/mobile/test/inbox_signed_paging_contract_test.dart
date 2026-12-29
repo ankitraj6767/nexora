@@ -80,6 +80,52 @@ void main() {
   );
 
   testWidgets(
+    'loaded Unread filter preserves request entry and exact next page',
+    (t) async {
+      final h = TestHarness();
+      h.backend
+        ..on('GET', '/api/v1/message-requests/count', (_) => {'pending': 1})
+        ..on('GET', route, (r) {
+          final params = r.url.queryParameters;
+          expect(params.containsKey('unread'), isFalse);
+          if (params['cursor'] == null) {
+            return page([
+              {...row('read', 'Synthetic read'), 'unreadCount': 0},
+              {...row('held', 'Synthetic held', held: true), 'unreadCount': 4},
+            ], first);
+          }
+          expect(params['cursor'], first);
+          return page([
+            {...row('unread', 'Synthetic unread'), 'unreadCount': 2},
+          ], null);
+        });
+      await open(t, h);
+      final l = await english();
+      expect(find.text('Synthetic read'), findsOneWidget);
+      await t.tap(find.widgetWithText(ChoiceChip, l.messagesInboxUnreadLoaded));
+      await t.pumpAndSettle();
+      expect(find.text('Synthetic read'), findsNothing);
+      expect(find.text('Synthetic held'), findsNothing);
+      expect(find.text(l.messagesInboxNoLoadedUnread), findsOneWidget);
+      expect(find.byKey(const Key('message-requests-row')), findsOneWidget);
+      expect(find.byKey(moreKey), findsOneWidget);
+      expect(h.backend.calls('GET', route), hasLength(1));
+      await t.tap(find.byKey(moreKey));
+      await t.pumpAndSettle();
+      expect(find.text('Synthetic unread'), findsOneWidget);
+      expect(find.text(l.messagesInboxNoLoadedUnread), findsNothing);
+      expect(find.text('Synthetic read'), findsNothing);
+      await t.tap(find.widgetWithText(ChoiceChip, l.messagesInboxAllLoaded));
+      await t.pumpAndSettle();
+      expect(find.text('Synthetic read'), findsOneWidget);
+      expect(find.text('Synthetic unread'), findsOneWidget);
+      expect(find.text('Synthetic held'), findsNothing);
+      expect(h.backend.calls('GET', route), hasLength(2));
+      expect(h.backend.calls('GET', legacy), isEmpty);
+    },
+  );
+
+  testWidgets(
     'same-time signed rows deduplicate across pages, cursor cycle fails without legacy replay',
     (tester) async {
       final h = TestHarness();

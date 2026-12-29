@@ -59,6 +59,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
 
   final _search = TextEditingController();
   String _query = '';
+  bool _unreadOnly = false;
 
   /// True while showing the cached copy because the inbox could not be fetched.
   bool _offlineCopy = false;
@@ -130,6 +131,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
       _requestCount = null;
       _search.clear();
       _query = '';
+      _unreadOnly = false;
       _offlineCopy = false;
       _hasMore = false;
       _inboxCursor = null;
@@ -344,7 +346,10 @@ class _MessagesScreenState extends State<MessagesScreen> {
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
     final viewerId = NexoraScope.of(context).session.me?.userId;
-    final visible = filterInbox(_conversations, '', viewerId: viewerId);
+    final loaded = filterInbox(_conversations, '', viewerId: viewerId);
+    final visible = _unreadOnly
+        ? loaded.where((conversation) => conversation.hasUnread).toList()
+        : loaded;
     final query = _query.trim(), searching = query.isNotEmpty;
     final searchOwner = _scopeViewer,
         searchSession = _scopeSession,
@@ -467,7 +472,34 @@ class _MessagesScreenState extends State<MessagesScreen> {
                       actionLabel: l10n.actionRetry,
                     ),
                   _requestsRow(context, l10n),
-                  if (visible.isEmpty && !_hasMore)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: Space.x12),
+                    child: Wrap(
+                      spacing: Space.x8,
+                      children: [
+                        ChoiceChip(
+                          label: Text(l10n.messagesInboxAllLoaded),
+                          selected: !_unreadOnly,
+                          onSelected: (selected) {
+                            if (selected) setState(() => _unreadOnly = false);
+                          },
+                        ),
+                        ChoiceChip(
+                          label: Text(l10n.messagesInboxUnreadLoaded),
+                          selected: _unreadOnly,
+                          onSelected: (selected) {
+                            if (selected) setState(() => _unreadOnly = true);
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (_unreadOnly && visible.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.all(Space.x16),
+                      child: Text(l10n.messagesInboxNoLoadedUnread),
+                    )
+                  else if (visible.isEmpty && !_hasMore)
                     Padding(
                       padding: const EdgeInsets.symmetric(vertical: Space.x48),
                       child: EmptyStateView(
