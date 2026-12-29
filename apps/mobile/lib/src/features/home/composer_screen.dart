@@ -13,6 +13,7 @@ import 'package:image_picker/image_picker.dart';
 import '../../core/api_exception.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/app_config.dart';
+import '../../models/community.dart';
 import '../../models/gif.dart';
 import '../../models/media.dart';
 import '../../models/post.dart';
@@ -144,6 +145,16 @@ class _Attachment {
       phase == UploadPhase.ready || phase == UploadPhase.processing;
 }
 
+/// Rules already loaded for this exact community by the entry screen. This
+/// in-memory reminder is not a fresh publish authorization or a saved draft.
+class CommunityComposerRulesSnapshot {
+  CommunityComposerRulesSnapshot(this.communityId, List<CommunityRule> rules)
+    : rules = List.unmodifiable(rules);
+
+  final String communityId;
+  final List<CommunityRule> rules;
+}
+
 /// The post composer.
 ///
 /// Three properties are load-bearing and were the gap this screen fills:
@@ -162,6 +173,7 @@ class ComposerScreen extends StatefulWidget {
     this.quotePostId,
     this.communityId,
     this.communityName,
+    this.communityRules,
     this.authorPageId,
     this.authorPageName,
   });
@@ -172,6 +184,7 @@ class ComposerScreen extends StatefulWidget {
   /// Set when posting into a community.
   final String? communityId;
   final String? communityName;
+  final CommunityComposerRulesSnapshot? communityRules;
 
   /// Set when publishing as a page rather than as the account.
   ///
@@ -208,7 +221,8 @@ class _ComposerScreenState extends State<ComposerScreen> {
 
   void _credentialChanged() {
     if (!mounted) return;
-    if (_submitEpoch != null && _submitEpoch != _editorServices.api.credentialEpoch) {
+    if (_submitEpoch != null &&
+        _submitEpoch != _editorServices.api.credentialEpoch) {
       if (_reservedAttempt || _submitting) _reviewOnly = true;
       _submitting = false;
     }
@@ -247,11 +261,17 @@ class _ComposerScreenState extends State<ComposerScreen> {
   /// community or page composer has no saved slot for its subject/audience, and must
   /// not read, overwrite or clear this unrelated draft.
   bool get _usesOrdinaryDraft =>
-      widget.quotePostId == null && widget.communityId == null && widget.authorPageId == null;
+      widget.quotePostId == null &&
+      widget.communityId == null &&
+      widget.authorPageId == null;
 
-  String? get _reviewContext => widget.quotePostId != null ? 'quote:${widget.quotePostId}'
-      : widget.authorPageId != null ? 'page:${widget.authorPageId}'
-      : widget.communityId != null ? 'community:${widget.communityId}' : null;
+  String? get _reviewContext => widget.quotePostId != null
+      ? 'quote:${widget.quotePostId}'
+      : widget.authorPageId != null
+      ? 'page:${widget.authorPageId}'
+      : widget.communityId != null
+      ? 'community:${widget.communityId}'
+      : null;
 
   @override
   void initState() {
@@ -259,7 +279,9 @@ class _ComposerScreenState extends State<ComposerScreen> {
     _editorServices = NexoraScope.of(context);
     _editorOwner = _editorServices.session.profileCacheOwner;
     _editorServices.session.addListener(_credentialChanged);
-    _credentials = _editorServices.api.credentialEpochChanges.listen((_) => _credentialChanged());
+    _credentials = _editorServices.api.credentialEpochChanges.listen(
+      (_) => _credentialChanged(),
+    );
     _body.addListener(_scheduleDraftSave);
     _body.addListener(_onBodyChanged);
     _restoreDraft();
@@ -298,10 +320,14 @@ class _ComposerScreenState extends State<ComposerScreen> {
     final owner = _editorOwner;
     if (owner == null || !validScope()) return;
     _restoring = true;
-    final Map<String,dynamic>? draft;
+    final Map<String, dynamic>? draft;
     try {
-      draft = reviewContext == null ? await services.store.readDraft(viewerId: owner)
-          : await services.store.readPostContextReview(reviewContext, viewerId: owner);
+      draft = reviewContext == null
+          ? await services.store.readDraft(viewerId: owner)
+          : await services.store.readPostContextReview(
+              reviewContext,
+              viewerId: owner,
+            );
     } catch (_) {
       if (mounted && sameOwner()) {
         setState(() {
@@ -320,11 +346,14 @@ class _ComposerScreenState extends State<ComposerScreen> {
     }
     final body = loadedDraft['body'] as String? ?? '';
     final saved = parseDraftAttachments(loadedDraft['attachments']);
-    final members = (loadedDraft['customAudience'] as List<dynamic>? ?? const [])
-        .map(AudienceMember.tryParse)
-        .whereType<AudienceMember>()
-        .toList(growable: false);
-    if (body.trim().isEmpty && saved.isEmpty && loadedDraft['reviewOnly'] != true) {
+    final members =
+        (loadedDraft['customAudience'] as List<dynamic>? ?? const [])
+            .map(AudienceMember.tryParse)
+            .whereType<AudienceMember>()
+            .toList(growable: false);
+    if (body.trim().isEmpty &&
+        saved.isEmpty &&
+        loadedDraft['reviewOnly'] != true) {
       setState(() => _restoring = false);
       if (_body.text.isNotEmpty) _scheduleDraftSave();
       return;
@@ -339,18 +368,28 @@ class _ComposerScreenState extends State<ComposerScreen> {
       _customAudience = members;
       if (loadedDraft['replySettings'] is String) {
         _replySettings = ReplySettings.values.firstWhere(
-          (value) => value.wire == loadedDraft['replySettings'], orElse: () => ReplySettings.everyone);
+          (value) => value.wire == loadedDraft['replySettings'],
+          orElse: () => ReplySettings.everyone,
+        );
       }
       _feeling = loadedDraft['feeling'] as String?;
       _place = loadedDraft['place'] as String?;
-      _scheduledFor = DateTime.tryParse(loadedDraft['scheduledFor'] as String? ?? '');
+      _scheduledFor = DateTime.tryParse(
+        loadedDraft['scheduledFor'] as String? ?? '',
+      );
       final savedPoll = loadedDraft['pollOptions'];
       if (savedPoll is List && savedPoll.whereType<String>().length >= 2) {
         _pollEnabled = true;
-        for (final option in _pollOptions) { option.dispose(); }
+        for (final option in _pollOptions) {
+          option.dispose();
+        }
         _pollOptions
           ..clear()
-          ..addAll(savedPoll.whereType<String>().map((value) => TextEditingController(text: value)));
+          ..addAll(
+            savedPoll.whereType<String>().map(
+              (value) => TextEditingController(text: value),
+            ),
+          );
       }
     });
 
@@ -495,15 +534,19 @@ class _ComposerScreenState extends State<ComposerScreen> {
       if (text.trim().isEmpty && attachments.isEmpty) {
         store.writeDraft(null, viewerId: owner, generation: generation);
       } else {
-        store.writeDraft({
-          'body': text,
-          'audience': _audience.wire,
-          if (attachments.isNotEmpty) 'attachments': attachments,
-          if (_audience == Audience.custom && _customAudience.isNotEmpty)
-            'customAudience': [
-              for (final member in _customAudience) member.toJson(),
-            ],
-        }, viewerId: owner, generation: generation);
+        store.writeDraft(
+          {
+            'body': text,
+            'audience': _audience.wire,
+            if (attachments.isNotEmpty) 'attachments': attachments,
+            if (_audience == Audience.custom && _customAudience.isNotEmpty)
+              'customAudience': [
+                for (final member in _customAudience) member.toJson(),
+              ],
+          },
+          viewerId: owner,
+          generation: generation,
+        );
       }
     });
     setState(() {});
@@ -806,7 +849,11 @@ class _ComposerScreenState extends State<ComposerScreen> {
   }
 
   void _removeAttachment(_Attachment attachment) {
-    if (_reviewOnly || _submitting || !_sameValidatedDraftOwner(_editorServices)()) return;
+    if (_reviewOnly ||
+        _submitting ||
+        !_sameValidatedDraftOwner(_editorServices)()) {
+      return;
+    }
     attachment.subscription?.cancel();
     final assetId = attachment.assetId;
     setState(() => _attachments.remove(attachment));
@@ -819,7 +866,11 @@ class _ComposerScreenState extends State<ComposerScreen> {
   }
 
   Future<void> _editAltText(_Attachment attachment) async {
-    if (_reviewOnly || _submitting || !_sameValidatedDraftOwner(_editorServices)()) return;
+    if (_reviewOnly ||
+        _submitting ||
+        !_sameValidatedDraftOwner(_editorServices)()) {
+      return;
+    }
     final controller = TextEditingController(text: attachment.altText);
     final result = await showDialog<String>(
       context: context,
@@ -864,13 +915,19 @@ class _ComposerScreenState extends State<ComposerScreen> {
   // ---------------------------------------------------------------- publishing
 
   bool get _canSubmit {
-    if (_submitting || _reviewOnly || !_sameValidatedDraftOwner(_editorServices)() ||
+    if (_submitting ||
+        _reviewOnly ||
+        !_sameValidatedDraftOwner(_editorServices)() ||
         _restoring ||
         _attachments.any((row) => row.draftVerificationPending)) {
       return false;
     }
     final hasText = _body.text.trim().isNotEmpty;
-    if (widget.quotePostId != null) return hasText && _body.text.trim().length <= 5000 && _audience != Audience.custom;
+    if (widget.quotePostId != null) {
+      return hasText &&
+          _body.text.trim().length <= 5000 &&
+          _audience != Audience.custom;
+    }
     final hasMedia = _attachments.any((a) => a.isUsable);
     final hasPoll =
         _pollEnabled &&
@@ -901,37 +958,68 @@ class _ComposerScreenState extends State<ComposerScreen> {
       _attachments.where((a) => a.isUsable).map((a) => a.assetId!),
     );
     final custom = _audience == Audience.custom
-        ? List<String>.unmodifiable(_customAudience.map((member) => member.userId))
+        ? List<String>.unmodifiable(
+            _customAudience.map((member) => member.userId),
+          )
         : null;
     final feeling = _feeling;
     final place = _place;
     final scheduled = _canSchedule ? _scheduledFor : null;
     final hasAltText = _attachments.any((a) => a.altText.trim().isNotEmpty);
-    Map<String,Object?>? poll;
+    Map<String, Object?>? poll;
     if (_pollEnabled) {
-      final options = _pollOptions.map((option) => option.text.trim())
-          .where((label) => label.isNotEmpty).toList(growable: false);
+      final options = _pollOptions
+          .map((option) => option.text.trim())
+          .where((label) => label.isNotEmpty)
+          .toList(growable: false);
       if (options.length >= 2) poll = {'options': options};
     }
-    final queueable = mediaIds.isEmpty && poll == null &&
-        widget.authorPageId == null && scheduled == null && custom == null && quoteId == null;
+    final queueable =
+        mediaIds.isEmpty &&
+        poll == null &&
+        widget.authorPageId == null &&
+        scheduled == null &&
+        custom == null &&
+        quoteId == null;
     // Only a physical interface known absent before any dispatch proves
     // there has been no attempt. An unreachable API or lost response does not.
     final offlineBeforeDispatch = services.network.deviceOffline;
     if (offlineBeforeDispatch && !queueable) {
       setState(() => _submitting = false);
-      showMessage(context, describeError(ApiException.network()), isError: true);
+      showMessage(
+        context,
+        describeError(ApiException.network()),
+        isError: true,
+      );
       return;
     }
-    final fingerprint = sha256.convert(utf8.encode(jsonEncode({
-      'body': text, 'audience': audience, 'media': mediaIds,
-      'community': widget.communityId, 'page': widget.authorPageId, 'quote': quoteId,
-      'reply': replySettings, 'custom': custom, 'poll': poll,
-      'feeling': feeling, 'place': place, 'scheduled': scheduled?.toUtc().toIso8601String(),
-    }))).toString();
-    final key = 'post-${DateTime.now().toUtc().microsecondsSinceEpoch.toRadixString(36)}-${Random.secure().nextInt(1<<32).toRadixString(36)}';
+    final fingerprint = sha256
+        .convert(
+          utf8.encode(
+            jsonEncode({
+              'body': text,
+              'audience': audience,
+              'media': mediaIds,
+              'community': widget.communityId,
+              'page': widget.authorPageId,
+              'quote': quoteId,
+              'reply': replySettings,
+              'custom': custom,
+              'poll': poll,
+              'feeling': feeling,
+              'place': place,
+              'scheduled': scheduled?.toUtc().toIso8601String(),
+            }),
+          ),
+        )
+        .toString();
+    final key =
+        'post-${DateTime.now().toUtc().microsecondsSinceEpoch.toRadixString(36)}-${Random.secure().nextInt(1 << 32).toRadixString(36)}';
     Future<void> clearReview() => services.store.clearPostCreateReview(
-      fingerprint, key, viewerId: owner, generation: generation,
+      fingerprint,
+      key,
+      viewerId: owner,
+      generation: generation,
     );
     final contextReview = _reviewContext;
     Future<void> clearAttemptDraft() async {
@@ -939,28 +1027,51 @@ class _ComposerScreenState extends State<ComposerScreen> {
       if (contextReview == null) {
         await clearDraft();
       } else {
-        await services.store.writePostContextReview(contextReview, null, viewerId: owner, generation: generation);
+        await services.store.writePostContextReview(
+          contextReview,
+          null,
+          viewerId: owner,
+          generation: generation,
+        );
       }
     }
+
     Future<void> persistAttemptDraft(bool review) async {
       if (!scope()) return;
-      final draft = <String,dynamic>{
-        'body': text, 'audience': audience, 'replySettings': replySettings,
-        'feeling': feeling, 'place': place, 'scheduledFor': scheduled?.toUtc().toIso8601String(),
+      final draft = <String, dynamic>{
+        'body': text,
+        'audience': audience,
+        'replySettings': replySettings,
+        'feeling': feeling,
+        'place': place,
+        'scheduledFor': scheduled?.toUtc().toIso8601String(),
         if (poll != null) 'pollOptions': poll['options'],
-        'attachments': [for (final item in _attachments)
-          if (item.assetId != null) item.toDraft()],
+        'attachments': [
+          for (final item in _attachments)
+            if (item.assetId != null) item.toDraft(),
+        ],
         if (_customAudience.isNotEmpty)
-          'customAudience': [for (final member in _customAudience) member.toJson()],
+          'customAudience': [
+            for (final member in _customAudience) member.toJson(),
+          ],
         if (review) 'reviewOnly': true,
       };
       if (contextReview == null) {
-        await services.store.writeDraft(draft, viewerId: owner, generation: generation);
+        await services.store.writeDraft(
+          draft,
+          viewerId: owner,
+          generation: generation,
+        );
       } else {
-        await services.store.writePostContextReview(contextReview, review ? draft : null,
-            viewerId: owner, generation: generation);
+        await services.store.writePostContextReview(
+          contextReview,
+          review ? draft : null,
+          viewerId: owner,
+          generation: generation,
+        );
       }
     }
+
     void unconfirmed() {
       if (!mounted) return;
       setState(() {
@@ -968,10 +1079,14 @@ class _ComposerScreenState extends State<ComposerScreen> {
         _submitting = false;
       });
     }
+
     try {
       // A failed local read/write is not proof there was no earlier attempt.
       final reserved = await services.store.reservePostCreateReview(
-        fingerprint, key, viewerId: owner, generation: generation,
+        fingerprint,
+        key,
+        viewerId: owner,
+        generation: generation,
       );
       if (!mounted) return;
       if (!reserved || !scope()) {
@@ -991,9 +1106,15 @@ class _ComposerScreenState extends State<ComposerScreen> {
 
     if (offlineBeforeDispatch) {
       try {
-        await services.outbox.enqueue(body: text, audience: audience,
-          replySettings: replySettings, communityId: widget.communityId,
-          communityName: widget.communityName, feeling: feeling, locationName: place);
+        await services.outbox.enqueue(
+          body: text,
+          audience: audience,
+          replySettings: replySettings,
+          communityId: widget.communityId,
+          communityName: widget.communityName,
+          feeling: feeling,
+          locationName: place,
+        );
         if (!scope()) return;
         _draftTimer?.cancel();
         await clearAttemptDraft();
@@ -1008,21 +1129,38 @@ class _ComposerScreenState extends State<ComposerScreen> {
       }
       return;
     }
-    final attachmentObservation = mediaIds.isNotEmpty && _usesOrdinaryDraft &&
-        widget.authorPageId == null && scheduled == null
-        ? PostAttachmentObservation(owner, _submitEpoch!) : null;
+    final attachmentObservation =
+        mediaIds.isNotEmpty &&
+            _usesOrdinaryDraft &&
+            widget.authorPageId == null &&
+            scheduled == null
+        ? PostAttachmentObservation(owner, _submitEpoch!)
+        : null;
     try {
       final created = quoteId != null
-          ? await services.posts.quoteExact(quoteId, body: text, audience: audience, owner: owner, idempotencyKey: key)
+          ? await services.posts.quoteExact(
+              quoteId,
+              body: text,
+              audience: audience,
+              owner: owner,
+              idempotencyKey: key,
+            )
           : await services.posts.create(
-        body: text, audience: audience,
-        mediaAssetIds: mediaIds.isEmpty ? null : mediaIds,
-        communityId: widget.communityId, authorPageId: widget.authorPageId,
-        customAudienceUserIds: custom, replySettings: replySettings, poll: poll,
-        feeling: feeling, location: place == null ? null : PostLocation(name: place),
-        scheduledFor: scheduled, attachmentObservation: attachmentObservation,
-        exactOwner: owner, idempotencyKey: key,
-      );
+              body: text,
+              audience: audience,
+              mediaAssetIds: mediaIds.isEmpty ? null : mediaIds,
+              communityId: widget.communityId,
+              authorPageId: widget.authorPageId,
+              customAudienceUserIds: custom,
+              replySettings: replySettings,
+              poll: poll,
+              feeling: feeling,
+              location: place == null ? null : PostLocation(name: place),
+              scheduledFor: scheduled,
+              attachmentObservation: attachmentObservation,
+              exactOwner: owner,
+              idempotencyKey: key,
+            );
       if (!scope()) {
         unconfirmed();
         return;
@@ -1034,31 +1172,48 @@ class _ComposerScreenState extends State<ComposerScreen> {
       await clearReview();
       if (!scope()) return;
       if (quoteId != null) {
-        services.analytics.record('share_created', properties: {'postId': quoteId, 'channel': 'quote'});
+        services.analytics.record(
+          'share_created',
+          properties: {'postId': quoteId, 'channel': 'quote'},
+        );
       } else if (!created.isScheduled && !created.pendingApproval) {
-        services.analytics.record('post_created', properties: {
-          'postId': created.id, 'kind': created.kind, 'audience': created.audience,
-          'mediaCount': created.media.length, 'bodyLength': text.runes.length,
-          'hasAltText': hasAltText,
-        });
+        services.analytics.record(
+          'post_created',
+          properties: {
+            'postId': created.id,
+            'kind': created.kind,
+            'audience': created.audience,
+            'mediaCount': created.media.length,
+            'bodyLength': text.runes.length,
+            'hasAltText': hasAltText,
+          },
+        );
       }
       if (!mounted) return;
       final l10n = L10n.of(context);
       final time = created.scheduledFor;
       final attachmentMessage = switch (attachmentObservation?.result) {
-        PostAttachmentReceipt.notAllConfirmed => l10n.composerAttachmentsNotConfirmed,
+        PostAttachmentReceipt.notAllConfirmed =>
+          l10n.composerAttachmentsNotConfirmed,
         PostAttachmentReceipt.processing => l10n.composerAttachmentsProcessing,
-        PostAttachmentReceipt.unavailable => l10n.composerAttachmentsStatusUnavailable,
+        PostAttachmentReceipt.unavailable =>
+          l10n.composerAttachmentsStatusUnavailable,
         _ => l10n.composerPosted,
       };
-      final narrowed = widget.authorPageId == null && created.audience != audience;
+      final narrowed =
+          widget.authorPageId == null && created.audience != audience;
       Navigator.of(context).pop(created.id);
       final outcome = created.isScheduled && time != null
-        ? l10n.composerScheduledFor(dateTimeOf(context, time))
-        : created.pendingApproval ? l10n.composerSentForApproval : attachmentMessage;
-      showMessage(context, narrowed
-          ? '$outcome\n${l10n.postAudienceNarrowed(audienceLabelOf(l10n, created.audience))}'
-          : outcome);
+          ? l10n.composerScheduledFor(dateTimeOf(context, time))
+          : created.pendingApproval
+          ? l10n.composerSentForApproval
+          : attachmentMessage;
+      showMessage(
+        context,
+        narrowed
+            ? '$outcome\n${l10n.postAudienceNarrowed(audienceLabelOf(l10n, created.audience))}'
+            : outcome,
+      );
     } on ApiException catch (error) {
       if (!scope()) {
         unconfirmed();
@@ -1067,8 +1222,10 @@ class _ComposerScreenState extends State<ComposerScreen> {
       // Only an explicit, non-conflicting client refusal permits a corrected
       // new intent. A timeout, lost response, malformed receipt, conflict or
       // upstream error retains the original immutable attempt marker.
-      final refused = error.status >= 400 && error.status < 500 &&
-          !const [408,409,425,429].contains(error.status);
+      final refused =
+          error.status >= 400 &&
+          error.status < 500 &&
+          !const [408, 409, 425, 429].contains(error.status);
       if (!refused) {
         unconfirmed();
         return;
@@ -1087,7 +1244,11 @@ class _ComposerScreenState extends State<ComposerScreen> {
           _submitting = false;
           _scheduledFor = null;
         });
-        showMessage(context, L10n.of(context).composerScheduleNotAllowed, isError: true);
+        showMessage(
+          context,
+          L10n.of(context).composerScheduleNotAllowed,
+          isError: true,
+        );
         return;
       }
       setState(() => _submitting = false);
@@ -1105,19 +1266,29 @@ class _ComposerScreenState extends State<ComposerScreen> {
     final contextReview = _reviewContext;
     final generation = _editorServices.store.privatePageGeneration;
     final owner = _editorOwner;
-    final ok = await confirmDestructive(context, title: l10n.composerDiscard,
-      message: l10n.composerPublishUnconfirmed, confirmLabel: l10n.composerDiscard);
+    final ok = await confirmDestructive(
+      context,
+      title: l10n.composerDiscard,
+      message: l10n.composerPublishUnconfirmed,
+      confirmLabel: l10n.composerDiscard,
+    );
     if (!ok || !mounted || !scope()) return;
     try {
       if (contextReview == null) {
         await clear();
       } else if (owner != null) {
-        await _editorServices.store.writePostContextReview(contextReview, null,
-          viewerId: owner, generation: generation);
+        await _editorServices.store.writePostContextReview(
+          contextReview,
+          null,
+          viewerId: owner,
+          generation: generation,
+        );
       }
       if (mounted && scope()) Navigator.of(context).pop();
     } catch (error) {
-      if (mounted && scope()) showMessage(context, describeError(error), isError: true);
+      if (mounted && scope()) {
+        showMessage(context, describeError(error), isError: true);
+      }
     }
   }
 
@@ -1125,9 +1296,13 @@ class _ComposerScreenState extends State<ComposerScreen> {
     if (!_sameValidatedDraftOwner(_editorServices)()) return;
     final page = widget.authorPageId;
     final community = widget.communityId;
-    final route = _scheduledFor != null ? '/posts/scheduled'
-        : page != null ? '/pages/${Uri.encodeComponent(page)}'
-        : community != null ? '/c/${Uri.encodeComponent(community)}' : '/me';
+    final route = _scheduledFor != null
+        ? '/posts/scheduled'
+        : page != null
+        ? '/pages/${Uri.encodeComponent(page)}'
+        : community != null
+        ? '/c/${Uri.encodeComponent(community)}'
+        : '/me';
     context.push(route);
   }
 
@@ -1211,13 +1386,18 @@ class _ComposerScreenState extends State<ComposerScreen> {
     final session = services.api.sessionGeneration;
     final generation = services.store.privatePageGeneration;
     return () async {
-      if (!_usesOrdinaryDraft || owner == null ||
+      if (!_usesOrdinaryDraft ||
+          owner == null ||
           owner != services.session.profileCacheOwner ||
           session != services.api.sessionGeneration ||
           generation != services.store.privatePageGeneration) {
         return;
       }
-      await services.store.writeDraft(null, viewerId: owner, generation: generation);
+      await services.store.writeDraft(
+        null,
+        viewerId: owner,
+        generation: generation,
+      );
     };
   }
 
@@ -1268,28 +1448,47 @@ class _ComposerScreenState extends State<ComposerScreen> {
     final l10n = L10n.of(context);
     final colors = context.colors;
     if (!_sameValidatedDraftOwner(_editorServices)()) {
-      return Scaffold(appBar: AppBar(), body: Padding(
-        padding: const EdgeInsets.all(Space.x16),
-        child: Text(l10n.deleteAccountScreenSessionChanged),
-      ));
+      return Scaffold(
+        appBar: AppBar(),
+        body: Padding(
+          padding: const EdgeInsets.all(Space.x16),
+          child: Text(l10n.deleteAccountScreenSessionChanged),
+        ),
+      );
     }
     if (_reviewOnly) {
       return Scaffold(
         appBar: AppBar(title: Text(l10n.actionPost)),
-        body: ListView(padding: const EdgeInsets.all(Space.x16), children: [
-          Semantics(liveRegion: true, child: Text(l10n.composerPublishUnconfirmed)),
-          const SizedBox(height: Space.x16),
-          Text(_body.text),
-          for (final item in _attachments) Text(item.name),
-          for (final item in _pollOptions) if (item.text.isNotEmpty) Text(item.text),
-          if (_place != null) Text(_place!),
-          if (_scheduledFor != null) Text(dateTimeOf(context, _scheduledFor!)),
-          TextButton(onPressed: _reviewPosts, child: Text(l10n.composerReviewPosts)),
-          TextButton(onPressed: _discardReviewedDraft, child: Text(l10n.composerDiscard)),
-        ]),
+        body: ListView(
+          padding: const EdgeInsets.all(Space.x16),
+          children: [
+            Semantics(
+              liveRegion: true,
+              child: Text(l10n.composerPublishUnconfirmed),
+            ),
+            const SizedBox(height: Space.x16),
+            Text(_body.text),
+            for (final item in _attachments) Text(item.name),
+            for (final item in _pollOptions)
+              if (item.text.isNotEmpty) Text(item.text),
+            if (_place != null) Text(_place!),
+            if (_scheduledFor != null)
+              Text(dateTimeOf(context, _scheduledFor!)),
+            TextButton(
+              onPressed: _reviewPosts,
+              child: Text(l10n.composerReviewPosts),
+            ),
+            TextButton(
+              onPressed: _discardReviewedDraft,
+              child: Text(l10n.composerDiscard),
+            ),
+          ],
+        ),
       );
     }
-    final bodyLimit = widget.quotePostId == null ? _config.postBodyMaxChars : min(_config.postBodyMaxChars, 5000);
+    final bodyLimit = widget.quotePostId == null
+        ? _config.postBodyMaxChars
+        : min(_config.postBodyMaxChars, 5000);
     final remaining = bodyLimit - _body.text.characters.length;
 
     return PopScope(
@@ -1347,6 +1546,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
           padding: const EdgeInsets.all(Space.x16),
           children: [
             _audienceRow(context),
+            if (widget.communityId != null) _communityRulesReminder(context),
             if (_audience == Audience.custom &&
                 widget.authorPageId == null &&
                 widget.communityId == null)
@@ -1481,74 +1681,77 @@ class _ComposerScreenState extends State<ComposerScreen> {
               children: [
                 // Scrolls rather than wraps: seven tools do not fit a 360 dp phone, and a second row of icons
                 // would push the reply settings below the keyboard.
-                if (widget.quotePostId == null) Expanded(
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        IconButton(
-                          onPressed: _submitting ? null : _pickImages,
-                          icon: const Icon(Icons.image_outlined),
-                          tooltip: l10n.composerAddPhoto,
-                        ),
-                        if (_gifAllowed)
+                if (widget.quotePostId == null)
+                  Expanded(
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
                           IconButton(
-                            onPressed: _submitting ? null : _pickGif,
-                            icon: const Icon(Icons.gif_box_outlined),
-                            tooltip: l10n.composerAddGif,
+                            onPressed: _submitting ? null : _pickImages,
+                            icon: const Icon(Icons.image_outlined),
+                            tooltip: l10n.composerAddPhoto,
                           ),
-                        if (_config.videoUploadAvailable)
+                          if (_gifAllowed)
+                            IconButton(
+                              onPressed: _submitting ? null : _pickGif,
+                              icon: const Icon(Icons.gif_box_outlined),
+                              tooltip: l10n.composerAddGif,
+                            ),
+                          if (_config.videoUploadAvailable)
+                            IconButton(
+                              onPressed: _submitting ? null : _pickVideo,
+                              icon: const Icon(Icons.videocam_outlined),
+                              tooltip: l10n.composerAddVideo,
+                            ),
                           IconButton(
-                            onPressed: _submitting ? null : _pickVideo,
-                            icon: const Icon(Icons.videocam_outlined),
-                            tooltip: l10n.composerAddVideo,
+                            onPressed: _submitting
+                                ? null
+                                : () => setState(() {
+                                    _pollEnabled = !_pollEnabled;
+                                    // A poll cannot be scheduled; the server refuses the combination.
+                                    if (_pollEnabled) _scheduledFor = null;
+                                    if (_pollEnabled && _pollOptions.isEmpty) {
+                                      _pollOptions.addAll([
+                                        TextEditingController(),
+                                        TextEditingController(),
+                                      ]);
+                                    }
+                                  }),
+                            icon: Icon(
+                              _pollEnabled ? Icons.poll : Icons.poll_outlined,
+                            ),
+                            tooltip: l10n.composerPoll,
+                            color: _pollEnabled ? colors.accent : null,
                           ),
-                        IconButton(
-                          onPressed: _submitting
-                              ? null
-                              : () => setState(() {
-                                  _pollEnabled = !_pollEnabled;
-                                  // A poll cannot be scheduled; the server refuses the combination.
-                                  if (_pollEnabled) _scheduledFor = null;
-                                  if (_pollEnabled && _pollOptions.isEmpty) {
-                                    _pollOptions.addAll([
-                                      TextEditingController(),
-                                      TextEditingController(),
-                                    ]);
-                                  }
-                                }),
-                          icon: Icon(
-                            _pollEnabled ? Icons.poll : Icons.poll_outlined,
-                          ),
-                          tooltip: l10n.composerPoll,
-                          color: _pollEnabled ? colors.accent : null,
-                        ),
-                        IconButton(
-                          key: const Key('composer-feeling'),
-                          onPressed: _submitting ? null : _chooseFeeling,
-                          icon: const Icon(Icons.mood_outlined),
-                          tooltip: l10n.composerFeelingAdd,
-                          color: _feeling != null ? colors.accent : null,
-                        ),
-                        IconButton(
-                          key: const Key('composer-place'),
-                          onPressed: _submitting ? null : _choosePlace,
-                          icon: const Icon(Icons.add_location_alt_outlined),
-                          tooltip: l10n.composerLocationAdd,
-                          color: _place != null ? colors.accent : null,
-                        ),
-                        if (_canSchedule)
                           IconButton(
-                            key: const Key('composer-schedule'),
-                            onPressed: _submitting ? null : _chooseSchedule,
-                            icon: const Icon(Icons.schedule),
-                            tooltip: l10n.composerSchedule,
-                            color: _scheduledFor != null ? colors.accent : null,
+                            key: const Key('composer-feeling'),
+                            onPressed: _submitting ? null : _chooseFeeling,
+                            icon: const Icon(Icons.mood_outlined),
+                            tooltip: l10n.composerFeelingAdd,
+                            color: _feeling != null ? colors.accent : null,
                           ),
-                      ],
+                          IconButton(
+                            key: const Key('composer-place'),
+                            onPressed: _submitting ? null : _choosePlace,
+                            icon: const Icon(Icons.add_location_alt_outlined),
+                            tooltip: l10n.composerLocationAdd,
+                            color: _place != null ? colors.accent : null,
+                          ),
+                          if (_canSchedule)
+                            IconButton(
+                              key: const Key('composer-schedule'),
+                              onPressed: _submitting ? null : _chooseSchedule,
+                              icon: const Icon(Icons.schedule),
+                              tooltip: l10n.composerSchedule,
+                              color: _scheduledFor != null
+                                  ? colors.accent
+                                  : null,
+                            ),
+                        ],
+                      ),
                     ),
                   ),
-                ),
                 if (widget.quotePostId != null) const Spacer(),
                 const SizedBox(width: Space.x8),
                 Text(
@@ -1579,6 +1782,41 @@ class _ComposerScreenState extends State<ComposerScreen> {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _communityRulesReminder(BuildContext context) {
+    final l = L10n.of(context);
+    final snapshot = widget.communityRules;
+    final rules = snapshot?.communityId == widget.communityId
+        ? snapshot?.rules
+        : null;
+    if (rules == null || rules.isEmpty) {
+      return ListTile(
+        contentPadding: EdgeInsets.zero,
+        leading: const Icon(Icons.rule_outlined),
+        title: Text(l.communitiesRules),
+        subtitle: Text(
+          rules == null
+              ? l.composerCommunityRulesUnavailable
+              : l.composerCommunityRulesEmpty,
+        ),
+      );
+    }
+    return ExpansionTile(
+      key: const Key('composer-community-rules'),
+      tilePadding: EdgeInsets.zero,
+      leading: const Icon(Icons.rule_outlined),
+      title: Text(l.communitiesRules),
+      subtitle: Text(l.composerCommunityRulesLoaded),
+      children: [
+        for (final rule in rules)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(rule.title),
+            subtitle: rule.detail == null ? null : Text(rule.detail!),
+          ),
+      ],
     );
   }
 
@@ -1642,17 +1880,19 @@ class _ComposerScreenState extends State<ComposerScreen> {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           for (final value in Audience.values)
-                            if (widget.quotePostId == null || value != Audience.custom) ListTile(
-                              key: Key('composer-audience-${value.wire}'),
-                              title: Text(audienceLabelOf(l10n, value.wire)),
-                              subtitle: Text(
-                                audienceDescriptionOf(l10n, value),
+                            if (widget.quotePostId == null ||
+                                value != Audience.custom)
+                              ListTile(
+                                key: Key('composer-audience-${value.wire}'),
+                                title: Text(audienceLabelOf(l10n, value.wire)),
+                                subtitle: Text(
+                                  audienceDescriptionOf(l10n, value),
+                                ),
+                                trailing: _audience == value
+                                    ? const Icon(Icons.check)
+                                    : null,
+                                onTap: () => Navigator.of(context).pop(value),
                               ),
-                              trailing: _audience == value
-                                  ? const Icon(Icons.check)
-                                  : null,
-                              onTap: () => Navigator.of(context).pop(value),
-                            ),
                         ],
                       ),
                     ),

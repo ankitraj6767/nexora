@@ -293,6 +293,10 @@ GoRouter buildRouter(Services services) {
             quotePostId: options['quotePostId'] as String?,
             communityId: options['communityId'] as String?,
             communityName: options['communityName'] as String?,
+            communityRules:
+                options['communityRules'] is CommunityComposerRulesSnapshot
+                ? options['communityRules'] as CommunityComposerRulesSnapshot
+                : null,
             // Also read from the query string, not just from `extra`. `extra` does not survive a deep link
             // or a process restart, and "post as this page" is reached by a push from the page screen — so
             // the query form is what makes that push replayable.

@@ -2961,6 +2961,9 @@
       }
     }
   },
+  "composerCommunityRulesLoaded": "Rules loaded when opening this composer.",
+  "composerCommunityRulesEmpty": "No rules were returned when opening this composer.",
+  "composerCommunityRulesUnavailable": "Community rules were not available when opening this composer.",
   "composerThisCommunity": "this community",
   "composerWhoCanReply": "Who can reply",
   "composerPollOption": "Option {number}",

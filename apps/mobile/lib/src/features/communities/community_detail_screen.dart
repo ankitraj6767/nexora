@@ -14,6 +14,7 @@ import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../util/format.dart';
 import '../../widgets/states.dart';
+import '../home/composer_screen.dart';
 import '../home/post_card.dart';
 import '../moderation/report_sheet.dart';
 import 'community_events_section.dart';
@@ -62,6 +63,7 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
   /// Posts with a moderator removal in flight.
   final Set<String> _removeBusy = {};
   List<CommunityRule> _rules = const [];
+  bool _rulesLoaded = false;
   List<CommunityAnnouncement> _announcements = const [];
   Object? _error, _rulesError, _postsError, _pinsError, _announcementsError;
   bool _loading = true,
@@ -164,6 +166,7 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
     _posts = const [];
     _pins = const [];
     _rules = const [];
+    _rulesLoaded = false;
     _announcements = const [];
     _error = null;
     _rulesError = null;
@@ -295,7 +298,10 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
     try {
       final rules = await _services.communities.rulesExact(target);
       if (!_selected(community, generation)) return;
-      setState(() => _rules = rules);
+      setState(() {
+        _rules = rules;
+        _rulesLoaded = true;
+      });
     } catch (error) {
       if (!_selected(community, generation)) return;
       if (_contentDenied(community, generation, error)) return;
@@ -777,6 +783,11 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
                     extra: {
                       'communityId': community.id,
                       'communityName': community.name,
+                      if (_rulesLoaded)
+                        'communityRules': CommunityComposerRulesSnapshot(
+                          community.id,
+                          _rules,
+                        ),
                     },
                   );
                 }
