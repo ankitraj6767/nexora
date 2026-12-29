@@ -632,6 +632,10 @@ public class ProfileService implements com.nexora.profiles.api.ProfileSummaries 
                 })
                 .orElse(displayNameBefore);
 
+        // Sparse edits must merge against the current committed profile, even when its optional row
+        // does not exist yet. Take the owner-scoped transaction lock after the identity name change
+        // above, preserving identity-before-profile ordering.
+        profiles.lockEdit(viewer.userId());
         ProfileEntity profile = profiles.findById(viewer.userId())
                 .orElseGet(() -> new ProfileEntity(viewer.userId(), clock.instant()));
         List<ProfileView.Link> linksBefore = linksOf(viewer.userId());

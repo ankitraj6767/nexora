@@ -130,6 +130,7 @@ REQUIRED = {
     "com.nexora.posts.infrastructure.DuplicateClusterStoreDbTest": 3,
     "com.nexora.privacy.domain.PrivacySettingsWriteDbTest": 2,
     "com.nexora.profiles.domain.InterestReplacementDbTest": 2,
+    "com.nexora.profiles.domain.ProfileSparseEditDbTest": 5,
     "com.nexora.reactions.domain.CommentReactionVisibilityDbTest": 2,
     "com.nexora.recommendations.domain.RecommendationFeedbackDbTest": 5,
     "com.nexora.recommendations.domain.RecommendationPendingFollowDbTest": 2,
