@@ -111,3 +111,26 @@ it('keeps the signed-in successful empty state distinct from a sign-in request',
   expect(html).toContain(t('reels.profileEmpty'));
   expect(html).not.toContain('/login');
 });
+
+it.each(['en', 'hi'] as const)(
+  'continues an empty current profile reels page in %s without claiming no reels exist',
+  async (locale) => {
+    const { ProfileReels, read, t } = fixture(locale);
+    read.mockResolvedValueOnce({ items: [], nextCursor: 'fixture-next' });
+    const html = renderToStaticMarkup(
+      await ProfileReels({
+        userId: 'fixture-user-id',
+        handle: 'fixture-creator',
+        anonymous: false,
+        cursor: 'fixture-older',
+      }),
+    );
+    expect(read.mock.calls).toEqual([
+      ['/api/v1/shortvideos/users/fixture-user-id?limit=18&cursor=fixture-older'],
+    ]);
+    expect(html).toContain('href="/u/fixture-creator?tab=reels&amp;cursor=fixture-next"');
+    expect(html).toContain(t('reels.showMore'));
+    expect(html).not.toContain(t('reels.profileEmpty'));
+    expect(html).not.toContain('/p/');
+  },
+);

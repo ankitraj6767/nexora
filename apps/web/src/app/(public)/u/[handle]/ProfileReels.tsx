@@ -80,7 +80,7 @@ export async function ProfileReels({
     );
   }
 
-  if (page.items.length === 0) {
+  if (page.items.length === 0 && !page.nextCursor) {
     return (
       <div className="nx-card p-32 text-center">
         <p className="text-sm text-text-muted">{t('reels.profileEmpty')}</p>
@@ -90,35 +90,42 @@ export async function ProfileReels({
 
   return (
     <>
-      <ul className="grid grid-cols-3 gap-4">
-        {page.items.map((video) => {
-          const poster = posterOf(video);
-          const label = video.caption?.trim()
-            ? t('reels.gridItem', { caption: video.caption.trim().slice(0, 80) })
-            : t('reels.gridItemUntitled', { time: relativeTime(video.createdAt) });
-          return (
-            <li key={video.id}>
-              <Link
-                href={`/p/${video.postId}`}
-                aria-label={label}
-                className="nx-focusable relative block aspect-[9/16] overflow-hidden rounded-md bg-surface-sunken"
-              >
-                {poster ? (
-                  // A signed rendition URL from our own storage; next/image would re-sign nothing and cache badly.
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img src={poster} alt="" loading="lazy" className="h-full w-full object-cover" />
-                ) : null}
-                <span
-                  aria-hidden="true"
-                  className="absolute bottom-4 start-4 rounded-sm bg-surface/90 px-4 text-2xs font-semibold text-text"
+      {page.items.length > 0 ? (
+        <ul className="grid grid-cols-3 gap-4">
+          {page.items.map((video) => {
+            const poster = posterOf(video);
+            const label = video.caption?.trim()
+              ? t('reels.gridItem', { caption: video.caption.trim().slice(0, 80) })
+              : t('reels.gridItemUntitled', { time: relativeTime(video.createdAt) });
+            return (
+              <li key={video.id}>
+                <Link
+                  href={`/p/${video.postId}`}
+                  aria-label={label}
+                  className="nx-focusable relative block aspect-[9/16] overflow-hidden rounded-md bg-surface-sunken"
                 >
-                  ▶ {compactCount(video.viewCount)}
-                </span>
-              </Link>
-            </li>
-          );
-        })}
-      </ul>
+                  {poster ? (
+                    // A signed rendition URL from our own storage; next/image would re-sign nothing and cache badly.
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={poster}
+                      alt=""
+                      loading="lazy"
+                      className="h-full w-full object-cover"
+                    />
+                  ) : null}
+                  <span
+                    aria-hidden="true"
+                    className="absolute bottom-4 start-4 rounded-sm bg-surface/90 px-4 text-2xs font-semibold text-text"
+                  >
+                    ▶ {compactCount(video.viewCount)}
+                  </span>
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
       {page.nextCursor ? (
         <div className="flex justify-center py-24">
           <Link
