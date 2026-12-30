@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { api, ApiError } from '@/lib/api';
 import {
   checkedManagedPagesList,
+  checkedManagedPage,
   readOwnScope,
   readManagedPages,
   readOwnManagedPages,
@@ -36,18 +37,21 @@ it('native exact current actor and bounded50 actual Page.last list, includes dra
     .mockResolvedValueOnce({ items: [page], nextCursor: null, totalCount: null });
   expect(await readOwnManagedPages()).toEqual({
     status: 'ready',
-    value: [
-      {
-        id,
-        name: page.name,
-        slug: page.slug,
-        state: 'DRAFT',
-        verified: false,
-        followerCount: 3,
-        createdAt: page.createdAt,
-        viewerRole: 'ADMIN',
-      },
-    ],
+    value: {
+      items: [
+        {
+          id,
+          name: page.name,
+          slug: page.slug,
+          state: 'DRAFT',
+          verified: false,
+          followerCount: 3,
+          createdAt: page.createdAt,
+          viewerRole: 'ADMIN',
+        },
+      ],
+      nextCursor: null,
+    },
   });
   expect(api).toHaveBeenNthCalledWith(1, '/api/v1/users/me', read);
   expect(api).toHaveBeenNthCalledWith(2, '/api/v1/pages/mine?limit=50', read);
@@ -86,7 +90,7 @@ it('current editor/analyst legitimate when not owner; public no-role row never m
   ).toBeNull();
 });
 it('invalid continuation, duplicates and cap are not valid native bounded list; actual empty valid', () => {
-  expect(checkedManagedPagesList({ items: [page], nextCursor: 'not_native' }, actor)).toBeNull();
+  expect(checkedManagedPagesList({ items: [page], nextCursor: 'not/native' }, actor)).toBeNull();
   expect(checkedManagedPagesList({ items: [page, page] }, actor)).toBeNull();
   expect(
     checkedManagedPagesList({ items: Array.from({ length: 51 }, () => page) }, actor),
@@ -112,4 +116,30 @@ it('wrong actor read skipped and native page denied/unavailable distinct from ac
   expect(await readManagedPages(actor)).toEqual({ status: 'unavailable' });
   vi.mocked(api).mockResolvedValueOnce({ items: [], nextCursor: null });
   expect(await readManagedPages(actor)).toEqual({ status: 'ready', value: [] });
+});
+
+it('native continuation is accepted without interpreting it and bounded Audience keeps only returned rows', async () => {
+  const raw = { items: [page], nextCursor: 'next_opaque', totalCount: null };
+  expect(checkedManagedPagesList(raw, actor)).toHaveLength(1);
+  expect(checkedManagedPage(raw, actor, 'next_opaque')).toBeNull();
+  vi.mocked(api).mockResolvedValueOnce(scope).mockResolvedValueOnce(raw);
+  const result = await readOwnManagedPages('previous_opaque');
+  expect(result.status).toBe('ready');
+  if (result.status === 'ready') expect(result.value.nextCursor).toBe('next_opaque');
+  expect(api).toHaveBeenNthCalledWith(
+    2,
+    '/api/v1/pages/mine?limit=50&cursor=previous_opaque',
+    read,
+  );
+  vi.mocked(api).mockResolvedValueOnce(raw);
+  expect(await readManagedPages(actor)).toMatchObject({ status: 'ready', value: [{ id }] });
+  vi.mocked(api).mockReset();
+  expect(await readOwnManagedPages(['x', 'y'])).toEqual({ status: 'invalid' });
+  expect(api).not.toHaveBeenCalled();
+  vi.mocked(api)
+    .mockResolvedValueOnce(scope)
+    .mockRejectedValueOnce(
+      new ApiError(400, { error: { code: 'INVALID_CURSOR', message: 'Invalid' } }, ''),
+    );
+  expect(await readOwnManagedPages('stale_opaque')).toEqual({ status: 'invalid' });
 });

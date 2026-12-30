@@ -22,15 +22,23 @@ export interface ListedManagedPage {
   createdAt: string;
   viewerRole: 'ADMIN' | 'EDITOR' | 'ANALYST';
 }
-export function checkedManagedPagesList(raw: unknown, actor: string): ListedManagedPage[] | null {
+export type ManagedPage = { items: ListedManagedPage[]; nextCursor: string | null };
+function validCursor(raw: unknown): raw is string {
+  return typeof raw === 'string' && /^[A-Za-z0-9_-]{1,512}$/.test(raw);
+}
+export function checkedManagedPage(
+  raw: unknown,
+  actor: string,
+  requested?: string,
+): ManagedPage | null {
   const envelope = object(raw);
-  // The actual mine endpoint is a bounded snapshot, not keyset paging. A continuation is not
-  // part of its native contract and must never be turned into a forged navigation link.
+  // The native cursor is opaque. Grant ordering is server-defined, not page creation time.
   if (
     !isUuid(actor) ||
     !Array.isArray(envelope?.items) ||
     envelope.items.length > MANAGED_PAGE_LIMIT ||
-    envelope.nextCursor != null ||
+    (envelope.nextCursor != null &&
+      (!validCursor(envelope.nextCursor) || envelope.nextCursor === requested)) ||
     (envelope.totalCount != null &&
       (!count(envelope.totalCount) || envelope.totalCount < envelope.items.length))
   )
@@ -60,7 +68,14 @@ export function checkedManagedPagesList(raw: unknown, actor: string): ListedMana
       viewerRole: page.viewerRole,
     });
   }
-  return rows;
+  return {
+    items: rows,
+    nextCursor: typeof envelope.nextCursor === 'string' ? envelope.nextCursor : null,
+  };
+}
+/** Bounded first-page aggregate for Audience, not a complete directory. */
+export function checkedManagedPagesList(raw: unknown, actor: string): ListedManagedPage[] | null {
+  return checkedManagedPage(raw, actor)?.items ?? null;
 }
 export type Read<T> = { status: 'ready'; value: T } | { status: 'denied' | 'unavailable' };
 export interface OwnScope {
@@ -86,23 +101,36 @@ export async function readOwnScope(): Promise<Read<OwnScope>> {
     return { status: 'unavailable' };
   }
 }
-export async function readManagedPages(actor: string): Promise<Read<ListedManagedPage[]>> {
+type ManagedPageRead = Read<ManagedPage> | { status: 'invalid' };
+async function readManagedPage(actor: string, cursor?: unknown): Promise<ManagedPageRead> {
+  if (cursor !== undefined && !validCursor(cursor)) return { status: 'invalid' };
   if (!isUuid(actor)) return { status: 'unavailable' };
   try {
-    const rows = checkedManagedPagesList(
-      await api<unknown>(`/api/v1/pages/mine?limit=${MANAGED_PAGE_LIMIT}`, read),
+    const query = new URLSearchParams({ limit: String(MANAGED_PAGE_LIMIT) });
+    if (typeof cursor === 'string') query.set('cursor', cursor);
+    const page = checkedManagedPage(
+      await api<unknown>(`/api/v1/pages/mine?${query}`, read),
       actor,
+      cursor,
     );
-    return rows !== null ? { status: 'ready', value: rows } : { status: 'unavailable' };
+    return page !== null ? { status: 'ready', value: page } : { status: 'unavailable' };
   } catch (error) {
     if (error instanceof ApiError) {
       if (error.isUnauthenticated) await redirectUnauthenticated();
       if (error.isForbidden) return { status: 'denied' };
+      if (error.status === 400 && error.code === 'INVALID_CURSOR') return { status: 'invalid' };
     }
     return { status: 'unavailable' };
   }
 }
-export async function readOwnManagedPages(): Promise<Read<ListedManagedPage[]>> {
+export async function readManagedPages(actor: string): Promise<Read<ListedManagedPage[]>> {
+  const result = await readManagedPage(actor);
+  return result.status === 'ready'
+    ? { status: 'ready', value: result.value.items }
+    : { status: result.status === 'invalid' ? 'unavailable' : result.status };
+}
+export async function readOwnManagedPages(cursor?: unknown): Promise<ManagedPageRead> {
+  if (cursor !== undefined && !validCursor(cursor)) return { status: 'invalid' };
   const own = await readOwnScope();
-  return own.status === 'ready' ? readManagedPages(own.value.actor) : { status: own.status };
+  return own.status === 'ready' ? readManagedPage(own.value.actor, cursor) : { status: own.status };
 }

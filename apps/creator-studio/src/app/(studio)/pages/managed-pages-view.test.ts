@@ -5,7 +5,7 @@ import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
-import type { ListedManagedPage, Read } from './managed-pages-read';
+import type { ManagedPage, Read } from './managed-pages-read';
 type Page = typeof import('./page').default;
 const source = ts.transpileModule(readFileSync(new URL('./page.tsx', import.meta.url), 'utf8'), {
   fileName: 'page.tsx',
@@ -19,7 +19,10 @@ const load = compileFunction(source, ['exports', 'require']) as (
   out: { default: Page },
   dep: (name: string) => unknown,
 ) => void;
-async function render(result: Read<ListedManagedPage[]>) {
+async function render(
+  result: Read<ManagedPage> | { status: 'invalid' },
+  cursor?: string | string[],
+) {
   const read = vi.fn().mockResolvedValue(result);
   const deps: Record<string, unknown> = {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
@@ -49,7 +52,7 @@ async function render(result: Read<ListedManagedPage[]>) {
   });
   return {
     read,
-    html: renderToStaticMarkup(await out.default()),
+    html: renderToStaticMarkup(await out.default({ searchParams: Promise.resolve({ cursor }) })),
   };
 }
 
@@ -65,7 +68,7 @@ const page = {
   viewerRole: 'ADMIN' as const,
 };
 it('valid actual bounded managed page renders draft, exact zero and target; no invented continuation', async () => {
-  const result = await render({ status: 'ready', value: [page] });
+  const result = await render({ status: 'ready', value: { items: [page], nextCursor: null } });
   expect(result.html).toContain('Synthetic page');
   expect(result.html).toContain('DRAFT');
   expect(result.html).toContain('/pages/' + id);
@@ -82,7 +85,29 @@ it('denied and unavailable not fake empty or create controls; actual empty offer
       status === 'denied' ? 'Denied: pages' : 'Your managed pages could not be confirmed',
     );
   }
-  const empty = await render({ status: 'ready', value: [] });
+  const empty = await render({ status: 'ready', value: { items: [], nextCursor: null } });
   expect(empty.html).toContain('No pages yet');
   expect(empty.html).toContain('Create your first page');
+});
+
+it('retains exact continuation while showing only returned rows and truthful empty older pages', async () => {
+  const result = await render(
+    { status: 'ready', value: { items: [page], nextCursor: 'opaque_next' } },
+    'opaque_current',
+  );
+  expect(result.read).toHaveBeenCalledExactlyOnceWith('opaque_current');
+  expect(result.html).toContain('/pages?cursor=opaque_next');
+  expect(result.html).toContain('Back to the first page');
+  expect(result.html).toContain('Synthetic page');
+  const empty = await render(
+    { status: 'ready', value: { items: [], nextCursor: 'opaque_next' } },
+    'opaque_current',
+  );
+  expect(empty.html).toContain('No managed pages on this page');
+  expect(empty.html).not.toContain('No pages yet');
+  expect(empty.html).toContain('More managed pages');
+  const invalid = await render({ status: 'invalid' }, 'stale');
+  expect(invalid.html).toContain('This managed pages view is no longer available.');
+  expect(invalid.html).toContain('Back to the first page');
+  expect(invalid.html).not.toContain('Create page');
 });

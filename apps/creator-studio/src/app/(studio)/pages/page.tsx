@@ -22,8 +22,13 @@ export const metadata: Metadata = { title: 'Pages' };
  * all, which is rendered as an access notice rather than an empty list, because "you cannot create
  * pages" and "you have no pages" are different facts.
  */
-export default async function PagesPage() {
-  const response = await readOwnManagedPages();
+export default async function PagesPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ cursor?: string | string[] }>;
+}) {
+  const cursor = (await searchParams).cursor;
+  const response = await readOwnManagedPages(cursor);
   if (response.status !== 'ready')
     return (
       <>
@@ -31,11 +36,22 @@ export default async function PagesPage() {
         {response.status === 'denied' ? (
           <AccessNotice what="pages" />
         ) : (
-          <ErrorNote message="Your managed pages could not be confirmed. Try again." />
+          <ErrorNote
+            message={
+              response.status === 'invalid'
+                ? 'This managed pages view is no longer available.'
+                : 'Your managed pages could not be confirmed. Try again.'
+            }
+          />
         )}
+        {response.status !== 'denied' ? (
+          <Link href="/pages" className="nx-btn-secondary">
+            {cursor ? 'Back to the first page' : 'Try again'}
+          </Link>
+        ) : null}
       </>
     );
-  const pages = response.value;
+  const { items: pages, nextCursor } = response.value;
 
   return (
     <>
@@ -51,18 +67,24 @@ export default async function PagesPage() {
 
       {pages.length >= MANAGED_PAGE_LIMIT ? (
         <p className="mb-12 text-xs text-text-subtle">
-          Showing up to {MANAGED_PAGE_LIMIT} pages returned by the bounded management API.
+          Showing up to {MANAGED_PAGE_LIMIT} managed pages on this directory page.
         </p>
       ) : null}
 
       {pages.length === 0 ? (
         <EmptyState
-          title="No pages yet"
-          body="A page is a public presence for a business, brand or public figure — separate from your personal profile."
+          title={cursor || nextCursor ? 'No managed pages on this page' : 'No pages yet'}
+          body={
+            cursor || nextCursor
+              ? 'Use the navigation below to browse your managed pages.'
+              : 'A page is a public presence for a business, brand or public figure — separate from your personal profile.'
+          }
           action={
-            <Link href="/pages/new" className="nx-btn-primary">
-              Create your first page
-            </Link>
+            !cursor && !nextCursor ? (
+              <Link href="/pages/new" className="nx-btn-primary">
+                Create your first page
+              </Link>
+            ) : undefined
           }
         />
       ) : (
@@ -94,6 +116,24 @@ export default async function PagesPage() {
           ))}
         </div>
       )}
+      {cursor || nextCursor ? (
+        <nav aria-label="Managed pages pagination" className="mt-16 flex flex-wrap gap-8">
+          {cursor ? (
+            <Link href="/pages" className="nx-btn-secondary" prefetch={false}>
+              Back to the first page
+            </Link>
+          ) : null}
+          {nextCursor ? (
+            <Link
+              href={`/pages?cursor=${encodeURIComponent(nextCursor)}`}
+              className="nx-btn-secondary"
+              prefetch={false}
+            >
+              More managed pages
+            </Link>
+          ) : null}
+        </nav>
+      ) : null}
     </>
   );
 }
