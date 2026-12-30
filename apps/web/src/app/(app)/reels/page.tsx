@@ -76,7 +76,7 @@ export default async function ReelsPage({
         </div>
       ) : null}
 
-      {page?.items.length === 0 ? (
+      {page?.items.length === 0 && !page.nextCursor ? (
         <div className="nx-card p-32 text-center">
           <h2 className="text-lg">{t('reels.noneYet')}</h2>
           <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">
@@ -86,32 +86,30 @@ export default async function ReelsPage({
       ) : null}
 
       {page && page.items.length > 0 ? (
-        <>
-          <ul className="grid gap-16 sm:grid-cols-2">
-            {page.items.map((video) => (
-              <li key={video.id}>
-                <ReelCard
-                  video={video}
-                  viewerId={viewerId}
-                  editWindowSeconds={editWindowSeconds}
-                  gifConfig={gifConfig}
-                  reportOptions={reportOptions}
-                />
-              </li>
-            ))}
-          </ul>
+        <ul className="grid gap-16 sm:grid-cols-2">
+          {page.items.map((video) => (
+            <li key={video.id}>
+              <ReelCard
+                video={video}
+                viewerId={viewerId}
+                editWindowSeconds={editWindowSeconds}
+                gifConfig={gifConfig}
+                reportOptions={reportOptions}
+              />
+            </li>
+          ))}
+        </ul>
+      ) : null}
 
-          {page.nextCursor ? (
-            <div className="flex justify-center pb-32">
-              <Link
-                href={`/reels?cursor=${encodeURIComponent(page.nextCursor)}`}
-                className="nx-btn-secondary"
-              >
-                {t('reels.showMore')}
-              </Link>
-            </div>
-          ) : null}
-        </>
+      {page?.nextCursor ? (
+        <div className="flex justify-center pb-32">
+          <Link
+            href={`/reels?cursor=${encodeURIComponent(page.nextCursor)}`}
+            className="nx-btn-secondary"
+          >
+            {t('reels.showMore')}
+          </Link>
+        </div>
       ) : null}
     </div>
   );

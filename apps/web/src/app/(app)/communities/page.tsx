@@ -175,7 +175,7 @@ export default async function CommunitiesPage({
               {t('common.retry')}
             </Link>
           </div>
-        ) : discover.page.items.length === 0 ? (
+        ) : discover.page.items.length === 0 && !discover.page.nextCursor ? (
           <div className="nx-card p-24 text-center">
             <p className="text-sm font-medium text-text">
               {cursor ? t('communities.noMore') : t('communities.none')}
@@ -195,13 +195,15 @@ export default async function CommunitiesPage({
           </div>
         ) : (
           <>
-            <ul className="nx-card divide-y divide-border">
-              {discover.page.items.map((community) => (
-                <li key={community.id}>
-                  <CommunityCard community={community} />
-                </li>
-              ))}
-            </ul>
+            {discover.page.items.length > 0 ? (
+              <ul className="nx-card divide-y divide-border">
+                {discover.page.items.map((community) => (
+                  <li key={community.id}>
+                    <CommunityCard community={community} />
+                  </li>
+                ))}
+              </ul>
+            ) : null}
 
             {/*
               End of list is `nextCursor == null`, never a short page. Also note the cursor is bound to the
