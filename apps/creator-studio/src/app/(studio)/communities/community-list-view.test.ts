@@ -19,7 +19,7 @@ const load = compileFunction(source, ['exports', 'require']) as (
   out: { default: Page },
   dep: (name: string) => unknown,
 ) => void;
-async function render(result: CommunityListRead) {
+async function render(result: CommunityListRead, cursor?: string | string[]) {
   const read = vi.fn().mockResolvedValue(result);
   const deps: Record<string, unknown> = {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
@@ -51,7 +51,7 @@ async function render(result: CommunityListRead) {
   });
   return {
     read,
-    html: renderToStaticMarkup(await out.default()),
+    html: renderToStaticMarkup(await out.default({ searchParams: Promise.resolve({ cursor }) })),
   };
 }
 
@@ -81,6 +81,7 @@ it('bounded visible counts only, unavailable/denied separate and correct managem
     listed: 2,
     memberOnly: 1,
     memberSum: 1,
+    nextCursor: null,
   });
   expect(result.html).toContain('up to 50');
   expect(result.html).toContain('/communities/' + id);
@@ -98,6 +99,36 @@ it('native denied/unavailable no fake empty; member-only bounded list honest', a
       status === 'denied' ? 'Denied: your communities' : 'Your communities could not be confirmed',
     );
   }
-  const empty = await render({ status: 'ready', rows: [], listed: 1, memberOnly: 1, memberSum: 0 });
+  const empty = await render({
+    status: 'ready',
+    rows: [],
+    listed: 1,
+    memberOnly: 1,
+    memberSum: 0,
+    nextCursor: null,
+  });
   expect(empty.html).toContain('No moderated communities in this list');
+});
+
+it('member-only current page retains more communities and explicit first-page recovery', async () => {
+  const result = await render(
+    {
+      status: 'ready',
+      rows: [],
+      listed: 1,
+      memberOnly: 1,
+      memberSum: 0,
+      nextCursor: 'opaque_next',
+    },
+    'opaque_current',
+  );
+  expect(result.read).toHaveBeenCalledExactlyOnceWith('opaque_current');
+  expect(result.html).toContain('No moderated communities in this list');
+  expect(result.html).toContain('/communities?cursor=opaque_next');
+  expect(result.html).toContain('More communities');
+  expect(result.html).toContain('Back to the first page');
+  const invalid = await render({ status: 'invalid' }, 'stale_opaque');
+  expect(invalid.html).toContain('This communities list page is no longer available.');
+  expect(invalid.html).toContain('Back to the first page');
+  expect(invalid.html).not.toContain('No moderated communities');
 });

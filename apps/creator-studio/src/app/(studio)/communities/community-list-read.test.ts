@@ -1,6 +1,11 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { api, ApiError } from '@/lib/api';
-import { checkedCommunityList, readCommunityList, memberSum } from './community-list-read';
+import {
+  checkedCommunityList,
+  checkedCommunityPage,
+  readCommunityList,
+  memberSum,
+} from './community-list-read';
 vi.mock('@/lib/api', async (original) => ({
   ...(await original<typeof import('@/lib/api')>()),
   api: vi.fn(),
@@ -128,7 +133,7 @@ it('real bounded list no cursor, duplicate rejected, current member-only row val
     'MEMBER',
   );
   expect(checkedCommunityList({ items: [community, community] }, actor)).toBeNull();
-  expect(checkedCommunityList({ items: [community], nextCursor: 'not_native' }, actor)).toBeNull();
+  expect(checkedCommunityList({ items: [community], nextCursor: 'not/native' }, actor)).toBeNull();
   expect(checkedCommunityList({ items: [] }, actor)).toEqual([]);
 });
 it('unconfirmed actor or list skips all queues, native denied distinct', async () => {
@@ -159,6 +164,7 @@ it('actual member-only list no moderation reads and safe sum does not overflow',
     memberOnly: 1,
     listed: 1,
     memberSum: 0,
+    nextCursor: null,
   });
   expect(api).toHaveBeenCalledTimes(2);
   expect(memberSum([{ memberCount: Number.MAX_SAFE_INTEGER }, { memberCount: 1 }])).toBeNull();
@@ -177,4 +183,34 @@ it('wrong-target rows and filtered zero continuation independent, no hidden tota
     ],
   });
   expect(JSON.stringify(result)).not.toContain('99');
+});
+
+it('opaque native continuation survives member-only page and invalid or repeated cursor never loads queue data', async () => {
+  const raw = { items: [plain], nextCursor: 'opaque_next', totalCount: null };
+  expect(checkedCommunityPage(raw, actor, 'opaque_next')).toBeNull();
+  vi.mocked(api).mockResolvedValueOnce(own).mockResolvedValueOnce(raw);
+  expect(await readCommunityList('opaque_current')).toEqual({
+    status: 'ready',
+    rows: [],
+    memberOnly: 1,
+    listed: 1,
+    memberSum: 0,
+    nextCursor: 'opaque_next',
+  });
+  expect(api).toHaveBeenNthCalledWith(
+    2,
+    '/api/v1/communities/mine?limit=50&cursor=opaque_current',
+    read,
+  );
+  expect(api).toHaveBeenCalledTimes(2);
+  vi.mocked(api).mockReset();
+  expect(await readCommunityList(['x', 'y'])).toEqual({ status: 'invalid' });
+  expect(api).not.toHaveBeenCalled();
+  vi.mocked(api)
+    .mockResolvedValueOnce(own)
+    .mockRejectedValueOnce(
+      new ApiError(400, { error: { code: 'INVALID_CURSOR', message: 'Invalid' } }, ''),
+    );
+  expect(await readCommunityList('stale_opaque')).toEqual({ status: 'invalid' });
+  expect(api).toHaveBeenCalledTimes(2);
 });

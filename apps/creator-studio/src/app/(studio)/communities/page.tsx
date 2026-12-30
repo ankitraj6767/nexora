@@ -7,8 +7,13 @@ import { readCommunityList, type QueueCount } from './community-list-read';
 export const metadata: Metadata = { title: 'Communities' };
 
 /** Bounded current memberships and the visible queues of communities this actor moderates. */
-export default async function CommunitiesPage() {
-  const result = await readCommunityList();
+export default async function CommunitiesPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ cursor?: string | string[] }>;
+}) {
+  const cursor = (await searchParams).cursor;
+  const result = await readCommunityList(cursor);
   if (result.status !== 'ready')
     return (
       <>
@@ -16,11 +21,22 @@ export default async function CommunitiesPage() {
         {result.status === 'denied' ? (
           <AccessNotice what="your communities" />
         ) : (
-          <ErrorNote message="Your communities could not be confirmed. Try again." />
+          <ErrorNote
+            message={
+              result.status === 'invalid'
+                ? 'This communities list page is no longer available.'
+                : 'Your communities could not be confirmed. Try again.'
+            }
+          />
         )}
+        {result.status !== 'denied' ? (
+          <Link href="/communities" className="nx-btn-secondary">
+            {cursor ? 'Back to the first page' : 'Try again'}
+          </Link>
+        ) : null}
       </>
     );
-  const { rows, memberOnly, listed, memberSum } = result;
+  const { rows, memberOnly, listed, memberSum, nextCursor } = result;
   const waitingLabel = (count: QueueCount) => {
     if (count.status === 'denied') return 'no access';
     if (count.status === 'unavailable') return 'unavailable';
@@ -39,7 +55,7 @@ export default async function CommunitiesPage() {
       />
 
       <p className="mb-12 text-xs text-text-subtle">
-        This list covers up to 50 current memberships returned by the management API. Queue counts
+        This page covers up to 50 current memberships returned by the management API. Queue counts
         show only entries available for you to review.
       </p>
       {rows.length === 0 ? (
@@ -49,7 +65,7 @@ export default async function CommunitiesPage() {
             memberOnly > 0
               ? `The list includes ${memberOnly} member-only communities. Communities you own or moderate appear here.`
               : listed === 0
-                ? 'No current memberships were returned. Communities you own or moderate appear here.'
+                ? 'No current memberships were returned on this page. Communities you own or moderate appear here.'
                 : 'Communities you own or moderate appear here.'
           }
         />
@@ -107,6 +123,24 @@ export default async function CommunitiesPage() {
           ) : null}
         </>
       )}
+      {cursor || nextCursor ? (
+        <nav aria-label="Communities pagination" className="mt-16 flex flex-wrap gap-8">
+          {cursor ? (
+            <Link href="/communities" className="nx-btn-secondary" prefetch={false}>
+              Back to the first page
+            </Link>
+          ) : null}
+          {nextCursor ? (
+            <Link
+              href={`/communities?cursor=${encodeURIComponent(nextCursor)}`}
+              className="nx-btn-secondary"
+              prefetch={false}
+            >
+              More communities
+            </Link>
+          ) : null}
+        </nav>
+      ) : null}
     </>
   );
 }

@@ -14,13 +14,21 @@ function object(raw: unknown): Record<string, unknown> | null {
     : null;
 }
 type CommunityRow = NonNullable<ReturnType<typeof checkedCommunity>> & { quarantined: boolean };
-export function checkedCommunityList(raw: unknown, actor: string): CommunityRow[] | null {
+type CommunityPage = { items: CommunityRow[]; nextCursor: string | null };
+function validCursor(raw: unknown): raw is string {
+  return typeof raw === 'string' && /^[A-Za-z0-9_-]{1,512}$/.test(raw);
+}
+export function checkedCommunityPage(
+  raw: unknown,
+  actor: string,
+  requested?: string,
+): CommunityPage | null {
   const p = object(raw);
   if (
     !isUuid(actor) ||
     !Array.isArray(p?.items) ||
     p.items.length > LIST_LIMIT ||
-    p.nextCursor != null ||
+    (p.nextCursor != null && (!validCursor(p.nextCursor) || p.nextCursor === requested)) ||
     (p.totalCount != null &&
       (typeof p.totalCount !== 'number' ||
         !Number.isSafeInteger(p.totalCount) ||
@@ -42,7 +50,10 @@ export function checkedCommunityList(raw: unknown, actor: string): CommunityRow[
     seen.add(community.id.toLowerCase());
     rows.push({ ...community, quarantined: value.quarantined });
   }
-  return rows;
+  return { items: rows, nextCursor: typeof p.nextCursor === 'string' ? p.nextCursor : null };
+}
+export function checkedCommunityList(raw: unknown, actor: string): CommunityRow[] | null {
+  return checkedCommunityPage(raw, actor)?.items ?? null;
 }
 export type QueueCount =
   | { status: 'ready'; visible: number; more: boolean }
@@ -59,8 +70,9 @@ export type CommunityListRead =
       memberOnly: number;
       listed: number;
       memberSum: number | null;
+      nextCursor: string | null;
     }
-  | { status: 'denied' | 'unavailable' };
+  | { status: 'denied' | 'unavailable' | 'invalid' };
 const read = { expectedStatus: 200, cache: 'no-store' as const };
 async function queue(
   path: string,
@@ -85,24 +97,30 @@ export function memberSum(rows: readonly Pick<CommunityRow, 'memberCount'>[]): n
   }
   return sum;
 }
-export async function readCommunityList(): Promise<CommunityListRead> {
+export async function readCommunityList(cursor?: unknown): Promise<CommunityListRead> {
+  if (cursor !== undefined && !validCursor(cursor)) return { status: 'invalid' };
   const own = await readOwnScope();
   if (own.status !== 'ready') return { status: own.status };
   const actor = own.value.actor;
-  let list: CommunityRow[] | null;
+  let page: CommunityPage | null;
   try {
-    list = checkedCommunityList(
-      await api<unknown>(`/api/v1/communities/mine?limit=${LIST_LIMIT}`, read),
+    const query = new URLSearchParams({ limit: String(LIST_LIMIT) });
+    if (typeof cursor === 'string') query.set('cursor', cursor);
+    page = checkedCommunityPage(
+      await api<unknown>(`/api/v1/communities/mine?${query}`, read),
       actor,
+      cursor,
     );
-    if (!list) return { status: 'unavailable' };
+    if (!page) return { status: 'unavailable' };
   } catch (error) {
     if (error instanceof ApiError) {
       if (error.isUnauthenticated) await redirectUnauthenticated();
       if (error.isForbidden) return { status: 'denied' };
+      if (error.status === 400 && error.code === 'INVALID_CURSOR') return { status: 'invalid' };
     }
     return { status: 'unavailable' };
   }
+  const list = page.items;
   const moderated = list.filter((c) => c.viewerRole === 'OWNER' || c.viewerRole === 'MODERATOR');
   const rows: ManagedCommunityRow[] = [];
   // Existing per-community endpoints own the authorization. Bound fan-out and retain only
@@ -134,5 +152,6 @@ export async function readCommunityList(): Promise<CommunityListRead> {
     memberOnly: list.length - moderated.length,
     listed: list.length,
     memberSum: memberSum(moderated),
+    nextCursor: page.nextCursor,
   };
 }
