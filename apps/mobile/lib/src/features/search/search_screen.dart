@@ -23,7 +23,17 @@ import '../../theme/brand.dart';
 
 /// Which search the screen runs. Each tab is its own endpoint with its own gate, never a client-side filter
 /// over another tab's results.
-enum SearchTab { all, people, creators, posts, videos, events, hashtags, communities, pages }
+enum SearchTab {
+  all,
+  people,
+  creators,
+  posts,
+  videos,
+  events,
+  hashtags,
+  communities,
+  pages,
+}
 
 /// Universal search: people, creators, posts, videos, events, hashtags, communities and pages.
 ///
@@ -54,7 +64,12 @@ class SearchScreen extends StatefulWidget {
 
 /// One page of any tab's results: [items] are [SearchResult], [Event], [Community] or [PageProfile].
 class _ResultPage {
-  const _ResultPage(this.items, {this.cursor, this.hasMore = false, this.degraded = false});
+  const _ResultPage(
+    this.items, {
+    this.cursor,
+    this.hasMore = false,
+    this.degraded = false,
+  });
 
   final List<Object> items;
   final String? cursor;
@@ -66,7 +81,9 @@ class _SearchScreenState extends State<SearchScreen> {
   static const _pageSize = 25;
   static const _suggestDelay = Duration(milliseconds: 250);
 
-  late final TextEditingController _query = TextEditingController(text: widget.initialQuery ?? '');
+  late final TextEditingController _query = TextEditingController(
+    text: widget.initialQuery ?? '',
+  );
 
   List<String> _recent = const [];
   RecentSearchClearOutcome? _recentNotice;
@@ -101,7 +118,8 @@ class _SearchScreenState extends State<SearchScreen> {
   String? _scopeOwner;
   StreamSubscription<void>? _credentialChanges;
 
-  bool get _ownsScope => _scopeOwner != null &&
+  bool get _ownsScope =>
+      _scopeOwner != null &&
       _scopeOwner == _services.session.profileCacheOwner &&
       _scopeSession == _services.api.sessionGeneration;
 
@@ -116,8 +134,9 @@ class _SearchScreenState extends State<SearchScreen> {
       _discoverySequence++;
       setState(() {
         _recent = const [];
-        _recentNotice = _recentClearing ? RecentSearchClearOutcome.unconfirmed :
-            _services.discovery.recentClearReview;
+        _recentNotice = _recentClearing
+            ? RecentSearchClearOutcome.unconfirmed
+            : _services.discovery.recentClearReview;
         _recentClearing = false;
         _recentReviewing = false;
       });
@@ -164,15 +183,19 @@ class _SearchScreenState extends State<SearchScreen> {
     _recentEpoch = _services.api.credentialEpoch;
     _recentNotice = _services.discovery.recentClearReview;
     _services.session.addListener(_syncScope);
-    _credentialChanges = _services.api.credentialEpochChanges.listen((_) => _syncScope());
+    _credentialChanges = _services.api.credentialEpochChanges.listen(
+      (_) => _syncScope(),
+    );
     _loadSuggestions();
     final initial = (widget.initialQuery ?? '').trim();
     if (initial.isNotEmpty) {
       final initialOwner = _scopeOwner;
       final initialSession = _scopeSession;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _ownsScope &&
-            initialOwner == _scopeOwner && initialSession == _scopeSession) {
+        if (mounted &&
+            _ownsScope &&
+            initialOwner == _scopeOwner &&
+            initialSession == _scopeSession) {
           _submit(initial);
         }
       });
@@ -191,12 +214,20 @@ class _SearchScreenState extends State<SearchScreen> {
   Future<void> _loadSuggestions() async {
     if (!_ownsScope || _recentClearing || _recentReviewing) return;
     final sequence = ++_discoverySequence, epoch = _recentEpoch;
-    bool current() => mounted && _ownsScope && sequence == _discoverySequence &&
+    bool current() =>
+        mounted &&
+        _ownsScope &&
+        sequence == _discoverySequence &&
         epoch == _services.api.credentialEpoch;
-    final recent = _recentNotice != null ? <String>[] :
-        await _services.discovery.recentSearches().catchError((_) => <String>[]);
+    final recent = _recentNotice != null
+        ? <String>[]
+        : await _services.discovery.recentSearches().catchError(
+            (_) => <String>[],
+          );
     if (!current()) return;
-    final trending = await _services.discovery.trending(limit: 10).catchError((_) => <TrendingTerm>[]);
+    final trending = await _services.discovery
+        .trending(limit: 10)
+        .catchError((_) => <TrendingTerm>[]);
     if (!current()) return;
     setState(() {
       _recent = recent;
@@ -208,36 +239,56 @@ class _SearchScreenState extends State<SearchScreen> {
   Future<void> _clearRecent() async {
     if (!_ownsScope || _recentClearing || _recentReviewing) return;
     final sequence = ++_discoverySequence, epoch = _recentEpoch;
-    bool current() => mounted && _ownsScope && sequence == _discoverySequence &&
+    bool current() =>
+        mounted &&
+        _ownsScope &&
+        sequence == _discoverySequence &&
         epoch == _services.api.credentialEpoch;
-    setState(() { _recentClearing = true; _recent = const []; });
+    setState(() {
+      _recentClearing = true;
+      _recent = const [];
+    });
     final outcome = await _services.discovery.clearRecentSearches();
     if (!mounted || !current()) return;
     setState(() {
       _recentClearing = false;
-      _recentNotice = outcome == RecentSearchClearOutcome.confirmed ? null :
-          outcome == RecentSearchClearOutcome.retired ? RecentSearchClearOutcome.unconfirmed : outcome;
+      _recentNotice = outcome == RecentSearchClearOutcome.confirmed
+          ? null
+          : outcome == RecentSearchClearOutcome.retired
+          ? RecentSearchClearOutcome.unconfirmed
+          : outcome;
     });
     if (outcome == RecentSearchClearOutcome.confirmed) {
-      showMessage(context,L10n.of(context).searchRecentCleared);
+      showMessage(context, L10n.of(context).searchRecentCleared);
     }
   }
 
   Future<void> _reviewRecent() async {
     if (!_ownsScope || _recentClearing || _recentReviewing) return;
     final sequence = ++_discoverySequence, epoch = _recentEpoch;
-    bool current() => mounted && _ownsScope && sequence == _discoverySequence &&
+    bool current() =>
+        mounted &&
+        _ownsScope &&
+        sequence == _discoverySequence &&
         epoch == _services.api.credentialEpoch;
     setState(() => _recentReviewing = true);
     try {
-      final reviewed = await _services.discovery.recentSearches(requireServer:true);
+      final reviewed = await _services.discovery.recentSearches(
+        requireServer: true,
+      );
       if (!current()) return;
       setState(() {
         _recent = reviewed;
         _recentNotice = _services.discovery.recentClearReview;
       });
     } catch (_) {
-      if (mounted && current()) showMessage(context,L10n.of(context).searchRecentReviewUnavailable,isError:true);
+      if (mounted && current()) {
+        showMessage(
+          context,
+          L10n.of(context).searchRecentReviewUnavailable,
+          isError: true,
+        );
+      }
     } finally {
       if (current()) setState(() => _recentReviewing = false);
     }
@@ -273,7 +324,9 @@ class _SearchScreenState extends State<SearchScreen> {
     _debounce = Timer(_suggestDelay, () async {
       if (!mounted || !_ownsScope || current != _suggestSequence) return;
       try {
-        final people = await NexoraScope.of(context).discovery.suggestUsers(prefix, limit: 6);
+        final people = await NexoraScope.of(
+          context,
+        ).discovery.suggestUsers(prefix, limit: 6);
         if (!mounted || !_ownsScope || current != _suggestSequence) return;
         setState(() => _suggestions = people);
       } catch (_) {
@@ -350,12 +403,15 @@ class _SearchScreenState extends State<SearchScreen> {
       });
       if (!more) {
         // The query's length, never the query. First page only: paging is not a new search.
-        services.analytics.record('search_performed', properties: {
-          'queryLength': query.runes.length,
-          'type': tab.name.toUpperCase(),
-          'resultCount': page.items.length,
-          'latencyMs': clock.elapsedMilliseconds,
-        });
+        services.analytics.record(
+          'search_performed',
+          properties: {
+            'queryLength': query.runes.length,
+            'type': tab.name.toUpperCase(),
+            'resultCount': page.items.length,
+            'latencyMs': clock.elapsedMilliseconds,
+          },
+        );
         // Refreshed after a search so the recent list reflects what the server recorded.
         _loadSuggestions();
       }
@@ -373,46 +429,102 @@ class _SearchScreenState extends State<SearchScreen> {
     }
   }
 
-  Future<_ResultPage> _fetch(Services services, SearchTab tab, String query, String? cursor) async {
+  Future<_ResultPage> _fetch(
+    Services services,
+    SearchTab tab,
+    String query,
+    String? cursor,
+  ) async {
     final discovery = services.discovery;
-    _ResultPage hits(SearchResponse response) => _ResultPage(response.results,
-        cursor: response.nextCursor, hasMore: response.hasMore, degraded: response.degraded);
+    _ResultPage hits(SearchResponse response) => _ResultPage(
+      response.results,
+      cursor: response.nextCursor,
+      hasMore: response.hasMore,
+      degraded: response.degraded,
+    );
     switch (tab) {
       case SearchTab.all:
         return hits(await discovery.search(query, limit: _pageSize));
       case SearchTab.people:
         return hits(await discovery.searchPeople(query, limit: _pageSize));
       case SearchTab.creators:
-        return hits(await discovery.searchPeople(query, creatorsOnly: true, limit: _pageSize));
+        return hits(
+          await discovery.searchPeople(
+            query,
+            creatorsOnly: true,
+            limit: _pageSize,
+          ),
+        );
       case SearchTab.posts:
-        return hits(await discovery.searchPosts(query,
-            filters: _postFilters, cursor: cursor, limit: _pageSize));
+        return hits(
+          await discovery.searchPosts(
+            query,
+            filters: _postFilters,
+            cursor: cursor,
+            limit: _pageSize,
+          ),
+        );
       case SearchTab.videos:
-        return hits(await discovery.searchVideos(query,
-            filters: _postFilters, cursor: cursor, limit: _pageSize));
+        return hits(
+          await discovery.searchVideos(
+            query,
+            filters: _postFilters,
+            cursor: cursor,
+            limit: _pageSize,
+          ),
+        );
       case SearchTab.hashtags:
-        return hits(await discovery.searchHashtagResults(query, limit: _pageSize));
+        return hits(
+          await discovery.searchHashtagResults(query, limit: _pageSize),
+        );
       case SearchTab.events:
-        final page = await discovery.searchEvents(query,
-            upcoming: !_includePastEvents, cursor: cursor, limit: _pageSize);
-        return _ResultPage(page.items, cursor: page.nextCursor, hasMore: page.hasMore);
+        final page = await discovery.searchEvents(
+          query,
+          upcoming: !_includePastEvents,
+          cursor: cursor,
+          limit: _pageSize,
+        );
+        return _ResultPage(
+          page.items,
+          cursor: page.nextCursor,
+          hasMore: page.hasMore,
+        );
       case SearchTab.communities:
-        final page = await services.communities.search(query, cursor: cursor, limit: _pageSize);
-        return _ResultPage(page.items, cursor: page.nextCursor, hasMore: page.hasMore);
+        final page = await services.communities.search(
+          query,
+          cursor: cursor,
+          limit: _pageSize,
+        );
+        return _ResultPage(
+          page.items,
+          cursor: page.nextCursor,
+          hasMore: page.hasMore,
+        );
       case SearchTab.pages:
-        final page = await services.pages.search(query, cursor: cursor, limit: _pageSize);
-        return _ResultPage(page.items, cursor: page.nextCursor, hasMore: page.hasMore);
+        final page = await services.pages.search(
+          query,
+          cursor: cursor,
+          limit: _pageSize,
+        );
+        return _ResultPage(
+          page.items,
+          cursor: page.nextCursor,
+          hasMore: page.hasMore,
+        );
     }
   }
 
   void _open(SearchResult result, int position) {
     // Only an opaque id: a hashtag result's id can be the tag itself.
     final opaque = RegExp(r'^[0-9a-fA-F-]{36}$').hasMatch(result.id);
-    NexoraScope.of(context).analytics.record('search_result_opened', properties: {
-      'resultType': result.kind,
-      'position': position,
-      'resultId': opaque ? result.id : null,
-    });
+    NexoraScope.of(context).analytics.record(
+      'search_result_opened',
+      properties: {
+        'resultType': result.kind,
+        'position': position,
+        'resultId': opaque ? result.id : null,
+      },
+    );
     switch (result.kind) {
       case 'USER':
         context.push('/u/${result.handle ?? result.id}');
@@ -471,30 +583,31 @@ class _SearchScreenState extends State<SearchScreen> {
       body: _typing
           ? _typeahead(context, l10n)
           : !hasResults
-              ? _discovery(context, l10n)
-              : Column(
-                  children: [
-                    _tabRow(context, l10n),
-                    if (_tab == SearchTab.posts || _tab == SearchTab.videos) _postFilterRow(context, l10n),
-                    if (_tab == SearchTab.events) _eventsFilterRow(context, l10n),
-                    if (_degraded)
-                      NoticeBanner(
-                        message: l10n.searchDegraded,
-                        icon: Icons.warning_amber_outlined,
-                        tone: NoticeTone.warning,
-                        onAction: _run,
-                        actionLabel: l10n.actionRetry,
-                      ),
-                    Expanded(child: _results(context, l10n)),
-                  ],
-                ),
+          ? _discovery(context, l10n)
+          : Column(
+              children: [
+                _tabRow(context, l10n),
+                if (_tab == SearchTab.posts || _tab == SearchTab.videos)
+                  _postFilterRow(context, l10n),
+                if (_tab == SearchTab.events) _eventsFilterRow(context, l10n),
+                if (_degraded)
+                  NoticeBanner(
+                    message: l10n.searchDegraded,
+                    icon: Icons.warning_amber_outlined,
+                    tone: NoticeTone.warning,
+                    onAction: _run,
+                    actionLabel: l10n.actionRetry,
+                  ),
+                Expanded(child: _results(context, l10n)),
+              ],
+            ),
     );
   }
 
   Widget _results(BuildContext context, L10n l10n) {
     if (_searching) return const SkeletonFeed(rows: 5);
     if (_error != null) return ErrorStateView(error: _error!, onRetry: _run);
-    if (_items.isEmpty) {
+    if (_items.isEmpty && _cursor == null && !_hasMore) {
       return EmptyStateView(
         title: l10n.emptySearchNoResults(_submitted ?? ''),
         message: l10n.searchNoResultsBody,
@@ -516,17 +629,29 @@ class _SearchScreenState extends State<SearchScreen> {
                   if (_loadMoreFailed)
                     Padding(
                       padding: const EdgeInsets.only(bottom: Space.x8),
-                      child: Text(l10n.searchLoadMoreFailed,
-                          style: TextStyle(color: colors.textMuted, fontSize: 12)),
+                      child: Text(
+                        l10n.searchLoadMoreFailed,
+                        style: TextStyle(color: colors.textMuted, fontSize: 12),
+                      ),
                     ),
                   _loadingMore
                       ? const SizedBox(
-                          height: 48, child: Center(child: CircularProgressIndicator.adaptive()))
+                          height: 48,
+                          child: Center(
+                            child: CircularProgressIndicator.adaptive(),
+                          ),
+                        )
                       : OutlinedButton(
                           key: const Key('search-load-more'),
                           onPressed: () => _run(more: true),
-                          style: OutlinedButton.styleFrom(minimumSize: const Size(0, 48)),
-                          child: Text(_loadMoreFailed ? l10n.actionRetry : l10n.searchLoadMore),
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(0, 48),
+                          ),
+                          child: Text(
+                            _loadMoreFailed
+                                ? l10n.actionRetry
+                                : l10n.searchLoadMore,
+                          ),
                         ),
                 ],
               ),
@@ -543,7 +668,10 @@ class _SearchScreenState extends State<SearchScreen> {
         }
         final item = _items[index];
         return switch (item) {
-          SearchResult result => _ResultRow(result: result, onTap: () => _open(result, index)),
+          SearchResult result => _ResultRow(
+            result: result,
+            onTap: () => _open(result, index),
+          ),
           Event event => EventTile(event: event),
           Community community => CommunityTile(community: community),
           PageProfile page => PageTile(page: page),
@@ -559,8 +687,13 @@ class _SearchScreenState extends State<SearchScreen> {
       container: true,
       label: l10n.searchTabs,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: Space.x12, vertical: Space.x8),
-        decoration: BoxDecoration(border: Border(bottom: BorderSide(color: colors.border))),
+        padding: const EdgeInsets.symmetric(
+          horizontal: Space.x12,
+          vertical: Space.x8,
+        ),
+        decoration: BoxDecoration(
+          border: Border(bottom: BorderSide(color: colors.border)),
+        ),
         child: SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           child: Row(
@@ -570,7 +703,10 @@ class _SearchScreenState extends State<SearchScreen> {
                   padding: const EdgeInsetsDirectional.only(end: Space.x6),
                   child: ChoiceChip(
                     key: Key('search-tab-${tab.name}'),
-                    label: Text(_tabLabel(l10n, tab), style: const TextStyle(fontSize: 12)),
+                    label: Text(
+                      _tabLabel(l10n, tab),
+                      style: const TextStyle(fontSize: 12),
+                    ),
                     selected: _tab == tab,
                     onSelected: (_) => _selectTab(tab),
                     side: BorderSide(color: colors.border),
@@ -592,14 +728,23 @@ class _SearchScreenState extends State<SearchScreen> {
     final dateLabel = !hasDates
         ? l10n.searchFilterAnyDate
         : l10n.searchFilterDateRange(
-            filters.since == null ? '…' : material.formatShortDate(filters.since!),
-            filters.until == null ? '…' : material.formatShortDate(filters.until!),
+            filters.since == null
+                ? '…'
+                : material.formatShortDate(filters.since!),
+            filters.until == null
+                ? '…'
+                : material.formatShortDate(filters.until!),
           );
     final videos = _tab == SearchTab.videos;
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: Space.x12, vertical: Space.x6),
-      decoration: BoxDecoration(border: Border(bottom: BorderSide(color: colors.border))),
+      padding: const EdgeInsets.symmetric(
+        horizontal: Space.x12,
+        vertical: Space.x6,
+      ),
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: colors.border)),
+      ),
       child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
         child: Row(
@@ -614,7 +759,9 @@ class _SearchScreenState extends State<SearchScreen> {
                 selected: hasDates,
                 showCheckmark: false,
                 onPressed: () => _pickDates(context),
-                onDeleted: hasDates ? () => _setPostFilters(filters.withDates(null, null)) : null,
+                onDeleted: hasDates
+                    ? () => _setPostFilters(filters.withDates(null, null))
+                    : null,
                 deleteButtonTooltipMessage: l10n.searchFilterClearDates,
                 side: BorderSide(color: colors.border),
                 visualDensity: VisualDensity.compact,
@@ -625,14 +772,16 @@ class _SearchScreenState extends State<SearchScreen> {
                 key: const Key('search-filter-with-media'),
                 label: l10n.searchFilterWithMedia,
                 selected: filters.hasMedia == true,
-                onSelected: (on) => _setPostFilters(filters.withMedia(on ? true : null)),
+                onSelected: (on) =>
+                    _setPostFilters(filters.withMedia(on ? true : null)),
                 colors: colors,
               ),
               _filterChip(
                 key: const Key('search-filter-text-only'),
                 label: l10n.searchFilterTextOnly,
                 selected: filters.hasMedia == false,
-                onSelected: (on) => _setPostFilters(filters.withMedia(on ? false : null)),
+                onSelected: (on) =>
+                    _setPostFilters(filters.withMedia(on ? false : null)),
                 colors: colors,
               ),
             ],
@@ -660,7 +809,10 @@ class _SearchScreenState extends State<SearchScreen> {
               TextButton(
                 onPressed: () => _setPostFilters(SearchPostFilters.none),
                 style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
-                child: Text(l10n.searchFilterClear, style: const TextStyle(fontSize: 12)),
+                child: Text(
+                  l10n.searchFilterClear,
+                  style: const TextStyle(fontSize: 12),
+                ),
               ),
           ],
         ),
@@ -720,8 +872,13 @@ class _SearchScreenState extends State<SearchScreen> {
     final colors = context.colors;
     return Container(
       alignment: AlignmentDirectional.centerStart,
-      padding: const EdgeInsets.symmetric(horizontal: Space.x12, vertical: Space.x6),
-      decoration: BoxDecoration(border: Border(bottom: BorderSide(color: colors.border))),
+      padding: const EdgeInsets.symmetric(
+        horizontal: Space.x12,
+        vertical: Space.x6,
+      ),
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: colors.border)),
+      ),
       child: _filterChip(
         key: const Key('search-filter-include-past'),
         label: l10n.searchIncludePast,
@@ -748,7 +905,12 @@ class _SearchScreenState extends State<SearchScreen> {
         ),
         if (_suggestions.isNotEmpty) ...[
           Padding(
-            padding: const EdgeInsetsDirectional.fromSTEB(Space.x16, Space.x12, Space.x16, Space.x4),
+            padding: const EdgeInsetsDirectional.fromSTEB(
+              Space.x16,
+              Space.x12,
+              Space.x16,
+              Space.x4,
+            ),
             child: Semantics(
               header: true,
               child: Text(
@@ -776,7 +938,10 @@ class _SearchScreenState extends State<SearchScreen> {
 
   Widget _discovery(BuildContext context, L10n l10n) {
     final colors = context.colors;
-    if (_recent.isEmpty && _trending.isEmpty && _recentNotice == null && !_recentClearing) {
+    if (_recent.isEmpty &&
+        _trending.isEmpty &&
+        _recentNotice == null &&
+        !_recentClearing) {
       return EmptyStateView(
         title: l10n.emptySearchTitle(Brand.name),
         message: l10n.emptySearchBody,
@@ -786,22 +951,31 @@ class _SearchScreenState extends State<SearchScreen> {
 
     return ListView(
       children: [
-        if (_recentClearing) const Center(child:CircularProgressIndicator()),
+        if (_recentClearing) const Center(child: CircularProgressIndicator()),
         if (_recentNotice != null)
           NoticeBanner(
             message: switch (_recentNotice!) {
-              RecentSearchClearOutcome.localOnly => l10n.searchRecentClearedLocalOnly,
-              RecentSearchClearOutcome.serverOnly => l10n.searchRecentClearedServerOnly,
+              RecentSearchClearOutcome.localOnly =>
+                l10n.searchRecentClearedLocalOnly,
+              RecentSearchClearOutcome.serverOnly =>
+                l10n.searchRecentClearedServerOnly,
               _ => l10n.searchRecentClearUnconfirmed,
             },
             icon: Icons.info_outline,
             tone: NoticeTone.warning,
-            actionLabel: _recentReviewing || _recentClearing ? null : l10n.searchRecentReviewServer,
+            actionLabel: _recentReviewing || _recentClearing
+                ? null
+                : l10n.searchRecentReviewServer,
             onAction: _reviewRecent,
           ),
         if (_recent.isNotEmpty) ...[
           Padding(
-            padding: const EdgeInsetsDirectional.fromSTEB(Space.x16, Space.x16, Space.x8, Space.x4),
+            padding: const EdgeInsetsDirectional.fromSTEB(
+              Space.x16,
+              Space.x16,
+              Space.x8,
+              Space.x4,
+            ),
             child: Row(
               children: [
                 Expanded(
@@ -816,7 +990,9 @@ class _SearchScreenState extends State<SearchScreen> {
                   ),
                 ),
                 TextButton(
-                  onPressed: _recentClearing || _recentReviewing ? null : _clearRecent,
+                  onPressed: _recentClearing || _recentReviewing
+                      ? null
+                      : _clearRecent,
                   child: Text(l10n.eventCreateClear),
                 ),
               ],
@@ -832,7 +1008,12 @@ class _SearchScreenState extends State<SearchScreen> {
         ],
         if (_trending.isNotEmpty) ...[
           Padding(
-            padding: const EdgeInsetsDirectional.fromSTEB(Space.x16, Space.x20, Space.x16, Space.x8),
+            padding: const EdgeInsetsDirectional.fromSTEB(
+              Space.x16,
+              Space.x20,
+              Space.x16,
+              Space.x8,
+            ),
             child: Text(
               l10n.discoverTrending,
               style: TextStyle(
@@ -847,9 +1028,15 @@ class _SearchScreenState extends State<SearchScreen> {
             ListTile(
               dense: true,
               leading: Icon(Icons.trending_up, size: 18, color: colors.accent),
-              title: Text('#${term.term}', style: const TextStyle(fontSize: 14)),
+              title: Text(
+                '#${term.term}',
+                style: const TextStyle(fontSize: 14),
+              ),
               subtitle: Text(
-                l10n.searchPeoplePosting(term.volume, compactCount(term.volume)),
+                l10n.searchPeoplePosting(
+                  term.volume,
+                  compactCount(term.volume),
+                ),
                 style: TextStyle(color: colors.textSubtle, fontSize: 11),
               ),
               onTap: () => context.push(hashtagRoute(term.term)),
@@ -861,16 +1048,16 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   static String _tabLabel(L10n l10n, SearchTab tab) => switch (tab) {
-        SearchTab.all => l10n.searchFilterAll,
-        SearchTab.people => l10n.searchFilterPeople,
-        SearchTab.creators => l10n.searchTabCreators,
-        SearchTab.posts => l10n.profilePosts,
-        SearchTab.videos => l10n.searchTabVideos,
-        SearchTab.events => l10n.eventsTitle,
-        SearchTab.hashtags => l10n.searchFilterHashtags,
-        SearchTab.communities => l10n.communitiesTitle,
-        SearchTab.pages => l10n.pagesTitle,
-      };
+    SearchTab.all => l10n.searchFilterAll,
+    SearchTab.people => l10n.searchFilterPeople,
+    SearchTab.creators => l10n.searchTabCreators,
+    SearchTab.posts => l10n.profilePosts,
+    SearchTab.videos => l10n.searchTabVideos,
+    SearchTab.events => l10n.eventsTitle,
+    SearchTab.hashtags => l10n.searchFilterHashtags,
+    SearchTab.communities => l10n.communitiesTitle,
+    SearchTab.pages => l10n.pagesTitle,
+  };
 }
 
 class _ResultRow extends StatelessWidget {
@@ -890,9 +1077,14 @@ class _ResultRow extends StatelessWidget {
       'COMMUNITY' => _IconCircle(icon: Icons.groups_outlined, colors: colors),
       'PAGE' => _IconCircle(icon: Icons.flag_outlined, colors: colors),
       'EVENT' => _IconCircle(icon: Icons.event_outlined, colors: colors),
-      'POST' when result.mediaKind == 'SHORT_VIDEO' =>
-        _IconCircle(icon: Icons.smart_display_outlined, colors: colors),
-      'POST' when result.mediaKind == 'VIDEO' => _IconCircle(icon: Icons.play_circle_outline, colors: colors),
+      'POST' when result.mediaKind == 'SHORT_VIDEO' => _IconCircle(
+        icon: Icons.smart_display_outlined,
+        colors: colors,
+      ),
+      'POST' when result.mediaKind == 'VIDEO' => _IconCircle(
+        icon: Icons.play_circle_outline,
+        colors: colors,
+      ),
       'POST' => _IconCircle(icon: Icons.article_outlined, colors: colors),
       _ => _IconCircle(icon: Icons.search, colors: colors),
     };
@@ -900,21 +1092,29 @@ class _ResultRow extends StatelessWidget {
     // What kind of thing this is, for the hits whose kind is not obvious from the row: a video post, or a
     // creator or business account.
     final kindLabel = switch (result.kind) {
-      'POST' when result.mediaKind == 'SHORT_VIDEO' => l10n.searchShortVideoLabel,
+      'POST' when result.mediaKind == 'SHORT_VIDEO' =>
+        l10n.searchShortVideoLabel,
       'POST' when result.mediaKind == 'VIDEO' => l10n.searchVideoLabel,
       'USER' when result.accountKind == 'CREATOR' => l10n.searchCreatorLabel,
       'USER' when result.accountKind == 'BUSINESS' => l10n.searchBusinessLabel,
       _ => null,
     };
 
-    final detail = result.snippet ??
+    final detail =
+        result.snippet ??
         result.subtitle ??
         [
           if (result.handle != null) '@${result.handle}',
           if (result.memberCount != null)
-            l10n.communityListMemberCount(result.memberCount!, compactCount(result.memberCount)),
+            l10n.communityListMemberCount(
+              result.memberCount!,
+              compactCount(result.memberCount),
+            ),
           if (result.followerCount != null)
-            l10n.pageDetailFollowerCount(result.followerCount!, compactCount(result.followerCount)),
+            l10n.pageDetailFollowerCount(
+              result.followerCount!,
+              compactCount(result.followerCount),
+            ),
         ].join(' · ');
     final subtitle = [?kindLabel, if (detail.isNotEmpty) detail].join(' · ');
 
@@ -932,7 +1132,12 @@ class _ResultRow extends StatelessWidget {
           ),
           if (result.verified) ...[
             const SizedBox(width: Space.x4),
-            Icon(Icons.verified, size: 13, color: colors.accent, semanticLabel: l10n.searchVerified),
+            Icon(
+              Icons.verified,
+              size: 13,
+              color: colors.accent,
+              semanticLabel: l10n.searchVerified,
+            ),
           ],
         ],
       ),
@@ -960,7 +1165,10 @@ class _IconCircle extends StatelessWidget {
       width: 40,
       height: 40,
       alignment: Alignment.center,
-      decoration: BoxDecoration(color: colors.surfaceSunken, shape: BoxShape.circle),
+      decoration: BoxDecoration(
+        color: colors.surfaceSunken,
+        shape: BoxShape.circle,
+      ),
       child: Icon(icon, size: 19, color: colors.textMuted),
     );
   }
