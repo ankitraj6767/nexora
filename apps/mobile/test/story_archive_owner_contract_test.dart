@@ -99,6 +99,40 @@ Future<void> replace(TestHarness h) async {
 
 void main() {
   testWidgets(
+    'empty archive page with opaque continuation keeps Load more until actual end',
+    (tester) async {
+      final h = fixture();
+      const next = 'opaque+archive/cursor';
+      h.backend.on('GET', archive, (request) {
+        final cursor = request.url.queryParameters['cursor'];
+        if (cursor == null) {
+          return {'items': <Object>[], 'nextCursor': next};
+        }
+        expect(cursor, next);
+        return {
+          'items': [archived.first],
+          'nextCursor': null,
+        };
+      });
+      await open(tester, h);
+      final l = await english();
+      expect(find.text(l.storyArchiveEmptyTitle), findsNothing);
+      expect(find.text(l.storyArchiveLoadMore), findsOneWidget);
+      await tester.tap(find.text(l.storyArchiveLoadMore));
+      await tester.pumpAndSettle();
+      final date = DateFormat.yMMMd(
+        'en',
+      ).format(DateTime.parse('2026-12-01T00:00:00Z').toLocal());
+      expect(
+        find.bySemanticsLabel(l.storyArchiveStoryLabel(date)),
+        findsOneWidget,
+      );
+      expect(find.text(l.storyArchiveLoadMore), findsNothing);
+      expect(h.backend.calls('GET', archive), hasLength(2));
+    },
+  );
+
+  testWidgets(
     'single selected archived story opens its existing viewer route; multi-selection retains highlight action',
     (tester) async {
       final h = fixture();

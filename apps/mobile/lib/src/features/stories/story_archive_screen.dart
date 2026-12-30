@@ -476,7 +476,7 @@ class _StoryArchiveScreenState extends State<StoryArchiveScreen> {
     if (_error != null) {
       return ErrorStateView(error: _error!, onRetry: _loadArchive);
     }
-    if (_stories.isEmpty) {
+    if (_stories.isEmpty && !_hasMore) {
       return RefreshIndicator(
         onRefresh: _loadArchive,
         child: ListView(
