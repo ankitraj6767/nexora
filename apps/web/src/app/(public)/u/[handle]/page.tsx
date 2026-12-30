@@ -18,7 +18,7 @@ import { getFormatLocale, getT } from '@/i18n/server';
 import type { MessageKey } from '@/i18n/translate';
 import { JsonLd } from '@/app/JsonLd';
 import { Avatar } from '@/app/(app)/Avatar';
-import { PostCard } from '@/app/(app)/PostCard';
+import { ProfileTimelineRows } from './ProfileTimelineRows';
 import {
   friendRequestProjection,
   isGraphRelationship,
@@ -544,62 +544,17 @@ export default async function ProfilePage({
             </div>
           ) : null}
 
-          {timeline !== null && posts.length === 0 ? (
-            <div className="nx-card p-32 text-center">
-              {tab === 'posts' ? (
-                <>
-                  <h3 className="text-lg">
-                    {isSelf
-                      ? t('profile.publicPage.emptySelf')
-                      : t('profile.publicPage.emptyOther')}
-                  </h3>
-                  <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">
-                    {isSelf
-                      ? t('profile.publicPage.emptySelfBody')
-                      : // Careful wording: an empty timeline here can mean "has not posted" or "has posted
-                        // nothing this viewer may see", and the page genuinely cannot tell which.
-                        t('profile.publicPage.emptyOtherBody', { handle })}
-                  </p>
-                </>
-              ) : (
-                <>
-                  <h3 className="text-lg">
-                    {tab === 'media' ? t('profile.emptyMedia') : t('profile.emptyTagged')}
-                  </h3>
-                  <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">
-                    {/* The same care as the timeline: empty may mean "none you can see". */}
-                    {tab === 'media'
-                      ? t('profile.emptyMediaBody', { handle })
-                      : t('profile.emptyTaggedBody', { handle })}
-                  </p>
-                </>
-              )}
-            </div>
-          ) : null}
-
-          {posts.length > 0 ? (
-            <>
-              <ul className="space-y-16">
-                {posts.map((post) => (
-                  <li key={post.id}>
-                    <PostCard post={post} interactive={!anonymous} />
-                  </li>
-                ))}
-              </ul>
-
-              {olderHref ? (
-                <div className="flex justify-center py-24">
-                  <Link href={olderHref} className="nx-btn-secondary">
-                    {t('common.showOlder')}
-                  </Link>
-                </div>
-              ) : (
-                <p className="py-24 text-center text-sm text-text-muted">
-                  {paged ? t('common.endOfList') : null}
-                </p>
-              )}
-            </>
-          ) : null}
+          <ProfileTimelineRows
+            posts={posts}
+            available={timeline !== null}
+            tab={tab}
+            olderHref={olderHref}
+            paged={paged}
+            isSelf={isSelf}
+            anonymous={anonymous}
+            handle={handle}
+            t={t}
+          />
         </section>
       )}
     </div>
