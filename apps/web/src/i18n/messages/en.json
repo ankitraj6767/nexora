@@ -1453,6 +1453,12 @@
     "noAlt": "No description"
   },
   "messages": {
+    "inboxPageFilter": "Filter conversations on this page",
+    "inboxAllPage": "All on this page",
+    "inboxUnreadPage": "Unread on this page",
+    "inboxNoUnreadPage": "No unread conversations on this page.",
+    "inboxUnreadFilterEmpty": "No unread conversations match “{query}” on this page.",
+    "inboxFilterInvalid": "The unread filter was invalid and was not applied.",
     "galleryTitle": "Shared media",
     "galleryEmpty": "No shared media was found on this page.",
     "galleryEmptyMore": "No media is shown on this page. More pages are available.",

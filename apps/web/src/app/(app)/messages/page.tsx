@@ -36,12 +36,23 @@ export async function generateMetadata(): Promise<Metadata> {
 
 const PAGE_SIZE = 20;
 
+/** Only current-page navigation carries this display filter; it is never sent to the API. */
+function withUnread(href: string, unreadOnly: boolean): string {
+  return unreadOnly ? `${href}${href.includes('?') ? '&' : '?'}unread=1` : href;
+}
+
 export default async function MessagesPage({
   searchParams,
 }: {
-  searchParams: Promise<{ before?: string | string[]; cursor?: string | string[] }>;
+  searchParams: Promise<{
+    before?: string | string[];
+    cursor?: string | string[];
+    unread?: string | string[];
+  }>;
 }) {
-  const { before, cursor } = await searchParams;
+  const { before, cursor, unread } = await searchParams;
+  const unreadOnly = unread === '1';
+  const invalidUnread = unread !== undefined && !unreadOnly;
   const t = await getT();
 
   // Three independent reads. `Promise.all` rather than sequential awaits because none depends on
@@ -71,10 +82,18 @@ export default async function MessagesPage({
       : inboxResult.error instanceof ApiError
         ? inboxResult.error.message
         : t('messages.loadError');
-    const retryHref = invalid ? '/messages' : inboxReturnHref(before, cursor);
+    const retryHref = withUnread(
+      invalid ? '/messages' : inboxReturnHref(before, cursor),
+      unreadOnly,
+    );
     return (
       <section aria-labelledby="messages-heading" className="space-y-16">
         <Header pending={pendingRequests} t={t} />
+        {invalidUnread ? (
+          <p role="alert" className="text-sm text-text-muted">
+            {t('messages.inboxFilterInvalid')}
+          </p>
+        ) : null}
         <div role="alert" className="nx-card p-24 text-center">
           <p className="text-sm text-text">{message}</p>
           {!invalid ? (
@@ -102,15 +121,48 @@ export default async function MessagesPage({
     cursor: originCursor,
   } = inboxResult.page;
   const inbox = conversations.filter((conversation) => !isIncomingRequest(conversation));
+  const visible = unreadOnly
+    ? inbox.filter(
+        (conversation) =>
+          Number.isSafeInteger(conversation.unreadCount) && conversation.unreadCount > 0,
+      )
+    : inbox;
+  const pageHref = inboxReturnHref(originBefore, originCursor);
 
   // Incoming requests are deliberately omitted from the visible inbox, never from the
   // backend's already-authorized opaque continuation.
-  const latestHref = '/messages';
+  const latestHref = withUnread('/messages', unreadOnly);
   return (
     <section aria-labelledby="messages-heading" className="space-y-16">
       <Header pending={pendingRequests} t={t} />
 
-      {inbox.length === 0 ? (
+      <nav aria-label={t('messages.inboxPageFilter')} className="flex flex-wrap gap-8">
+        <a
+          href={pageHref}
+          aria-current={!unreadOnly ? 'true' : undefined}
+          className={!unreadOnly ? 'nx-btn-primary' : 'nx-btn-secondary'}
+        >
+          {t('messages.inboxAllPage')}
+        </a>
+        <a
+          href={withUnread(pageHref, true)}
+          aria-current={unreadOnly ? 'true' : undefined}
+          className={unreadOnly ? 'nx-btn-primary' : 'nx-btn-secondary'}
+        >
+          {t('messages.inboxUnreadPage')}
+        </a>
+      </nav>
+      {invalidUnread ? (
+        <p role="alert" className="text-sm text-text-muted">
+          {t('messages.inboxFilterInvalid')}
+        </p>
+      ) : null}
+
+      {unreadOnly && visible.length === 0 ? (
+        <p className="nx-card p-24 text-center text-sm text-text-muted">
+          {t('messages.inboxNoUnreadPage')}
+        </p>
+      ) : inbox.length === 0 ? (
         <div className="nx-card p-24 text-center">
           <p className="text-sm font-medium text-text">
             {nextPosition
@@ -137,14 +189,15 @@ export default async function MessagesPage({
       ) : (
         // The filter box is client-side over this page only; see InboxList for why it is not a search.
         <InboxList
-          conversations={inbox}
+          conversations={visible}
+          unreadOnly={unreadOnly}
           viewerId={viewerId}
           inboxBefore={originBefore}
           inboxCursor={originCursor}
         />
       )}
 
-      {nextPosition || (olderPage && inbox.length > 0) ? (
+      {nextPosition || (olderPage && (inbox.length > 0 || unreadOnly)) ? (
         <nav aria-label={t('messages.pagination')} className="flex flex-wrap justify-center gap-8">
           {olderPage ? (
             <a href={latestHref} className="nx-btn-secondary">
@@ -152,7 +205,10 @@ export default async function MessagesPage({
             </a>
           ) : null}
           {nextPosition ? (
-            <a href={inboxNextHref(nextPosition)} className="nx-btn-secondary">
+            <a
+              href={withUnread(inboxNextHref(nextPosition), unreadOnly)}
+              className="nx-btn-secondary"
+            >
               {t('messages.olderConversations')}
             </a>
           ) : null}

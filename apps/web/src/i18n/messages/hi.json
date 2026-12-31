@@ -1453,6 +1453,12 @@
     "noAlt": "कोई विवरण नहीं"
   },
   "messages": {
+    "inboxPageFilter": "इस पेज की बातचीत छाँटें",
+    "inboxAllPage": "इस पेज पर सभी",
+    "inboxUnreadPage": "इस पेज पर अपठित",
+    "inboxNoUnreadPage": "इस पेज पर कोई अपठित बातचीत नहीं है।",
+    "inboxUnreadFilterEmpty": "इस पेज पर “{query}” से कोई अपठित बातचीत मेल नहीं खाती।",
+    "inboxFilterInvalid": "अपठित फ़िल्टर अमान्य था, इसलिए उसे लागू नहीं किया गया।",
     "galleryTitle": "साझा मीडिया",
     "galleryEmpty": "इस पेज पर कोई साझा मीडिया नहीं मिला।",
     "galleryEmptyMore": "इस पेज पर कोई मीडिया नहीं दिख रहा है। आगे और पेज उपलब्ध हैं।",

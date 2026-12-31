@@ -27,11 +27,13 @@ export function InboxList({
   viewerId,
   inboxBefore,
   inboxCursor,
+  unreadOnly = false,
 }: {
   conversations: ConversationView[];
   viewerId: string;
   inboxBefore?: string;
   inboxCursor?: string;
+  unreadOnly?: boolean;
 }) {
   const t = useT();
   const inputId = useId();
@@ -85,7 +87,9 @@ export function InboxList({
 
       {visible.length === 0 ? (
         <p className="nx-card p-24 text-center text-sm text-text-muted">
-          {t('messages.filterEmpty', { query: query.trim() })}
+          {t(unreadOnly ? 'messages.inboxUnreadFilterEmpty' : 'messages.filterEmpty', {
+            query: query.trim(),
+          })}
         </p>
       ) : (
         <ul className="nx-card divide-y divide-border">

@@ -69,6 +69,7 @@ async function render(
   signedCursor?: string,
   nextCursor: string | null = rows.length === 20 ? nextSigned : null,
   failure?: ApiError,
+  unread?: string | string[],
 ) {
   const t = createTranslator(locale, locale === 'en' ? en : hi);
   const query = new URLSearchParams({ limit: '20' });
@@ -112,6 +113,7 @@ async function render(
         viewerId: string;
         inboxBefore?: string;
         inboxCursor?: string;
+        unreadOnly?: boolean;
       }) =>
         createElement(
           'output',
@@ -119,6 +121,7 @@ async function render(
             'data-fixture-viewer': props.viewerId,
             'data-fixture-before': props.inboxBefore,
             'data-fixture-cursor': props.inboxCursor,
+            'data-fixture-unread': props.unreadOnly ? 'true' : undefined,
           },
           props.conversations.map((row) => row.id).join(','),
         ),
@@ -130,7 +133,9 @@ async function render(
     return dependencies[specifier];
   });
   const html = renderToStaticMarkup(
-    await page.default({ searchParams: Promise.resolve({ before: cursor, cursor: signedCursor }) }),
+    await page.default({
+      searchParams: Promise.resolve({ before: cursor, cursor: signedCursor, unread }),
+    }),
   );
   expect(read.mock.calls).toEqual([
     [listPath],
@@ -264,3 +269,155 @@ it('offers explicit latest-page recovery after an invalid signed cursor without 
   expect(html).toContain('href="/messages/requests"');
   expect(html).not.toContain(t('messages.empty'));
 });
+
+const unreadRow = (
+  index: number,
+  count: number,
+  incoming = false,
+  capped = false,
+): ConversationView => ({
+  ...direct(index, incoming),
+  unreadCount: count,
+  unreadCapped: capped,
+});
+
+it.each(['en', 'hi'] as const)(
+  'unread current-page filter combines exact native counts with existing incoming exclusion %s',
+  async (locale) => {
+    const selected = [
+      unreadRow(0, 0),
+      unreadRow(1, 1),
+      unreadRow(2, 99, false, true),
+      unreadRow(3, 4, true),
+      unreadRow(4, 0, false, true),
+      unreadRow(5, -1),
+    ];
+    const { html, t } = await render(
+      selected,
+      undefined,
+      locale,
+      { pending: 2 },
+      'prior_signed',
+      'next_signed',
+      undefined,
+      '1',
+    );
+    expect(html).toContain(
+      'data-fixture-cursor="prior_signed" data-fixture-unread="true">fixture-conversation-1,fixture-conversation-2</output>',
+    );
+    for (const index of [0, 3, 4, 5]) expect(html).not.toContain('fixture-conversation-' + index);
+    expect(html).toContain(t('messages.inboxUnreadPage'));
+    expect(html).toContain('href="/messages?cursor=prior_signed&amp;unread=1" aria-current="true"');
+    expect(html).toContain('href="/messages?cursor=prior_signed"');
+    expect(html).toContain('href="/messages?cursor=next_signed&amp;unread=1"');
+    expect(html).toContain('href="/messages?unread=1"');
+    expect(html).toContain('href="/messages/requests"');
+    expect(html).toContain(t('messages.requestCount', { count: 2 }));
+  },
+);
+
+it('unread legacy continuation retains the original unfiltered page timestamp even when no row matches', async () => {
+  const rows = Array.from({ length: 20 }, (_, i) => unreadRow(i, 0));
+  const { html, t } = await render(
+    rows,
+    before,
+    'en',
+    { pending: 1 },
+    undefined,
+    null,
+    undefined,
+    '1',
+  );
+  expect(html).toContain(t('messages.inboxNoUnreadPage'));
+  expect(html).not.toContain(t('messages.empty'));
+  expect(html).not.toContain(t('messages.endOfInbox'));
+  expect(html).toContain('href="' + olderHref + '&amp;unread=1"');
+  expect(html).toContain(
+    'href="/messages?before=' + encodeURIComponent(before) + '&amp;unread=1" aria-current="true"',
+  );
+  expect(html).toContain('href="/messages?unread=1"');
+  expect(html).not.toContain('fixture-conversation-');
+});
+
+it.each([null, 'next_signed'])(
+  'unread empty native signed page does not claim inbox exhausted, next=%s',
+  async (next) => {
+    const { html, t } = await render(
+      [unreadRow(0, 10, true), unreadRow(1, 0)],
+      undefined,
+      'en',
+      { pending: 1 },
+      'prior_signed',
+      next,
+      undefined,
+      '1',
+    );
+    expect(html).toContain(t('messages.inboxNoUnreadPage'));
+    expect(html).not.toContain(t('messages.endOfInbox'));
+    expect(html).not.toContain(t('messages.empty'));
+    expect(html.includes('href="/messages?cursor=next_signed&amp;unread=1"')).toBe(next !== null);
+    expect(html).toContain('href="/messages?unread=1"');
+    expect(html).toContain('href="/messages/requests"');
+  },
+);
+
+it.each([
+  { unread: ['1', '1'] },
+  { unread: ['0', '1'] },
+  { unread: '' },
+  { unread: 'true' },
+  { unread: '0' },
+])(
+  'invalid unread selection explicitly retains All, no inference or extra native read %j',
+  async ({ unread }) => {
+    const { html, t } = await render(
+      [unreadRow(0, 0), unreadRow(1, 1), unreadRow(2, 9, true)],
+      undefined,
+      'hi',
+      { pending: 1 },
+      'prior_signed',
+      'next_signed',
+      undefined,
+      unread,
+    );
+    expect(html).toContain(t('messages.inboxFilterInvalid'));
+    expect(html).toContain('href="/messages?cursor=prior_signed" aria-current="true"');
+    expect(html).toContain('fixture-conversation-0,fixture-conversation-1');
+    expect(html).not.toContain('fixture-conversation-2');
+    expect(html).not.toContain('data-fixture-unread');
+    expect(html).toContain('href="/messages?cursor=next_signed"');
+  },
+);
+
+it.each([400, 503])(
+  'unread error preserves filter while respecting invalid-cursor restart or same-position retry %s',
+  async (status) => {
+    const error = new ApiError(
+      status,
+      {
+        error: {
+          code: status === 400 ? 'INVALID_CURSOR' : 'DEPENDENCY_UNAVAILABLE',
+          message: 'Synthetic unavailable',
+        },
+      },
+      'Synthetic unavailable',
+    );
+    const { html } = await render(
+      [],
+      undefined,
+      'en',
+      { pending: 1 },
+      'prior_signed',
+      null,
+      error,
+      '1',
+    );
+    expect(html).toContain(
+      status === 400
+        ? 'href="/messages?unread=1"'
+        : 'href="/messages?cursor=prior_signed&amp;unread=1"',
+    );
+    expect(html).toContain('href="/messages/requests"');
+    expect(html).not.toContain('fixture-conversation-');
+  },
+);
