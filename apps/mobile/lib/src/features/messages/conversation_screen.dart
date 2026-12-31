@@ -8,6 +8,7 @@ import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart' show DateFormat;
 
+import '../../config/environment.dart';
 import '../../core/api_exception.dart';
 import '../../core/realtime_client.dart';
 import '../../l10n/generated/app_localizations.dart';
@@ -23,6 +24,7 @@ import '../../services/session_controller.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../util/l10n_format.dart';
+import '../../util/external_links.dart';
 import '../../util/video_pick.dart';
 import '../../widgets/avatar.dart';
 import '../../widgets/emoji_picker.dart';
@@ -32,6 +34,7 @@ import '../../widgets/states.dart';
 import '../media/media_viewer_screen.dart';
 import '../moderation/report_sheet.dart';
 import 'forward_sheet.dart';
+import 'message_document.dart';
 import 'outgoing_media.dart';
 import 'voice_note.dart';
 import '../../theme/brand.dart';
@@ -295,9 +298,13 @@ class _ConversationScreenState extends State<ConversationScreen> {
       final local = _queuedBubbles(history);
       // An explicit review refresh must not erase a different local upload
       // which has not reached dispatch/persistence, or an in-flight text.
-      for (final previous in _messages.where((m) => m.isOptimistic && m.senderId == _viewerId)) {
+      for (final previous in _messages.where(
+        (m) => m.isOptimistic && m.senderId == _viewerId,
+      )) {
         final outgoing = _outgoing[previous.clientId];
-        final confirmed = history.where((m) => _matchesAttempt(m, previous)).firstOrNull;
+        final confirmed = history
+            .where((m) => _matchesAttempt(m, previous))
+            .firstOrNull;
         if (confirmed != null) {
           if (outgoing != null) confirmedAttachments[outgoing] = confirmed;
           continue;
@@ -353,10 +360,16 @@ class _ConversationScreenState extends State<ConversationScreen> {
     final viewerId = _viewerId;
     if (viewerId == null) return const [];
     final outbox = _services.outbox;
-    bool landed(OutboxEntry e) => history.any((m) => m.confirmsAttempt(
-      viewerId: viewerId, conversation: widget.conversationId,
-      key: e.key, text: e.body, replyId: e.replyToMessageId, assetId: e.mediaAssetId,
-    ));
+    bool landed(OutboxEntry e) => history.any(
+      (m) => m.confirmsAttempt(
+        viewerId: viewerId,
+        conversation: widget.conversationId,
+        key: e.key,
+        text: e.body,
+        replyId: e.replyToMessageId,
+        assetId: e.mediaAssetId,
+      ),
+    );
     Message bubble(OutboxEntry entry, MessageStatus status) =>
         Message.optimistic(
             clientId: entry.key,
@@ -415,9 +428,12 @@ class _ConversationScreenState extends State<ConversationScreen> {
     var changed = false;
     for (final message in _messages) {
       final entry = refused[message.clientId];
-      if (entry != null && !(_attemptingText.contains(message.clientId) || _services.outbox.isDraining ||
+      if (entry != null &&
+          !(_attemptingText.contains(message.clientId) ||
+              _services.outbox.isDraining ||
               _outgoing[message.clientId]?.stage == OutgoingStage.sending) &&
-          message.isOptimistic && message.senderId == _viewerId &&
+          message.isOptimistic &&
+          message.senderId == _viewerId &&
           message.status != MessageStatus.failed) {
         message
           ..status = MessageStatus.failed
@@ -589,11 +605,15 @@ class _ConversationScreenState extends State<ConversationScreen> {
         }
         if (incoming.conversationId != widget.conversationId) return;
         final index = _messages.indexWhere((m) => _matchesAttempt(incoming, m));
-        final confirmedAttachment = index < 0 ? null : _outgoing[_messages[index].clientId];
+        final confirmedAttachment = index < 0
+            ? null
+            : _outgoing[_messages[index].clientId];
         setState(() {
           if (index >= 0) {
             _messages[index] = incoming;
-            _messages.removeWhere((m) => !identical(m, incoming) && m.id == incoming.id);
+            _messages.removeWhere(
+              (m) => !identical(m, incoming) && m.id == incoming.id,
+            );
           } else if (!_messages.any((m) => m.id == incoming.id)) {
             _messages.add(incoming);
           }
@@ -724,7 +744,9 @@ class _ConversationScreenState extends State<ConversationScreen> {
     OutboxEntry? attempt;
     try {
       attempt = await services.outbox.rememberMessageForReview(
-        conversationId: widget.conversationId, body: body, clientId: clientId,
+        conversationId: widget.conversationId,
+        body: body,
+        clientId: clientId,
         replyToMessageId: optimistic.replyToMessageId,
       );
       if (!mounted || !_ownsConversation) return;
@@ -760,10 +782,17 @@ class _ConversationScreenState extends State<ConversationScreen> {
       );
     } catch (error) {
       if (!mounted || !_ownsConversation) return;
-      if (attempt != null) await services.outbox.recordMessageFailure(attempt, error);
+      if (attempt != null) {
+        await services.outbox.recordMessageFailure(attempt, error);
+      }
       if (!mounted || !_ownsConversation) return;
       setState(() {
-        final index = _messages.indexWhere((m) => m.clientId == clientId && m.isOptimistic && m.senderId == viewerId);
+        final index = _messages.indexWhere(
+          (m) =>
+              m.clientId == clientId &&
+              m.isOptimistic &&
+              m.senderId == viewerId,
+        );
         if (index >= 0) {
           _messages[index]
             ..status = MessageStatus.failed
@@ -988,23 +1017,30 @@ class _ConversationScreenState extends State<ConversationScreen> {
       send: (assetId) async {
         if (!_ownsConversation) throw StateError('Conversation session ended.');
         final attempt = await services.outbox.rememberMessageForReview(
-          conversationId: widget.conversationId, body: caption, clientId: clientId,
-          replyToMessageId: replyTo, mediaAssetId: assetId,
-        );
-        if (!_ownsConversation) throw StateError('Conversation session ended.');
-        try {
-        final sent = await services.messages.send(
-          widget.conversationId,
+          conversationId: widget.conversationId,
           body: caption,
           clientId: clientId,
           replyToMessageId: replyTo,
           mediaAssetId: assetId,
         );
         if (!_ownsConversation) throw StateError('Conversation session ended.');
-        await services.outbox.reconcileMessage(sent);
-        return sent;
+        try {
+          final sent = await services.messages.send(
+            widget.conversationId,
+            body: caption,
+            clientId: clientId,
+            replyToMessageId: replyTo,
+            mediaAssetId: assetId,
+          );
+          if (!_ownsConversation) {
+            throw StateError('Conversation session ended.');
+          }
+          await services.outbox.reconcileMessage(sent);
+          return sent;
         } catch (error) {
-          if (_ownsConversation) await services.outbox.recordMessageFailure(attempt, error);
+          if (_ownsConversation) {
+            await services.outbox.recordMessageFailure(attempt, error);
+          }
           rethrow;
         }
       },
@@ -1130,7 +1166,10 @@ class _ConversationScreenState extends State<ConversationScreen> {
     if (outgoing.stage == OutgoingStage.sent && sent != null) {
       setState(() {
         final index = _messages.indexWhere(
-          (m) => m.clientId == outgoing.clientId && m.isOptimistic && m.senderId == _viewerId,
+          (m) =>
+              m.clientId == outgoing.clientId &&
+              m.isOptimistic &&
+              m.senderId == _viewerId,
         );
         // The socket's echo may already have replaced the bubble; only swap if it is still local.
         if (index >= 0 && _messages[index].isOptimistic) {
@@ -1155,7 +1194,10 @@ class _ConversationScreenState extends State<ConversationScreen> {
     }
     setState(() {
       final index = _messages.indexWhere(
-        (m) => m.clientId == outgoing.clientId && m.isOptimistic && m.senderId == _viewerId,
+        (m) =>
+            m.clientId == outgoing.clientId &&
+            m.isOptimistic &&
+            m.senderId == _viewerId,
       );
       if (index >= 0) {
         _messages[index]
@@ -1172,11 +1214,72 @@ class _ConversationScreenState extends State<ConversationScreen> {
     final assetId = outgoing.cancel();
     setState(() {
       _outgoing.remove(outgoing.clientId);
-      _messages.removeWhere((m) => m.clientId == outgoing.clientId && m.isOptimistic && m.senderId == _viewerId);
+      _messages.removeWhere(
+        (m) =>
+            m.clientId == outgoing.clientId &&
+            m.isOptimistic &&
+            m.senderId == _viewerId,
+      );
     });
     scheduleMicrotask(outgoing.dispose);
     // Best effort: an orphaned asset is reaped server-side anyway.
     if (assetId != null) NexoraScope.of(context).media.delete(assetId).ignore();
+  }
+
+  VoidCallback? _documentAction(Message message) {
+    final scope = _metadataScope();
+    if (scope == null || scope != _verifiedTimeScope) return null;
+    return () => _openDocument(message, scope);
+  }
+
+  Future<void> _openDocument(
+    Message selected,
+    _MessageHistoryScope scope,
+  ) async {
+    if (!mounted ||
+        ModalRoute.of(context)?.isCurrent == false ||
+        !_ownsConversation ||
+        _loading ||
+        _error != null ||
+        scope != _metadataScope() ||
+        scope != _verifiedTimeScope ||
+        _conversation?.id != widget.conversationId ||
+        _conversation?.isIncomingRequest != false ||
+        selected.conversationId != widget.conversationId ||
+        !_messages.any((row) => identical(row, selected)) ||
+        (selected.collapsesAsBlocked(viewerId: _viewerId ?? '') &&
+            !(_currentBlockedReveals()?.contains((
+                  conversationId: widget.conversationId,
+                  messageId: selected.id,
+                )) ??
+                false))) {
+      return;
+    }
+    final uri = documentOpenUri(
+      selected,
+      now: DateTime.now(),
+      apiBaseUrl: Environment.apiBaseUrl,
+    );
+    var opened = false;
+    if (uri != null) {
+      try {
+        // Already validated against the signed document's exact current
+        // projection. Explicit external handoff only; do not copy the URL.
+        opened = await ExternalLinks.openMessageDocument(
+          uri,
+          apiBaseUrl: Environment.apiBaseUrl,
+        );
+      } catch (_) {
+        // Refused or unavailable on the platform.
+      }
+    }
+    if (!opened && mounted && _ownsConversation && scope == _metadataScope()) {
+      showMessage(
+        context,
+        L10n.of(context).messagesDocumentUnavailable,
+        isError: true,
+      );
+    }
   }
 
   void _openMedia(Message message, int index) {
@@ -1194,18 +1297,32 @@ class _ConversationScreenState extends State<ConversationScreen> {
   bool _matchesAttempt(Message receipt, Message local) {
     final viewer = _viewerId;
     final key = local.clientId;
-    if (viewer == null || key == null || !local.isOptimistic || local.senderId != viewer) return false;
+    if (viewer == null ||
+        key == null ||
+        !local.isOptimistic ||
+        local.senderId != viewer) {
+      return false;
+    }
     final outgoing = _outgoing[key];
     if (outgoing != null && outgoing.assetId == null) return false;
-    final review = _services.outbox.failedMessagesFor(widget.conversationId)
-        .where((e) => e.key == key).firstOrNull;
-    return receipt.confirmsAttempt(viewerId: viewer, conversation: widget.conversationId,
-        key: key, text: local.body, replyId: local.replyToMessageId,
-        assetId: outgoing?.assetId ?? review?.mediaAssetId);
+    final review = _services.outbox
+        .failedMessagesFor(widget.conversationId)
+        .where((e) => e.key == key)
+        .firstOrNull;
+    return receipt.confirmsAttempt(
+      viewerId: viewer,
+      conversation: widget.conversationId,
+      key: key,
+      text: local.body,
+      replyId: local.replyToMessageId,
+      assetId: outgoing?.assetId ?? review?.mediaAssetId,
+    );
   }
 
   Future<void> _retry(Message message) async {
-    if (!_ownsConversation || _manualReplayBusy.contains(message.clientId)) return;
+    if (!_ownsConversation || _manualReplayBusy.contains(message.clientId)) {
+      return;
+    }
     final outgoing = _outgoing[message.clientId];
     if (outgoing != null && outgoing.stage == OutgoingStage.uploadFailed) {
       outgoing.retry();
@@ -1216,31 +1333,51 @@ class _ConversationScreenState extends State<ConversationScreen> {
     // original attempt can offer a separate explicit replay action.
     await _load();
     final key = message.clientId;
-    bool current() => mounted && _ownsConversation && generation == _historyGeneration &&
-        !_loading && _error == null && _conversation?.readOnly != true;
+    bool current() =>
+        mounted &&
+        _ownsConversation &&
+        generation == _historyGeneration &&
+        !_loading &&
+        _error == null &&
+        _conversation?.readOnly != true;
     if (key == null || !current()) return;
-    final entry = _services.outbox.failedMessagesFor(widget.conversationId)
-        .where((e) => e.key == key && e.messageOwner == _viewerId).firstOrNull;
-    if (entry == null || !_services.outbox.canConsiderManualReplay(entry)) return;
+    final entry = _services.outbox
+        .failedMessagesFor(widget.conversationId)
+        .where((e) => e.key == key && e.messageOwner == _viewerId)
+        .firstOrNull;
+    if (entry == null || !_services.outbox.canConsiderManualReplay(entry)) {
+      return;
+    }
     final supported = await _services.messages.keyedReplayAvailable();
-    if (!supported || !current() || !_services.outbox.canConsiderManualReplay(entry)) return;
+    if (!supported ||
+        !current() ||
+        !_services.outbox.canConsiderManualReplay(entry)) {
+      return;
+    }
     setState(() => _reviewedReplays[key] = entry);
   }
 
   VoidCallback? _manualReplayAction(Message message) {
     final key = message.clientId;
     final entry = _reviewedReplays[key];
-    if (key == null || entry == null || !message.isOptimistic || message.senderId != _viewerId ||
-        message.body != entry.body || message.replyToMessageId != entry.replyToMessageId ||
-        (_outgoing[key] != null && _outgoing[key]?.assetId != entry.mediaAssetId) ||
-        _manualReplayBusy.contains(key) || !_services.outbox.canConsiderManualReplay(entry)) {
+    if (key == null ||
+        entry == null ||
+        !message.isOptimistic ||
+        message.senderId != _viewerId ||
+        message.body != entry.body ||
+        message.replyToMessageId != entry.replyToMessageId ||
+        (_outgoing[key] != null &&
+            _outgoing[key]?.assetId != entry.mediaAssetId) ||
+        _manualReplayBusy.contains(key) ||
+        !_services.outbox.canConsiderManualReplay(entry)) {
       return null;
     }
     return () => _replayReviewed(entry);
   }
 
   Future<void> _replayReviewed(OutboxEntry entry) async {
-    if (!_ownsConversation || !identical(_reviewedReplays[entry.key], entry) ||
+    if (!_ownsConversation ||
+        !identical(_reviewedReplays[entry.key], entry) ||
         _manualReplayBusy.contains(entry.key)) {
       return;
     }
@@ -1259,8 +1396,14 @@ class _ConversationScreenState extends State<ConversationScreen> {
         return;
       }
       final outgoing = _outgoing[entry.key];
-      final index = _messages.indexWhere((m) => m.isOptimistic && m.senderId == _viewerId &&
-          m.clientId == entry.key && m.body == entry.body && m.replyToMessageId == entry.replyToMessageId);
+      final index = _messages.indexWhere(
+        (m) =>
+            m.isOptimistic &&
+            m.senderId == _viewerId &&
+            m.clientId == entry.key &&
+            m.body == entry.body &&
+            m.replyToMessageId == entry.replyToMessageId,
+      );
       setState(() {
         if (index >= 0) {
           _messages[index] = sent;
@@ -1272,18 +1415,26 @@ class _ConversationScreenState extends State<ConversationScreen> {
       if (outgoing != null) {
         outgoing.confirmFromHistory(sent);
       } else if (index >= 0) {
-        _services.analytics.record('message_sent', properties: {
-          'conversationId': widget.conversationId, 'kind': sent.kind,
-          'bodyLength': sent.body.runes.length, 'hasAttachment': entry.mediaAssetId != null,
-          'viaWebsocket': false, 'queuedOffline': false,
-        });
+        _services.analytics.record(
+          'message_sent',
+          properties: {
+            'conversationId': widget.conversationId,
+            'kind': sent.kind,
+            'bodyLength': sent.body.runes.length,
+            'hasAttachment': entry.mediaAssetId != null,
+            'viaWebsocket': false,
+            'queuedOffline': false,
+          },
+        );
       }
     } catch (error) {
       if (!mounted || !_ownsConversation) return;
       // Any opposing/terminal or ambiguous result returns to review-only UI.
       // A subsequent retry requires a new read-only review and live proof.
       await _load();
-      if (mounted && _ownsConversation) showMessage(context, describeError(error), isError: true);
+      if (mounted && _ownsConversation) {
+        showMessage(context, describeError(error), isError: true);
+      }
     } finally {
       _manualReplayBusy.remove(entry.key);
       if (mounted && _ownsConversation) setState(() {});
@@ -1706,11 +1857,17 @@ class _ConversationScreenState extends State<ConversationScreen> {
                               onLongPress: () => _openMessageMenu(message),
                               onRetry: () => _retry(message),
                               onManualReplay: _manualReplayAction(message),
-                              previousAttachment: message.isOptimistic &&
+                              previousAttachment:
+                                  message.isOptimistic &&
                                   _outgoing[message.clientId] == null &&
-                                  _services.outbox.failedMessagesFor(widget.conversationId)
-                                      .any((e) => e.key == message.clientId && e.messageOwner == viewerId &&
-                                          e.mediaAssetId != null),
+                                  _services.outbox
+                                      .failedMessagesFor(widget.conversationId)
+                                      .any(
+                                        (e) =>
+                                            e.key == message.clientId &&
+                                            e.messageOwner == viewerId &&
+                                            e.mediaAssetId != null,
+                                      ),
 
                               queued:
                                   message.status == MessageStatus.sending &&
@@ -1724,6 +1881,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
                                     ),
                               onOpenMedia: (index) =>
                                   _openMedia(message, index),
+                              onOpenDocument: _documentAction(message),
                             );
                           },
                         ),
@@ -2002,6 +2160,7 @@ class _MessageBubble extends StatelessWidget {
     this.outgoing,
     this.onCancelUpload,
     this.onOpenMedia,
+    this.onOpenDocument,
   });
 
   final Message message;
@@ -2019,6 +2178,7 @@ class _MessageBubble extends StatelessWidget {
   final OutgoingMedia? outgoing;
   final VoidCallback? onCancelUpload;
   final void Function(int index)? onOpenMedia;
+  final VoidCallback? onOpenDocument;
 
   @override
   Widget build(BuildContext context) {
@@ -2166,6 +2326,13 @@ class _MessageBubble extends StatelessWidget {
                           onManualReplay: onManualReplay,
                         ),
                       )
+                    else if (message.kind == 'DOCUMENT' ||
+                        message.media.any((asset) => asset.kind == 'DOCUMENT'))
+                      MessageDocumentCard(
+                        message: message,
+                        apiBaseUrl: Environment.apiBaseUrl,
+                        onOpen: onOpenDocument,
+                      )
                     else if (message.isVoiceNote && message.media.isNotEmpty)
                       Padding(
                         padding: const EdgeInsetsDirectional.only(
@@ -2259,8 +2426,13 @@ class _MessageBubble extends StatelessWidget {
                       ),
                     // An attachment's failure and retry are shown inside its own progress row.
                     if (previousAttachment)
-                      Text(l10n.messagesPreviousAttachment,
-                          style: TextStyle(fontSize: 11, color: colors.textSubtle)),
+                      Text(
+                        l10n.messagesPreviousAttachment,
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: colors.textSubtle,
+                        ),
+                      ),
                     if (failed && pending == null)
                       Padding(
                         padding: const EdgeInsetsDirectional.only(
@@ -2295,8 +2467,10 @@ class _MessageBubble extends StatelessWidget {
                         ),
                       ),
                     if (failed && pending == null && onManualReplay != null)
-                      TextButton(onPressed: onManualReplay,
-                          child: Text(l10n.messagesRetrySameMessage)),
+                      TextButton(
+                        onPressed: onManualReplay,
+                        child: Text(l10n.messagesRetrySameMessage),
+                      ),
                   ],
                 ),
               ),
@@ -2344,7 +2518,12 @@ class _MessageBubble extends StatelessWidget {
 
 /// The local preview and progress of a photo or video message still on its way out.
 class _OutgoingAttachment extends StatelessWidget {
-  const _OutgoingAttachment({required this.outgoing, this.onCancel, required this.onReview, this.onManualReplay});
+  const _OutgoingAttachment({
+    required this.outgoing,
+    this.onCancel,
+    required this.onReview,
+    this.onManualReplay,
+  });
 
   final OutgoingMedia outgoing;
   final VoidCallback? onCancel;
@@ -2444,13 +2623,26 @@ class _OutgoingAttachment extends StatelessWidget {
             error: outgoing.failed
                 ? (outgoing.error?.isNotEmpty == true ? outgoing.error : label)
                 : null,
-            onRetry: outgoing.stage == OutgoingStage.uploadFailed ? outgoing.retry : null,
-            onCancel: outgoing.stage == OutgoingStage.sending || outgoing.stage == OutgoingStage.sendFailed ? null : onCancel,
+            onRetry: outgoing.stage == OutgoingStage.uploadFailed
+                ? outgoing.retry
+                : null,
+            onCancel:
+                outgoing.stage == OutgoingStage.sending ||
+                    outgoing.stage == OutgoingStage.sendFailed
+                ? null
+                : onCancel,
           ),
           if (outgoing.stage == OutgoingStage.sendFailed)
-            TextButton(onPressed: onReview, child: Text(l10n.messagesReviewConversation)),
-          if (outgoing.stage == OutgoingStage.sendFailed && onManualReplay != null)
-            TextButton(onPressed: onManualReplay, child: Text(l10n.messagesRetrySameMessage)),
+            TextButton(
+              onPressed: onReview,
+              child: Text(l10n.messagesReviewConversation),
+            ),
+          if (outgoing.stage == OutgoingStage.sendFailed &&
+              onManualReplay != null)
+            TextButton(
+              onPressed: onManualReplay,
+              child: Text(l10n.messagesRetrySameMessage),
+            ),
         ],
       ),
     );

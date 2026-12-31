@@ -4612,5 +4612,21 @@
   "followedHashtagsSubtitle": "Browse and manage topics you follow",
   "followedHashtagsEmptyTitle": "No followed hashtags",
   "followedHashtagsEmptyBody": "Tags you follow will appear here. Open a tag to manage it.",
-  "followedHashtagsUnavailable": "Followed hashtags are unavailable."
+  "followedHashtagsUnavailable": "Followed hashtags are unavailable.",
+  "messagesDocument": "Document",
+  "messagesDocumentPdf": "PDF document",
+  "messagesDocumentText": "Text document",
+  "messagesDocumentCsv": "CSV document",
+  "messagesDocumentBytes": "{size} bytes",
+  "messagesDocumentOpen": "Open document in browser",
+  "messagesDocumentExternalNote": "Your browser or another app may keep a download or history.",
+  "messagesDocumentProcessing": "Document processing",
+  "messagesDocumentUnavailable": "Document unavailable. Reload the conversation to check again.",
+  "@messagesDocumentBytes": {
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  }
 }

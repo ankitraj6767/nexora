@@ -30,20 +30,23 @@ class Rendition {
   final int? bitrateKbps;
 
   /// A playlist rather than a picture: never handed to an image widget.
-  bool get isPlaylist => variant == 'HLS' || variant.startsWith('HLS_') || contentType == hlsContentType;
+  bool get isPlaylist =>
+      variant == 'HLS' ||
+      variant.startsWith('HLS_') ||
+      contentType == hlsContentType;
 
   static const hlsContentType = 'application/vnd.apple.mpegurl';
 
   factory Rendition.fromJson(Map<String, dynamic> json) => Rendition(
-        variant: json['variant'] as String? ?? 'ORIGINAL',
-        url: json['url'] as String? ?? '',
-        width: (json['width'] as num?)?.toInt(),
-        height: (json['height'] as num?)?.toInt(),
-        byteSize: (json['byteSize'] as num?)?.toInt(),
-        expiresAt: _date(json['expiresAt']),
-        contentType: json['contentType'] as String?,
-        bitrateKbps: (json['bitrateKbps'] as num?)?.toInt(),
-      );
+    variant: json['variant'] as String? ?? 'ORIGINAL',
+    url: json['url'] as String? ?? '',
+    width: (json['width'] as num?)?.toInt(),
+    height: (json['height'] as num?)?.toInt(),
+    byteSize: (json['byteSize'] as num?)?.toInt(),
+    expiresAt: _date(json['expiresAt']),
+    contentType: json['contentType'] as String?,
+    bitrateKbps: (json['bitrateKbps'] as num?)?.toInt(),
+  );
 }
 
 /// One caption track of a video, as a viewer receives it — the API's `MediaView.Caption`.
@@ -80,11 +83,12 @@ class MediaCaption {
 
   /// Tolerant of a server that predates captions (field absent) and of malformed entries, which are
   /// dropped: a track without a URL or a language can be neither played nor named.
-  static List<MediaCaption> listFromJson(Object? value) => (value is List ? value : const <Object?>[])
-      .whereType<Map<String, dynamic>>()
-      .map(MediaCaption.fromJson)
-      .where((c) => c.language.isNotEmpty && c.url.isNotEmpty)
-      .toList(growable: false);
+  static List<MediaCaption> listFromJson(Object? value) =>
+      (value is List ? value : const <Object?>[])
+          .whereType<Map<String, dynamic>>()
+          .map(MediaCaption.fromJson)
+          .where((c) => c.language.isNotEmpty && c.url.isNotEmpty)
+          .toList(growable: false);
 }
 
 /// A caption track as its owner manages it — `CaptionService.CaptionView` from
@@ -113,13 +117,13 @@ class CaptionTrack {
   bool get isPlayable => url?.isNotEmpty ?? false;
 
   factory CaptionTrack.fromJson(Map<String, dynamic> json) => CaptionTrack(
-        language: json['language'] as String? ?? '',
-        label: json['label'] as String? ?? '',
-        captionAssetId: json['captionAssetId'] as String? ?? '',
-        url: json['url'] as String?,
-        expiresAt: _date(json['expiresAt']),
-        createdAt: _date(json['createdAt']),
-      );
+    language: json['language'] as String? ?? '',
+    label: json['label'] as String? ?? '',
+    captionAssetId: json['captionAssetId'] as String? ?? '',
+    url: json['url'] as String?,
+    expiresAt: _date(json['expiresAt']),
+    createdAt: _date(json['createdAt']),
+  );
 }
 
 /// A media asset — the API's `MediaAssetView`.
@@ -164,10 +168,12 @@ class MediaAsset {
   /// omits the field.
   final List<MediaCaption> captions;
   bool get isReady => status == 'READY';
+
   /// `FAILED` (ours, retryable) or `REJECTED` (a policy decision about the file) — both terminal, so
   /// neither is polled again.
   bool get hasFailed => status == 'FAILED' || status == 'REJECTED';
-  bool get isPending => status == 'PENDING' || status == 'UPLOADED' || status == 'PROCESSING';
+  bool get isPending =>
+      status == 'PENDING' || status == 'UPLOADED' || status == 'PROCESSING';
   bool get isVideo => kind == 'VIDEO';
   bool get isAudio => kind == 'AUDIO';
 
@@ -215,7 +221,11 @@ class MediaAsset {
   Rendition? get thumbnail {
     if (renditions.isEmpty) return null;
     for (final r in renditions) {
-      if (r.variant == 'THUMB' || r.variant == 'THUMBNAIL' || r.variant == 'POSTER') return r;
+      if (r.variant == 'THUMB' ||
+          r.variant == 'THUMBNAIL' ||
+          r.variant == 'POSTER') {
+        return r;
+      }
     }
     return renditionFor(targetWidth: 96);
   }
@@ -246,31 +256,73 @@ class MediaAsset {
   /// What to give a video player under data saver: the lowest HLS rung (`HLS_360`) on its own, so the platform
   /// player cannot climb the ladder, falling back to the master only when no rung is listed.
   String? get dataSaverPlaybackUrl {
-    final rungs = renditions.where((r) => r.variant.startsWith('HLS_') && r.url.isNotEmpty).toList()
-      ..sort((a, b) => (a.height ?? 0).compareTo(b.height ?? 0));
+    final rungs =
+        renditions
+            .where((r) => r.variant.startsWith('HLS_') && r.url.isNotEmpty)
+            .toList()
+          ..sort((a, b) => (a.height ?? 0).compareTo(b.height ?? 0));
     return rungs.isEmpty ? playbackUrl : rungs.first.url;
   }
 
   /// The picture width to ask for: [full] normally, the 480 px `SMALL` rendition under data saver.
-  static double imageWidth({required bool saveData, double full = 1080}) => saveData ? 480 : full;
+  static double imageWidth({required bool saveData, double full = 1080}) =>
+      saveData ? 480 : full;
 
   factory MediaAsset.fromJson(Map<String, dynamic> json) => MediaAsset(
-        id: json['id'] as String,
-        kind: json['kind'] as String? ?? 'IMAGE',
-        status: json['status'] as String? ?? 'PENDING',
-        contentType: json['contentType'] as String?,
-        width: (json['width'] as num?)?.toInt(),
-        height: (json['height'] as num?)?.toInt(),
-        durationMs: (json['durationMs'] as num?)?.toInt(),
-        altText: json['altText'] as String?,
-        blurhash: json['blurhash'] as String?,
-        failureCode: json['failureCode'] as String?,
-        renditions: (json['renditions'] as List<dynamic>? ?? const [])
-            .whereType<Map<String, dynamic>>()
-            .map(Rendition.fromJson)
-            .toList(growable: false),
-        captions: MediaCaption.listFromJson(json['captions']),
-      );
+    id: json['id'] as String,
+    kind: json['kind'] as String? ?? 'IMAGE',
+    status: json['status'] as String? ?? 'PENDING',
+    contentType: json['contentType'] as String?,
+    width: (json['width'] as num?)?.toInt(),
+    height: (json['height'] as num?)?.toInt(),
+    durationMs: (json['durationMs'] as num?)?.toInt(),
+    altText: json['altText'] as String?,
+    blurhash: json['blurhash'] as String?,
+    failureCode: json['failureCode'] as String?,
+    renditions: json['kind'] == 'DOCUMENT'
+        ? _documentRenditions(json['renditions'])
+        : (json['renditions'] as List<dynamic>? ?? const [])
+              .whereType<Map<String, dynamic>>()
+              .map(Rendition.fromJson)
+              .toList(growable: false),
+    captions: MediaCaption.listFromJson(json['captions']),
+  );
+}
+
+// Unlike image renditions, a document's one scanned ORIGINAL must never
+// be inferred from a fallback variant or rounded wire byte count.
+List<Rendition> _documentRenditions(Object? raw) {
+  if (raw is! List || raw.length != 1 || raw.single is! Map<String, dynamic>) {
+    return const [];
+  }
+  final row = raw.single as Map<String, dynamic>;
+  final expiry = row['expiresAt'];
+  if (row['variant'] != 'ORIGINAL' ||
+      row['url'] is! String ||
+      row['contentType'] is! String ||
+      row['byteSize'] is! int ||
+      (row['byteSize'] as int) <= 0 ||
+      (row['byteSize'] as int) > 9007199254740991 ||
+      expiry is! String ||
+      !RegExp(
+        r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$',
+      ).hasMatch(expiry)) {
+    return const [];
+  }
+  final instant = DateTime.tryParse(expiry);
+  if (instant == null ||
+      instant.toIso8601String().substring(0, 19) != expiry.substring(0, 19)) {
+    return const [];
+  }
+  return [
+    Rendition(
+      variant: 'ORIGINAL',
+      url: row['url'] as String,
+      byteSize: row['byteSize'] as int,
+      contentType: row['contentType'] as String,
+      expiresAt: instant,
+    ),
+  ];
 }
 
 /// An upload ticket — the API's response to `POST /media/tickets`.
@@ -296,14 +348,15 @@ class UploadTicket {
   final DateTime? expiresAt;
 
   factory UploadTicket.fromJson(Map<String, dynamic> json) => UploadTicket(
-        ticketId: json['ticketId'] as String? ?? '',
-        assetId: json['assetId'] as String,
-        url: json['url'] as String,
-        method: json['method'] as String? ?? 'PUT',
-        headers: (json['headers'] as Map<String, dynamic>? ?? const {})
-            .map((key, value) => MapEntry(key, '$value')),
-        expiresAt: _date(json['expiresAt']),
-      );
+    ticketId: json['ticketId'] as String? ?? '',
+    assetId: json['assetId'] as String,
+    url: json['url'] as String,
+    method: json['method'] as String? ?? 'PUT',
+    headers: (json['headers'] as Map<String, dynamic>? ?? const {}).map(
+      (key, value) => MapEntry(key, '$value'),
+    ),
+    expiresAt: _date(json['expiresAt']),
+  );
 }
 
 DateTime? _date(Object? value) =>

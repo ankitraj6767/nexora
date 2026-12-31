@@ -2515,5 +2515,14 @@
   "followedHashtagsSubtitle": "تصفح المواضيع التي تتابعها وأدِرها",
   "followedHashtagsEmptyTitle": "لا توجد وسوم متابَعة",
   "followedHashtagsEmptyBody": "ستظهر هنا الوسوم التي تتابعها. افتح وسمًا لإدارته.",
-  "followedHashtagsUnavailable": "الوسوم المتابَعة غير متاحة."
+  "followedHashtagsUnavailable": "الوسوم المتابَعة غير متاحة.",
+  "messagesDocument": "مستند",
+  "messagesDocumentPdf": "مستند PDF",
+  "messagesDocumentText": "مستند نصي",
+  "messagesDocumentCsv": "مستند CSV",
+  "messagesDocumentBytes": "{size} بايت",
+  "messagesDocumentOpen": "فتح المستند في المتصفح",
+  "messagesDocumentExternalNote": "قد يحتفظ المتصفح أو تطبيق آخر بالتنزيل أو سجل التصفح.",
+  "messagesDocumentProcessing": "تجري معالجة المستند",
+  "messagesDocumentUnavailable": "المستند غير متاح. أعد تحميل المحادثة للتحقق مجددًا."
 }

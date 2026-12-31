@@ -23,7 +23,8 @@ class ExternalLinks {
   @visibleForTesting
   static Future<bool> Function(Uri uri) launcher = _platformLaunch;
 
-  static Future<bool> _platformLaunch(Uri uri) => launchUrl(uri, mode: LaunchMode.externalApplication);
+  static Future<bool> _platformLaunch(Uri uri) =>
+      launchUrl(uri, mode: LaunchMode.externalApplication);
 
   /// Whether [uri] may be opened at all.
   static bool isOpenable(Uri? uri) {
@@ -31,7 +32,9 @@ class ExternalLinks {
     final scheme = uri.scheme.toLowerCase();
     if (!allowedSchemes.contains(scheme)) return false;
     if (scheme == 'http' || scheme == 'https') {
-      return uri.host.isNotEmpty && uri.host.contains('.') && uri.userInfo.isEmpty;
+      return uri.host.isNotEmpty &&
+          uri.host.contains('.') &&
+          uri.userInfo.isEmpty;
     }
     // tel: and mailto: carry their target in the path.
     return uri.path.trim().isNotEmpty;
@@ -55,6 +58,33 @@ class ExternalLinks {
     if (!receipt.isUsableAt(DateTime.now())) return false;
     try {
       return await launcher(receipt.uri);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Explicit handoff of a document's already checked signed ORIGINAL.
+  /// Never relax the generic profile/page link checks or accept a custom URI.
+  static Future<bool> openMessageDocument(
+    Uri uri, {
+    required String apiBaseUrl,
+  }) async {
+    const loopback = {'localhost', '127.0.0.1', '::1'};
+    final api = Uri.tryParse(apiBaseUrl);
+    if (!uri.hasAuthority ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        uri.authority.contains('@') ||
+        uri.hasFragment ||
+        (uri.scheme != 'https' &&
+            !(uri.scheme == 'http' &&
+                loopback.contains(uri.host) &&
+                api?.scheme == 'http' &&
+                loopback.contains(api?.host)))) {
+      return false;
+    }
+    try {
+      return await launcher(uri);
     } catch (_) {
       return false;
     }

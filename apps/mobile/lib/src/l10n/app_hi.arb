@@ -2516,5 +2516,14 @@
   "followedHashtagsSubtitle": "आपके फ़ॉलो किए गए विषय देखें और प्रबंधित करें",
   "followedHashtagsEmptyTitle": "कोई फ़ॉलो किया गया हैशटैग नहीं",
   "followedHashtagsEmptyBody": "आपके फ़ॉलो किए गए टैग यहाँ दिखाई देंगे। प्रबंधित करने के लिए टैग खोलें।",
-  "followedHashtagsUnavailable": "फ़ॉलो किए गए हैशटैग उपलब्ध नहीं हैं।"
+  "followedHashtagsUnavailable": "फ़ॉलो किए गए हैशटैग उपलब्ध नहीं हैं।",
+  "messagesDocument": "दस्तावेज़",
+  "messagesDocumentPdf": "PDF दस्तावेज़",
+  "messagesDocumentText": "टेक्स्ट दस्तावेज़",
+  "messagesDocumentCsv": "CSV दस्तावेज़",
+  "messagesDocumentBytes": "{size} बाइट",
+  "messagesDocumentOpen": "ब्राउज़र में दस्तावेज़ खोलें",
+  "messagesDocumentExternalNote": "आपका ब्राउज़र या दूसरा ऐप डाउनलोड या इतिहास रख सकता है।",
+  "messagesDocumentProcessing": "दस्तावेज़ प्रोसेस हो रहा है",
+  "messagesDocumentUnavailable": "दस्तावेज़ उपलब्ध नहीं है। फिर से जाँचने के लिए बातचीत रीफ़्रेश करें।"
 }
