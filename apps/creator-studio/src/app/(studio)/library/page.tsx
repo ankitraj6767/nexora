@@ -5,6 +5,7 @@ import type { MediaLibraryItem } from '@/lib/types';
 import { MediaLibraryCard } from './MediaLibraryCard';
 import { LibraryUploader } from './LibraryUploader';
 import { readLibrary } from './library-read';
+import { readVideoCaptions } from './caption-inventory';
 
 export const metadata: Metadata = { title: 'Media library' };
 
@@ -24,7 +25,12 @@ const STATUS_OPTIONS = [
   ['REJECTED', 'Rejected'],
 ] as const;
 
-type LibraryQuery = { cursor?: string; kind?: string | string[]; status?: string | string[] };
+type LibraryQuery = {
+  cursor?: string;
+  kind?: string | string[];
+  status?: string | string[];
+  captions?: string | string[];
+};
 
 function validFilter(
   value: string | string[] | undefined,
@@ -37,11 +43,12 @@ function validFilter(
   );
 }
 
-function libraryHref(cursor?: string | null, kind?: string, status?: string) {
+function libraryHref(cursor?: string | null, kind?: string, status?: string, captions?: string) {
   const query = new URLSearchParams();
   if (cursor) query.set('cursor', cursor);
   if (kind) query.set('kind', kind);
   if (status) query.set('status', status);
+  if (captions) query.set('captions', captions);
   const suffix = query.toString();
   return suffix ? `/library?${suffix}` : '/library';
 }
@@ -92,7 +99,7 @@ export default async function LibraryPage({
 }: {
   searchParams: Promise<LibraryQuery>;
 }) {
-  const { cursor, kind, status } = await searchParams;
+  const { cursor, kind, status, captions } = await searchParams;
   const result = await readLibrary(cursor);
   const page = result.status === 'ready' ? result.page : null;
   const valid = validFilter(kind, KIND_OPTIONS) && validFilter(status, STATUS_OPTIONS);
@@ -106,6 +113,18 @@ export default async function LibraryPage({
           (!selectedStatus || item.media.status === selectedStatus),
       )
     : [];
+
+  // A caption read is available only for a VIDEO on this exact current page. Changing filters,
+  // advancing a page, or switching accounts cannot reuse a stale video's selection.
+  const selectedVideo =
+    typeof captions === 'string'
+      ? matches.find((item) => item.media.kind === 'VIDEO' && item.media.id === captions)
+      : undefined;
+  const captionInventory =
+    result.status === 'ready' && selectedVideo
+      ? await readVideoCaptions(result.ownerId, selectedVideo.media.id)
+      : null;
+  const closeCaptions = libraryHref(cursor, selectedKind, selectedStatus);
 
   return (
     <>
@@ -161,6 +180,54 @@ export default async function LibraryPage({
             </p>
           ) : null}
         </form>
+      ) : null}
+
+      {result.status === 'ready' && captions !== undefined ? (
+        <section
+          aria-labelledby="caption-inventory-heading"
+          className="nx-card mb-16 space-y-8 p-12"
+        >
+          <h2 id="caption-inventory-heading" className="font-semibold">
+            Caption tracks for the selected video
+          </h2>
+          {!selectedVideo || !captionInventory ? (
+            <ErrorNote message="That video is not on this page of your library. Choose a video again." />
+          ) : captionInventory.status === 'denied' ? (
+            <AccessNotice what="this video's caption tracks" />
+          ) : captionInventory.status === 'unavailable' ? (
+            <>
+              <ErrorNote message="The caption tracks could not be confirmed. Check again." />
+              <a
+                href={libraryHref(cursor, selectedKind, selectedStatus, selectedVideo.media.id)}
+                className="nx-btn-secondary"
+              >
+                Retry caption list
+              </a>
+            </>
+          ) : captionInventory.tracks.length === 0 ? (
+            <p>No caption tracks have been added to this video.</p>
+          ) : (
+            <ul className="divide-y divide-border">
+              {captionInventory.tracks.map((track) => (
+                <li key={track.language} className="flex flex-wrap items-center gap-8 py-8">
+                  <span className="font-medium">{track.label}</span>
+                  <span className="text-sm text-text-muted">({track.language})</span>
+                  <span className="text-sm text-text-muted">
+                    {track.available
+                      ? 'Playback link available at last check'
+                      : 'No current playback link'}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+          <p className="text-xs text-text-subtle">
+            This list shows tracks only; it does not play or change captions.
+          </p>
+          <Link href={closeCaptions} className="nx-btn-secondary">
+            Close caption list
+          </Link>
+        </section>
       ) : null}
 
       {result.status === 'denied' ? (
@@ -232,6 +299,11 @@ export default async function LibraryPage({
                 ownerId={result.ownerId}
                 item={item}
                 where={usage(item)}
+                captionsHref={
+                  item.media.kind === 'VIDEO'
+                    ? libraryHref(cursor, selectedKind, selectedStatus, item.media.id)
+                    : undefined
+                }
               />
             ))}
           </ul>

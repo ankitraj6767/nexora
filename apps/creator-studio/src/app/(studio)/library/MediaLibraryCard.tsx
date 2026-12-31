@@ -11,10 +11,12 @@ export function MediaLibraryCard({
   ownerId,
   item,
   where,
+  captionsHref,
 }: {
   ownerId: string;
   item: MediaLibraryItem;
   where: { label: string; href?: string };
+  captionsHref?: string;
 }) {
   const [description, setDescription] = useState(item.media.altText ?? '');
   const [deleted, setDeleted] = useState(false);
@@ -80,6 +82,11 @@ export function MediaLibraryCard({
             where.label
           )}
         </p>
+        {item.media.kind === 'VIDEO' && captionsHref ? (
+          <a href={captionsHref} className="nx-btn-secondary">
+            View captions
+          </a>
+        ) : null}
         <MediaItemControls
           ownerId={ownerId}
           assetId={item.media.id}
