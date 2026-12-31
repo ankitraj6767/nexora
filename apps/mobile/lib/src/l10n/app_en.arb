@@ -4652,5 +4652,7 @@
   "searchFilterCreatorAccounts": "Creators only",
   "searchFilterBusinessAccounts": "Businesses only",
   "searchFilterVerifiedOnly": "Verified only",
-  "searchPeopleReturned": "Showing the results returned for this search."
+  "searchPeopleReturned": "Showing the results returned for this search.",
+  "reelViewerOpenPost": "Open post",
+  "reelViewerOpenPostToShare": "Open post to share"
 }

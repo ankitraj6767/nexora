@@ -62,8 +62,12 @@ class _ReelsScreenState extends State<ReelsScreen> {
   int _loadSequence = 0;
   StreamSubscription<void>? _credentials;
 
-  String? get _actor => _services.api.hasSession && _services.session.isValidated &&
-      _services.session.status == AuthStatus.signedIn ? _services.session.profileCacheOwner : null;
+  String? get _actor =>
+      _services.api.hasSession &&
+          _services.session.isValidated &&
+          _services.session.status == AuthStatus.signedIn
+      ? _services.session.profileCacheOwner
+      : null;
   bool get _ownsScope =>
       _scopeOwner != null &&
       _scopeOwner == _actor &&
@@ -72,8 +76,14 @@ class _ReelsScreenState extends State<ReelsScreen> {
 
   void _syncScope() {
     final owner = _actor;
-    final session = _services.api.sessionGeneration, epoch = _services.api.credentialEpoch;
-    if (!mounted || (owner == _scopeOwner && session == _scopeSession && epoch == _scopeEpoch)) return;
+    final session = _services.api.sessionGeneration,
+        epoch = _services.api.credentialEpoch;
+    if (!mounted ||
+        (owner == _scopeOwner &&
+            session == _scopeSession &&
+            epoch == _scopeEpoch)) {
+      return;
+    }
     _scopeOwner = owner;
     _scopeSession = session;
     _scopeEpoch = epoch;
@@ -145,22 +155,38 @@ class _ReelsScreenState extends State<ReelsScreen> {
   }
 
   Future<void> _loadMore({bool explicit = false}) async {
-    if (!_ownsScope || _loadingMore || _cursor == null || (_pageError != null && !explicit)) return;
+    if (!_ownsScope ||
+        _loadingMore ||
+        _cursor == null ||
+        (_pageError != null && !explicit)) {
+      return;
+    }
     final sequence = _loadSequence;
     final requested = _cursor!;
-    bool current() => mounted && _ownsScope && sequence == _loadSequence && _cursor == requested;
-    setState(() { _loadingMore = true; _pageError = null; });
+    bool current() =>
+        mounted &&
+        _ownsScope &&
+        sequence == _loadSequence &&
+        _cursor == requested;
+    setState(() {
+      _loadingMore = true;
+      _pageError = null;
+    });
     try {
-      final page = await _services.stories.reelFeed(cursor: requested, limit: 10);
+      final page = await _services.stories.reelFeed(
+        cursor: requested,
+        limit: 10,
+      );
       if (!current()) return;
       if (page.nextCursor != null && _seenCursors.contains(page.nextCursor)) {
         throw const FormatException('Reel continuation repeated');
       }
-      final existing = {for (final row in _items) row.id:row};
+      final existing = {for (final row in _items) row.id: row};
       final appended = <ShortVideo>[];
       for (final row in page.items) {
         final old = existing[row.id];
-        if (old != null && (old.postId != row.postId || old.authorId != row.authorId)) {
+        if (old != null &&
+            (old.postId != row.postId || old.authorId != row.authorId)) {
           throw const FormatException('Reel identity changed');
         }
         if (old == null) appended.add(row);
@@ -170,35 +196,61 @@ class _ReelsScreenState extends State<ReelsScreen> {
         _cursor = page.nextCursor;
         if (_cursor != null) _seenCursors.add(_cursor!);
         if (_index >= _items.length && _cursor == null && _items.isNotEmpty) {
-          _index = _items.length-1;
+          _index = _items.length - 1;
         }
         _loadingMore = false;
       });
     } catch (error) {
-      if (current()) setState(() { _loadingMore = false; _pageError = error; });
+      if (current()) {
+        setState(() {
+          _loadingMore = false;
+          _pageError = error;
+        });
+      }
     }
   }
 
   Widget _continuation(BuildContext context, bool Function() current) {
     final l10n = L10n.of(context);
     if (!current()) return const SizedBox.shrink();
-    if (_loadingMore) return const Center(child:CircularProgressIndicator(color:Colors.white24));
-    if (_pageError != null) {
-      return ErrorStateView(error:_pageError!,onRetry:() { if (current()) _loadMore(explicit:true); });
+    if (_loadingMore) {
+      return const Center(
+        child: CircularProgressIndicator(color: Colors.white24),
+      );
     }
-    return Center(child:FilledButton(
-      onPressed:() { if (current()) _loadMore(explicit:true); },
-      child:Text(l10n.ownListLoadMore),
-    ));
+    if (_pageError != null) {
+      return ErrorStateView(
+        error: _pageError!,
+        onRetry: () {
+          if (current()) _loadMore(explicit: true);
+        },
+      );
+    }
+    return Center(
+      child: FilledButton(
+        onPressed: () {
+          if (current()) _loadMore(explicit: true);
+        },
+        child: Text(l10n.ownListLoadMore),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
     final config = _services.config.config;
-    final owner = _scopeOwner, session = _scopeSession, epoch = _scopeEpoch, sequence = _loadSequence;
-    bool scopeCurrent() => mounted && _ownsScope && owner == _scopeOwner &&
-        session == _scopeSession && epoch == _scopeEpoch && sequence == _loadSequence;
+    final owner = _scopeOwner,
+        session = _scopeSession,
+        epoch = _scopeEpoch,
+        sequence = _loadSequence;
+    bool scopeCurrent() =>
+        mounted &&
+        _ownsScope &&
+        owner == _scopeOwner &&
+        session == _scopeSession &&
+        epoch == _scopeEpoch &&
+        sequence == _loadSequence;
 
     return Scaffold(
       backgroundColor: Colors.black,
@@ -241,7 +293,7 @@ class _ReelsScreenState extends State<ReelsScreen> {
               ),
             )
           : PageView.builder(
-              key: ValueKey((owner,session,epoch,sequence)),
+              key: ValueKey((owner, session, epoch, sequence)),
               controller: _controller,
               scrollDirection: Axis.vertical,
               itemCount: _items.length + (_cursor == null ? 0 : 1),
@@ -250,13 +302,19 @@ class _ReelsScreenState extends State<ReelsScreen> {
                 setState(() => _index = index);
                 // Prefetch two from the end rather than at the very last card, so a fast scroll
                 // does not hit a blank page.
-                if (index < _items.length && index >= _items.length - 2) _loadMore();
+                if (index < _items.length && index >= _items.length - 2) {
+                  _loadMore();
+                }
               },
               itemBuilder: (context, index) {
                 if (!scopeCurrent()) return const SizedBox.shrink();
-                if (index >= _items.length) return _continuation(context,scopeCurrent);
+                if (index >= _items.length) {
+                  return _continuation(context, scopeCurrent);
+                }
                 final item = _items[index];
-                bool current() => scopeCurrent() && _items.any((entry) => identical(entry,item));
+                bool current() =>
+                    scopeCurrent() &&
+                    _items.any((entry) => identical(entry, item));
                 return _ReelPage(
                   key: ValueKey((owner, session, epoch, item.id)),
                   video: item,
@@ -346,8 +404,9 @@ class _ReelPageState extends State<_ReelPage> {
   bool _reactionBusy = false;
   StreamSubscription<ReactionQueueReceipt>? _reactionReceipts;
   bool _bookmarkBusy = false;
-  bool _bookmarkReview=false;
-  bool _reportBusy=false;
+  bool _bookmarkReview = false;
+  bool _reportBusy = false;
+  bool _openingCompanion = false;
   late final Services _services;
   late final String? _owner;
   late final int _session;
@@ -357,8 +416,9 @@ class _ReelPageState extends State<_ReelPage> {
   bool get _current =>
       mounted &&
       !_retired &&
-      _owner != null && _services.api.hasSession &&
-      _services.session.status==AuthStatus.signedIn &&
+      _owner != null &&
+      _services.api.hasSession &&
+      _services.session.status == AuthStatus.signedIn &&
       _owner == _services.session.profileCacheOwner &&
       _session == _services.api.sessionGeneration;
 
@@ -381,15 +441,18 @@ class _ReelPageState extends State<_ReelPage> {
     _services = NexoraScope.of(context);
     _owner = _services.session.profileCacheOwner;
     _session = _services.api.sessionGeneration;
-    _reactionReceipts=_services.outbox.reactionReceipts.listen((receipt) {
-      if (!_current || _reactionBusy || receipt.owner!=_owner ||
-          receipt.epoch!=_services.api.credentialEpoch ||
-          receipt.targetType!='POST' || receipt.targetId!=_video.postId) {
+    _reactionReceipts = _services.outbox.reactionReceipts.listen((receipt) {
+      if (!_current ||
+          _reactionBusy ||
+          receipt.owner != _owner ||
+          receipt.epoch != _services.api.credentialEpoch ||
+          receipt.targetType != 'POST' ||
+          receipt.targetId != _video.postId) {
         return;
       }
       setState(() {
-        _video.viewerReaction=receipt.summary.viewerReaction;
-        _video.reactionCount=receipt.summary.total;
+        _video.viewerReaction = receipt.summary.viewerReaction;
+        _video.reactionCount = receipt.summary.total;
       });
     });
     _services.session.addListener(_scopeChanged);
@@ -611,67 +674,97 @@ class _ReelPageState extends State<_ReelPage> {
 
   Future<void> _toggleReaction() async {
     if (!_current || _reactionBusy) return;
-    final video=_video;
-    final services=_services;
-    final epoch=services.api.credentialEpoch;
-    final l10n=L10n.of(context);
-    final target=video.postId;
-    bool current()=>_current && _video==video && services.api.credentialEpoch==epoch;
-    final queue=services.outbox;
-    setState(()=>_reactionBusy=true);
+    final video = _video;
+    final services = _services;
+    final epoch = services.api.credentialEpoch;
+    final l10n = L10n.of(context);
+    final target = video.postId;
+    bool current() =>
+        _current && _video == video && services.api.credentialEpoch == epoch;
+    final queue = services.outbox;
+    setState(() => _reactionBusy = true);
     try {
-      final review=queue.reviewedReactionFor('POST',target);
-      if (review!=null) {
-        final state=await queue.reconcileReaction(review);
+      final review = queue.reviewedReactionFor('POST', target);
+      if (review != null) {
+        final state = await queue.reconcileReaction(review);
         if (!mounted || !current()) return;
-        if (state!=null) {
+        if (state != null) {
           setState(() {
-            video.viewerReaction=state.viewerReaction;video.reactionCount=state.total;
+            video.viewerReaction = state.viewerReaction;
+            video.reactionCount = state.total;
           });
         }
-        if (state==null || queue.reviewedReactionFor('POST',target)!=null) {
-          showMessage(context,l10n.postReactionUnconfirmed,isError:true);
+        if (state == null ||
+            queue.reviewedReactionFor('POST', target) != null) {
+          showMessage(context, l10n.postReactionUnconfirmed, isError: true);
         }
         return;
       }
-      final pending=queue.pendingReactionFor('POST',target);
-      final chosen=pending==null?video.viewerReaction:pending.reactionType;
+      final pending = queue.pendingReactionFor('POST', target);
+      final chosen = pending == null
+          ? video.viewerReaction
+          : pending.reactionType;
       String? desired;
-      if (chosen==null) {
-        final types=await services.reactions.types();
+      if (chosen == null) {
+        final types = await services.reactions.types();
         if (!current()) return;
-        desired=types.isEmpty?'LIKE':types.first.key;
+        desired = types.isEmpty ? 'LIKE' : types.first.key;
       }
-      final previous=video.viewerReaction, count=video.reactionCount;
+      final previous = video.viewerReaction, count = video.reactionCount;
       setState(() {
-        video.viewerReaction=desired;
-        if (previous==null && desired!=null) video.reactionCount++;
-        if (previous!=null && desired==null) video.reactionCount=(count-1).clamp(0,1<<31);
+        video.viewerReaction = desired;
+        if (previous == null && desired != null) video.reactionCount++;
+        if (previous != null && desired == null) {
+          video.reactionCount = (count - 1).clamp(0, 1 << 31);
+        }
       });
-      final outcome=await changeReactionIntent(services:services,targetType:'POST',
-          targetId:target,owner:_owner!,desired:desired,current:current);
+      final outcome = await changeReactionIntent(
+        services: services,
+        targetType: 'POST',
+        targetId: target,
+        owner: _owner!,
+        desired: desired,
+        current: current,
+      );
       if (!mounted || !current()) return;
-      switch(outcome.kind) {
+      switch (outcome.kind) {
         case ReactionIntentKind.confirmed:
-          final summary=outcome.summary!;
-          setState(() {video.viewerReaction=summary.viewerReaction;video.reactionCount=summary.total;});
-          if (desired!=null) {
-            services.analytics.record('reaction_added',properties:{
-              'targetType':'POST','targetId':target,'reactionType':desired,'previousType':previous,
-            });
+          final summary = outcome.summary!;
+          setState(() {
+            video.viewerReaction = summary.viewerReaction;
+            video.reactionCount = summary.total;
+          });
+          if (desired != null) {
+            services.analytics.record(
+              'reaction_added',
+              properties: {
+                'targetType': 'POST',
+                'targetId': target,
+                'reactionType': desired,
+                'previousType': previous,
+              },
+            );
           }
         case ReactionIntentKind.queued:
-          showMessage(context,l10n.postReactionQueued);
+          showMessage(context, l10n.postReactionQueued);
         case ReactionIntentKind.refused:
         case ReactionIntentKind.review:
-          setState(() {video.viewerReaction=previous;video.reactionCount=count;});
-          showMessage(context,outcome.kind==ReactionIntentKind.refused
-              ?describeError(outcome.error!):l10n.postReactionUnconfirmed,isError:true);
+          setState(() {
+            video.viewerReaction = previous;
+            video.reactionCount = count;
+          });
+          showMessage(
+            context,
+            outcome.kind == ReactionIntentKind.refused
+                ? describeError(outcome.error!)
+                : l10n.postReactionUnconfirmed,
+            isError: true,
+          );
         case ReactionIntentKind.retired:
           break;
       }
     } finally {
-      if (current()) setState(()=>_reactionBusy=false);
+      if (current()) setState(() => _reactionBusy = false);
     }
   }
 
@@ -681,36 +774,39 @@ class _ReelPageState extends State<_ReelPage> {
       context.push('/saved');
       return;
     }
-    final video=_video;
-    final services=_services;
-    final epoch=services.api.credentialEpoch;
-    final desired=!video.viewerBookmarked;
-    bool current()=>_current && _video==video && services.api.credentialEpoch==epoch;
-    final l10n=L10n.of(context);
-    setState(()=>_bookmarkBusy=true);
+    final video = _video;
+    final services = _services;
+    final epoch = services.api.credentialEpoch;
+    final desired = !video.viewerBookmarked;
+    bool current() =>
+        _current && _video == video && services.api.credentialEpoch == epoch;
+    final l10n = L10n.of(context);
+    setState(() => _bookmarkBusy = true);
     try {
       if (desired) {
         await services.posts.bookmark(video.postId);
       } else {
         await services.posts.removeBookmark(video.postId);
       }
-      if (current()) setState(()=>video.viewerBookmarked=desired);
-    } catch(error) {
+      if (current()) setState(() => video.viewerBookmarked = desired);
+    } catch (error) {
       if (!mounted || !current()) return;
-      if (error is ApiException && error.status>=400 && error.status<500 &&
-          !const [408,409,425,429].contains(error.status)) {
-        showMessage(context,describeError(error),isError:true);
+      if (error is ApiException &&
+          error.status >= 400 &&
+          error.status < 500 &&
+          !const [408, 409, 425, 429].contains(error.status)) {
+        showMessage(context, describeError(error), isError: true);
         return;
       }
-      final state=await services.posts.readBookmarkState(video.postId);
+      final state = await services.posts.readBookmarkState(video.postId);
       if (!mounted || !current()) return;
-      if (state!=null) setState(()=>video.viewerBookmarked=state);
-      if (state!=desired) {
-        setState(()=>_bookmarkReview=true);
-        showMessage(context,l10n.postBookmarkUnconfirmed,isError:true);
+      if (state != null) setState(() => video.viewerBookmarked = state);
+      if (state != desired) {
+        setState(() => _bookmarkReview = true);
+        showMessage(context, l10n.postBookmarkUnconfirmed, isError: true);
       }
     } finally {
-      if (current()) setState(()=>_bookmarkBusy=false);
+      if (current()) setState(() => _bookmarkBusy = false);
     }
   }
 
@@ -753,11 +849,71 @@ class _ReelPageState extends State<_ReelPage> {
     }
   }
 
+  // The current feed projection already supplies the companion post UUID.
+  // Navigation uses the existing authorized PostDetail route; it does not
+  // itself share, copy, repost, re-fetch a reel, or assume allowReshare.
+  static final _companionUuid = RegExp(
+    r'^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$',
+  );
+
+  bool _hasCompanion(ShortVideo selected) =>
+      _companionUuid.hasMatch(selected.id) &&
+      _companionUuid.hasMatch(selected.postId);
+
+  Future<void> _openCompanion(ShortVideo selected, int epoch) async {
+    bool current() =>
+        _current &&
+        widget.isActive &&
+        _services.session.isValidated &&
+        identical(_video, selected) &&
+        _services.api.credentialEpoch == epoch &&
+        !_initialising &&
+        _hasCompanion(selected) &&
+        ModalRoute.of(context)?.isCurrent == true;
+    if (_openingCompanion || !current()) return;
+    _openingCompanion = true;
+    final player = _player;
+    final wasPlaying = player?.value.isPlaying == true;
+    try {
+      // The underlying reel stays mounted: do not count time spent on
+      // the post as viewing, or restart playback the person had paused.
+      _watch.pause();
+      if (wasPlaying) await player?.pause();
+      if (!mounted || !current()) return;
+      await context.push<void>('/p/${Uri.encodeComponent(selected.postId)}');
+    } catch (_) {
+      if (mounted && current()) {
+        showMessage(
+          context,
+          L10n.of(context).postUnavailableTitle,
+          isError: true,
+        );
+      }
+    } finally {
+      try {
+        if (mounted && current() && wasPlaying && identical(_player, player)) {
+          _watch.pause();
+          await player?.play();
+          if (mounted && identical(_player, player) && !current()) {
+            await player?.pause();
+          }
+        }
+      } catch (_) {
+        // An unavailable or retired player does not change the navigation
+        // result or turn the entry into a share receipt.
+      } finally {
+        _openingCompanion = false;
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
     final player = _player;
     if (!mounted || !_current) return const SizedBox.shrink();
+    final selectedCompanion = _video;
+    final companionEpoch = _services.api.credentialEpoch;
 
     return Stack(
       fit: StackFit.expand,
@@ -919,19 +1075,40 @@ class _ReelPageState extends State<_ReelPage> {
                   ),
                   Column(
                     children: [
-                      ListenableBuilder(listenable:_services.outbox,builder:(context,_) {
-                        final queue=_services.outbox;
-                        final review=queue.reviewedReactionFor('POST',_video.postId);
-                        final pending=queue.pendingReactionFor('POST',_video.postId);
-                        final reacted=(pending==null?_video.viewerReaction:pending.reactionType)!=null;
-                        return _OverlayAction(
-                          icon:review!=null&&!_reactionBusy?Icons.error_outline:reacted?Icons.favorite:Icons.favorite_border,
-                          label:compactCount(_video.reactionCount),
-                          active:reacted,
-                          semanticLabel:review!=null&&!_reactionBusy?l10n.postReactionCheck:pending!=null?l10n.postReactionPending:null,
-                          onTap:_toggleReaction,
-                        );
-                      }),
+                      ListenableBuilder(
+                        listenable: _services.outbox,
+                        builder: (context, _) {
+                          final queue = _services.outbox;
+                          final review = queue.reviewedReactionFor(
+                            'POST',
+                            _video.postId,
+                          );
+                          final pending = queue.pendingReactionFor(
+                            'POST',
+                            _video.postId,
+                          );
+                          final reacted =
+                              (pending == null
+                                  ? _video.viewerReaction
+                                  : pending.reactionType) !=
+                              null;
+                          return _OverlayAction(
+                            icon: review != null && !_reactionBusy
+                                ? Icons.error_outline
+                                : reacted
+                                ? Icons.favorite
+                                : Icons.favorite_border,
+                            label: compactCount(_video.reactionCount),
+                            active: reacted,
+                            semanticLabel: review != null && !_reactionBusy
+                                ? l10n.postReactionCheck
+                                : pending != null
+                                ? l10n.postReactionPending
+                                : null,
+                            onTap: _toggleReaction,
+                          );
+                        },
+                      ),
                       _OverlayAction(
                         icon: Icons.mode_comment_outlined,
                         label: compactCount(_video.commentCount),
@@ -940,24 +1117,42 @@ class _ReelPageState extends State<_ReelPage> {
                         // reel-specific copy (see reel_comments_sheet.dart).
                         onTap: () {
                           if (!_current) return;
-                          final video=_video;
-                          final epoch=_services.api.credentialEpoch;
-                          showReelCommentsSheet(context,postId:video.postId,
-                            onCountChanged:(count) {
-                              if (_current && _video==video && _services.api.credentialEpoch==epoch) {
-                                setState(()=>video.commentCount=count);
+                          final video = _video;
+                          final epoch = _services.api.credentialEpoch;
+                          showReelCommentsSheet(
+                            context,
+                            postId: video.postId,
+                            onCountChanged: (count) {
+                              if (_current &&
+                                  _video == video &&
+                                  _services.api.credentialEpoch == epoch) {
+                                setState(() => video.commentCount = count);
                               }
-                            });
+                            },
+                          );
                         },
                       ),
                       _OverlayAction(
                         icon: _video.viewerBookmarked
                             ? Icons.bookmark
                             : Icons.bookmark_border,
-                        label: _bookmarkReview ? l10n.postBookmarkReviewSaved : '',
+                        label: _bookmarkReview
+                            ? l10n.postBookmarkReviewSaved
+                            : '',
                         active: _video.viewerBookmarked,
                         onTap: _toggleBookmark,
                       ),
+                      if (widget.isActive &&
+                          !_initialising &&
+                          _hasCompanion(selectedCompanion))
+                        _OverlayAction(
+                          key: const Key('reel-open-companion-share'),
+                          icon: Icons.open_in_new,
+                          label: l10n.reelViewerOpenPost,
+                          semanticLabel: l10n.reelViewerOpenPostToShare,
+                          onTap: () =>
+                              _openCompanion(selectedCompanion, companionEpoch),
+                        ),
                       if (_captions != null &&
                           player != null &&
                           player.value.isInitialized)
@@ -980,53 +1175,80 @@ class _ReelPageState extends State<_ReelPage> {
                             );
                           },
                         ),
-                      if (_owner==_video.authorId ||
-                          StoryService.reportableReelIdentity(_video,_owner))
+                      if (_owner == _video.authorId ||
+                          StoryService.reportableReelIdentity(_video, _owner))
                         _OverlayAction(
-                          icon:Icons.more_vert,
-                          label:'',
-                          semanticLabel:_owner==_video.authorId?l10n.postMoreOptions:l10n.actionReport,
-                          onTap:() async {
-                            if (!_current || !widget.isActive || _reportBusy ||
+                          icon: Icons.more_vert,
+                          label: '',
+                          semanticLabel: _owner == _video.authorId
+                              ? l10n.postMoreOptions
+                              : l10n.actionReport,
+                          onTap: () async {
+                            if (!_current ||
+                                !widget.isActive ||
+                                _reportBusy ||
                                 !_services.session.isValidated) {
                               return;
                             }
-                            final video=_video;
-                            final owner=_owner!;
-                            final epoch=_services.api.credentialEpoch;
-                            bool current()=>_current && widget.isActive &&
-                                identical(_video,video) && _services.api.credentialEpoch==epoch;
-                            if (owner!=video.authorId &&
-                                !StoryService.reportableReelIdentity(video,owner)) {
+                            final video = _video;
+                            final owner = _owner!;
+                            final epoch = _services.api.credentialEpoch;
+                            bool current() =>
+                                _current &&
+                                widget.isActive &&
+                                identical(_video, video) &&
+                                _services.api.credentialEpoch == epoch;
+                            if (owner != video.authorId &&
+                                !StoryService.reportableReelIdentity(
+                                  video,
+                                  owner,
+                                )) {
                               return;
                             }
                             _watch.pause();
                             player?.pause();
                             _savePosition();
-                            if (owner==video.authorId) {
-                              final result=await showReelEditSheet(context,video);
+                            if (owner == video.authorId) {
+                              final result = await showReelEditSheet(
+                                context,
+                                video,
+                              );
                               if (!mounted || !current()) return;
-                              if (result!=null) {
+                              if (result != null) {
                                 widget.onOwnerChange(result);
                                 if (result is ReelDeleted) return;
                               }
-                              if (current() && _player==player) player?.play();
+                              if (current() && _player == player) {
+                                player?.play();
+                              }
                               return;
                             }
-                            setState(()=>_reportBusy=true);
+                            setState(() => _reportBusy = true);
                             try {
-                              final visible=await _services.stories.verifyReelReportIdentity(video,owner);
+                              final visible = await _services.stories
+                                  .verifyReelReportIdentity(video, owner);
                               if (!context.mounted || !current()) return;
                               if (!visible) {
-                                showMessage(context,l10n.postUnavailableTitle,isError:true);
+                                showMessage(
+                                  context,
+                                  l10n.postUnavailableTitle,
+                                  isError: true,
+                                );
                                 return;
                               }
-                              await showReportSheet(context,targetType:'SHORT_VIDEO',
-                                  targetId:video.id,sourceSurface:'REELS',targetScopeCurrent:current);
+                              await showReportSheet(
+                                context,
+                                targetType: 'SHORT_VIDEO',
+                                targetId: video.id,
+                                sourceSurface: 'REELS',
+                                targetScopeCurrent: current,
+                              );
                             } finally {
-                              if (_current && identical(_video,video)) {
-                                setState(()=>_reportBusy=false);
-                                if (current() && _player==player) player?.play();
+                              if (_current && identical(_video, video)) {
+                                setState(() => _reportBusy = false);
+                                if (current() && _player == player) {
+                                  player?.play();
+                                }
                               }
                             }
                           },

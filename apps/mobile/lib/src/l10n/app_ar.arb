@@ -2548,5 +2548,7 @@
   "searchFilterCreatorAccounts": "منشئو المحتوى فقط",
   "searchFilterBusinessAccounts": "الشركات فقط",
   "searchFilterVerifiedOnly": "الموثقة فقط",
-  "searchPeopleReturned": "يتم عرض النتائج التي أُعيدت لهذا البحث."
+  "searchPeopleReturned": "يتم عرض النتائج التي أُعيدت لهذا البحث.",
+  "reelViewerOpenPost": "فتح المنشور",
+  "reelViewerOpenPostToShare": "فتح المنشور للمشاركة"
 }

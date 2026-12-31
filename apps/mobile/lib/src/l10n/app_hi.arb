@@ -2549,5 +2549,7 @@
   "searchFilterCreatorAccounts": "केवल क्रिएटर",
   "searchFilterBusinessAccounts": "केवल व्यवसाय",
   "searchFilterVerifiedOnly": "केवल सत्यापित",
-  "searchPeopleReturned": "इस खोज के लिए मिले नतीजे दिखाए जा रहे हैं।"
+  "searchPeopleReturned": "इस खोज के लिए मिले नतीजे दिखाए जा रहे हैं।",
+  "reelViewerOpenPost": "पोस्ट खोलें",
+  "reelViewerOpenPostToShare": "शेयर करने के लिए पोस्ट खोलें"
 }
