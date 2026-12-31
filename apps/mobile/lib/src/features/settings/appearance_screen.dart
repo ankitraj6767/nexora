@@ -165,13 +165,16 @@ class AccessibilityScreenBody extends StatelessWidget {
           SettingsSection(
             title: l10n.accessibilityScreenMotion,
             children: [
-              SwitchListTile(
-                value: settings.reduceMotion,
-                onChanged: settings.setReduceMotion,
-                title: Text(l10n.settingsReduceMotion),
-                subtitle: Text(
-                  l10n.settingsReduceMotionBody,
-                  style: TextStyle(color: colors.textMuted, fontSize: 12),
+              Material(
+                type: MaterialType.transparency,
+                child: SwitchListTile(
+                  value: settings.reduceMotion,
+                  onChanged: settings.setReduceMotion,
+                  title: Text(l10n.settingsReduceMotion),
+                  subtitle: Text(
+                    l10n.settingsReduceMotionBody,
+                    style: TextStyle(color: colors.textMuted, fontSize: 12),
+                  ),
                 ),
               ),
               if (MediaQuery.maybeOf(context)?.disableAnimations == true)

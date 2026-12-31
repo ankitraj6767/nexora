@@ -23,7 +23,11 @@ class DataSaverScreen extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(title: Text(l10n.dataSaverTitle)),
       body: ListenableBuilder(
-        listenable: Listenable.merge([settings, services.dataSaver, services.network]),
+        listenable: Listenable.merge([
+          settings,
+          services.dataSaver,
+          services.network,
+        ]),
         builder: (context, _) => ListView(
           children: [
             SettingsSection(
@@ -31,30 +35,34 @@ class DataSaverScreen extends StatelessWidget {
               footnote: services.dataSaver.active
                   ? l10n.dataSaverStatusOn
                   : services.network.kind == NetworkKind.unknown
-                      ? l10n.dataSaverStatusOffUnknown
-                      : l10n.dataSaverStatusOff,
+                  ? l10n.dataSaverStatusOffUnknown
+                  : l10n.dataSaverStatusOff,
               children: [
                 RadioGroup<DataSaverMode>(
                   groupValue: settings.dataSaver,
-                  onChanged: (value) => settings.setDataSaver(value ?? DataSaverMode.cellular),
-                  child: Column(
-                    children: [
-                      RadioListTile<DataSaverMode>(
-                        value: DataSaverMode.cellular,
-                        title: Text(l10n.dataSaverCellular),
-                        subtitle: Text(l10n.dataSaverCellularBody),
-                      ),
-                      RadioListTile<DataSaverMode>(
-                        value: DataSaverMode.always,
-                        title: Text(l10n.dataSaverAlways),
-                        subtitle: Text(l10n.dataSaverAlwaysBody),
-                      ),
-                      RadioListTile<DataSaverMode>(
-                        value: DataSaverMode.off,
-                        title: Text(l10n.dataSaverOff),
-                        subtitle: Text(l10n.dataSaverOffBody),
-                      ),
-                    ],
+                  onChanged: (value) =>
+                      settings.setDataSaver(value ?? DataSaverMode.cellular),
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: Column(
+                      children: [
+                        RadioListTile<DataSaverMode>(
+                          value: DataSaverMode.cellular,
+                          title: Text(l10n.dataSaverCellular),
+                          subtitle: Text(l10n.dataSaverCellularBody),
+                        ),
+                        RadioListTile<DataSaverMode>(
+                          value: DataSaverMode.always,
+                          title: Text(l10n.dataSaverAlways),
+                          subtitle: Text(l10n.dataSaverAlwaysBody),
+                        ),
+                        RadioListTile<DataSaverMode>(
+                          value: DataSaverMode.off,
+                          title: Text(l10n.dataSaverOff),
+                          subtitle: Text(l10n.dataSaverOffBody),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ],
