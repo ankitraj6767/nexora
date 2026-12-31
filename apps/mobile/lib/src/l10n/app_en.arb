@@ -4628,5 +4628,21 @@
         "type": "String"
       }
     }
-  }
+  },
+  "messagesDocumentSendTitle": "Send a document",
+  "messagesDocumentSeparate": "Send one document separately from your message and reply draft.",
+  "messagesDocumentChoose": "Choose document",
+  "messagesDocumentPrepare": "Prepare document",
+  "messagesDocumentCheck": "Check document status",
+  "messagesDocumentComplete": "Complete selected upload",
+  "messagesDocumentSend": "Send document",
+  "messagesDocumentReview": "Review recent messages",
+  "messagesDocumentOperationUnknown": "The result could not be confirmed.",
+  "messagesDocumentUploadReview": "Check the same upload; do not upload it again.",
+  "messagesDocumentReadyToSend": "Document ready. Send when you are ready.",
+  "messagesDocumentSendReview": "Send unconfirmed. Review recent messages before sending anything again.",
+  "messagesDocumentConfirmed": "Document confirmed in the conversation.",
+  "messagesDocumentRejected": "Document could not be accepted.",
+  "messagesDocumentSessionOnly": "Only this open conversation keeps this selection and review. After leaving or restarting, review your conversation first.",
+  "messagesDocumentTicketUnknown": "Upload ticket unconfirmed; no asset status is available. Do not upload it again."
 }

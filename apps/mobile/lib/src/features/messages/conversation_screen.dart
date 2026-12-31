@@ -35,6 +35,7 @@ import '../media/media_viewer_screen.dart';
 import '../moderation/report_sheet.dart';
 import 'forward_sheet.dart';
 import 'message_document.dart';
+import 'document_send_panel.dart';
 import 'outgoing_media.dart';
 import 'voice_note.dart';
 import '../../theme/brand.dart';
@@ -58,6 +59,7 @@ class ConversationScreen extends StatefulWidget {
     required this.conversationId,
     this.pickAttachment,
     this.pickGif,
+    this.pickDocument = pickMessageDocument,
   });
 
   /// Replaces the platform picker. Tests use it to hand in an image without a platform channel.
@@ -66,6 +68,8 @@ class ConversationScreen extends StatefulWidget {
 
   /// Replaces the GIF picker sheet, for the same reason.
   final Future<GifPick?> Function(BuildContext context)? pickGif;
+
+  final MessageDocumentPicker pickDocument;
 
   final String conversationId;
 
@@ -130,6 +134,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
   bool get _hasEarlier =>
       _signedHistory ? _historyCursor != null : _legacyOldest != null;
   Message? _replyingTo;
+  _MessageHistoryScope? _documentPanelScope;
 
   /// User ids currently typing, excluding the viewer.
   final Set<String> _typing = <String>{};
@@ -837,6 +842,11 @@ class _ConversationScreenState extends State<ConversationScreen> {
               title: Text(l10n.messagesAttachPhoto),
               onTap: () => Navigator.of(context).pop('photo'),
             ),
+            ListTile(
+              leading: const Icon(Icons.description_outlined),
+              title: Text(l10n.messagesDocumentChoose),
+              onTap: () => Navigator.of(context).pop('document'),
+            ),
             if (config.videoUploadAvailable)
               ListTile(
                 leading: const Icon(Icons.videocam_outlined),
@@ -848,6 +858,17 @@ class _ConversationScreenState extends State<ConversationScreen> {
       ),
     );
     if (choice == null || !mounted || !_ownsConversation) return;
+    if (choice == 'document') {
+      final scope = _metadataScope();
+      if (scope != null &&
+          _documentPanelScope == null &&
+          _conversation?.id == widget.conversationId &&
+          _conversation?.readOnly == false &&
+          _conversation?.isIncomingRequest == false) {
+        setState(() => _documentPanelScope = scope);
+      }
+      return;
+    }
 
     Uint8List? bytes;
     PickedVideo? video;
@@ -1886,6 +1907,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
                           },
                         ),
                 ),
+                if (_documentPanelScope case final scope?)
+                  _documentPanel(scope),
                 if (conversation?.readOnly == true)
                   SafeArea(
                     top: false,
@@ -1903,6 +1926,39 @@ class _ConversationScreenState extends State<ConversationScreen> {
             ),
     );
   }
+
+  bool _documentCurrent(_MessageHistoryScope scope) =>
+      mounted &&
+      _ownsConversation &&
+      _documentPanelScope == scope &&
+      _metadataScope() == scope &&
+      _conversation?.id == scope.conversationId &&
+      _conversation?.isIncomingRequest == false &&
+      _conversation?.readOnly == false &&
+      !_loading &&
+      _error == null &&
+      ModalRoute.of(context)?.isCurrent != false;
+
+  Widget _documentPanel(_MessageHistoryScope scope) => DocumentSendPanel(
+    key: ValueKey(scope),
+    services: _services,
+    owner: scope.actor,
+    conversation: scope.conversationId,
+    current: () => _documentCurrent(scope),
+    pick: widget.pickDocument,
+    onClose: () {
+      if (mounted && _documentPanelScope == scope) {
+        setState(() => _documentPanelScope = null);
+      }
+    },
+    onSent: (message) {
+      if (!_documentCurrent(scope)) return;
+      if (!_messages.any((row) => row.id == message.id)) {
+        setState(() => _messages.add(message));
+        _scrollToBottom();
+      }
+    },
+  );
 
   /// Replaces the composer while a voice note records: discard, the running time, and send.
   Widget _recordingBar(BuildContext context, L10n l10n) {

@@ -2,16 +2,9 @@ import 'package:flutter/material.dart';
 
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/message.dart';
+import '../../models/document_original.dart';
 import '../../util/l10n_format.dart';
 
-const _supportedMimes = {'application/pdf', 'text/plain', 'text/csv'};
-final _uuid = RegExp(r'^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$');
-
-bool _loopback(String host) =>
-    const {'localhost', '127.0.0.1', '::1'}.contains(host);
-
-/// A receiver uses only the already authorized current message projection.
-/// Do not look up another person's asset by id or cache the capability.
 Uri? documentOpenUri(
   Message message, {
   required DateTime now,
@@ -21,53 +14,15 @@ Uri? documentOpenUri(
       message.isOptimistic ||
       message.deletedForEveryone ||
       message.media.length != 1 ||
-      !_uuid.hasMatch(message.id) ||
+      !documentUuid.hasMatch(message.id) ||
       message.pendingReview) {
     return null;
   }
-  final asset = message.media.single;
-  if (!_uuid.hasMatch(asset.id) ||
-      asset.kind != 'DOCUMENT' ||
-      !asset.isReady ||
-      !_supportedMimes.contains(asset.contentType) ||
-      asset.renditions.length != 1) {
-    return null;
-  }
-  final rendition = asset.renditions.single;
-  final bytes = rendition.byteSize;
-  if (rendition.variant != 'ORIGINAL' ||
-      rendition.contentType != asset.contentType ||
-      bytes == null ||
-      bytes <= 0 ||
-      bytes > 9007199254740991 ||
-      rendition.expiresAt?.isAfter(now) != true) {
-    return null;
-  }
-  final raw = rendition.url;
-  if (raw.isEmpty ||
-      raw.length > 8192 ||
-      raw.contains(RegExp(r'[\s\x00-\x1F\x7F\\]'))) {
-    return null;
-  }
-  final uri = Uri.tryParse(raw);
-  if (uri == null ||
-      !uri.hasAuthority ||
-      uri.host.isEmpty ||
-      uri.userInfo.isNotEmpty ||
-      uri.authority.contains('@') ||
-      uri.hasFragment ||
-      uri.toString() != raw) {
-    return null;
-  }
-  if (uri.scheme == 'https') return uri;
-  final api = Uri.tryParse(apiBaseUrl);
-  if (uri.scheme == 'http' &&
-      api?.scheme == 'http' &&
-      _loopback(api!.host) &&
-      _loopback(uri.host)) {
-    return uri;
-  }
-  return null;
+  return documentOriginalUri(
+    message.media.single,
+    now: now,
+    apiBaseUrl: apiBaseUrl,
+  );
 }
 
 class MessageDocumentCard extends StatelessWidget {

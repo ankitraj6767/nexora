@@ -2524,5 +2524,21 @@
   "messagesDocumentOpen": "فتح المستند في المتصفح",
   "messagesDocumentExternalNote": "قد يحتفظ المتصفح أو تطبيق آخر بالتنزيل أو سجل التصفح.",
   "messagesDocumentProcessing": "تجري معالجة المستند",
-  "messagesDocumentUnavailable": "المستند غير متاح. أعد تحميل المحادثة للتحقق مجددًا."
+  "messagesDocumentUnavailable": "المستند غير متاح. أعد تحميل المحادثة للتحقق مجددًا.",
+  "messagesDocumentSendTitle": "إرسال مستند",
+  "messagesDocumentSeparate": "أرسل مستندًا واحدًا منفصلًا عن مسودة رسالتك وردك.",
+  "messagesDocumentChoose": "اختيار مستند",
+  "messagesDocumentPrepare": "تحضير المستند",
+  "messagesDocumentCheck": "التحقق من حالة المستند",
+  "messagesDocumentComplete": "إكمال الرفع المحدد",
+  "messagesDocumentSend": "إرسال المستند",
+  "messagesDocumentReview": "مراجعة الرسائل الأخيرة",
+  "messagesDocumentOperationUnknown": "تعذر تأكيد النتيجة.",
+  "messagesDocumentUploadReview": "تحقق من الرفع نفسه؛ لا ترفعه مجددًا.",
+  "messagesDocumentReadyToSend": "المستند جاهز. أرسله عندما تكون مستعدًا.",
+  "messagesDocumentSendReview": "الإرسال غير مؤكد. راجع الرسائل الأخيرة قبل إرسال أي شيء مجددًا.",
+  "messagesDocumentConfirmed": "تم تأكيد المستند في المحادثة.",
+  "messagesDocumentRejected": "تعذر قبول المستند.",
+  "messagesDocumentSessionOnly": "يظل هذا الاختيار والمراجعة في المحادثة المفتوحة فقط. بعد مغادرتها أو إعادة فتح التطبيق، راجع محادثتك أولًا.",
+  "messagesDocumentTicketUnknown": "لم يتأكد تصريح الرفع؛ لا تتوفر حالة الملف. لا ترفعه مرة أخرى."
 }

@@ -499,6 +499,106 @@ class NexoraApiClient {
     _setReachable(true);
   }
 
+  /// One explicit document PUT with the native ticket's exact headers and
+  /// bounded selected stream. No bearer token, redirect, retry or fallback.
+  Future<void> putDocumentStream({
+    required Uri uri,
+    required Map<String, String> headers,
+    required Stream<List<int>> body,
+    required int length,
+    required bool Function() current,
+    required Future<void> retired,
+  }) async {
+    final normalized = <String, String>{
+      for (final entry in headers.entries) entry.key.toLowerCase(): entry.value,
+    };
+    if (!current() ||
+        length <= 0 ||
+        length > 25 * 1024 * 1024 ||
+        headers.length != 2 ||
+        normalized.length != 2 ||
+        normalized['content-length'] != '$length' ||
+        !const {
+          'application/pdf',
+          'text/plain',
+          'text/csv',
+        }.contains(normalized['content-type'])) {
+      throw ApiException.network();
+    }
+    final abort = Completer<void>();
+    unawaited(
+      retired.then((_) {
+        if (!abort.isCompleted) abort.complete();
+      }),
+    );
+    final timer = Timer(const Duration(minutes: 5), () {
+      if (!abort.isCompleted) abort.complete();
+    });
+    var sent = 0;
+    var complete = false;
+    Stream<List<int>> checked() async* {
+      final chunks = StreamIterator(body);
+      try {
+        while (await Future.any<bool>([
+          chunks.moveNext(),
+          abort.future.then((_) => false),
+        ])) {
+          final chunk = chunks.current;
+          if (!current() ||
+              abort.isCompleted ||
+              chunk.isEmpty ||
+              chunk.length > length - sent) {
+            throw ApiException.network();
+          }
+          sent += chunk.length;
+          yield chunk;
+        }
+        if (!current() || abort.isCompleted || sent != length) {
+          throw ApiException.network();
+        }
+        complete = true;
+      } finally {
+        if (!complete) {
+          unawaited(chunks.cancel().catchError((Object _) {}));
+        }
+      }
+    }
+
+    final request = _DocumentPutRequest(uri, checked(), abort.future)
+      ..followRedirects = false
+      ..headers.addAll(headers)
+      ..contentLength = length;
+    Future<void> transfer() async {
+      final response = await _http.send(request);
+      if (abort.isCompleted) {
+        // A mock or transport that cannot abort immediately might still
+        // complete; cancel its response without adopting any receipt.
+        await response.stream.listen((_) {}).cancel();
+        throw ApiException.network();
+      }
+      await response.stream.drain<void>();
+      if (!current() ||
+          abort.isCompleted ||
+          !complete ||
+          response.statusCode < 200 ||
+          response.statusCode >= 300) {
+        throw ApiException.network();
+      }
+    }
+
+    try {
+      await Future.any<void>([
+        transfer(),
+        abort.future.then<void>((_) => throw ApiException.network()),
+      ]);
+    } catch (_) {
+      if (!abort.isCompleted) abort.complete();
+      throw ApiException.network();
+    } finally {
+      timer.cancel();
+    }
+  }
+
   // ------------------------------------------------------------------ signed reads
 
   /// Reads a small text body — a WebVTT caption track — from a signed URL the API handed out.
@@ -825,5 +925,20 @@ class NexoraApiClient {
   void dispose() {
     _http.close();
     unawaited(_credentialEpochChanges.close());
+  }
+}
+
+/// Directly stream the selected body with transport backpressure instead of
+/// accumulating it in an unbounded StreamedRequest sink.
+final class _DocumentPutRequest extends http.BaseRequest with http.Abortable {
+  _DocumentPutRequest(Uri uri, this.body, this.abortTrigger)
+    : super('PUT', uri);
+  final Stream<List<int>> body;
+  @override
+  final Future<void> abortTrigger;
+  @override
+  http.ByteStream finalize() {
+    super.finalize();
+    return http.ByteStream(body);
   }
 }
