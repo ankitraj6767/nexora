@@ -4646,5 +4646,11 @@
   "messagesDocumentSessionOnly": "Only this open conversation keeps this selection and review. After leaving or restarting, review your conversation first.",
   "messagesDocumentTicketUnknown": "Upload ticket unconfirmed; no asset status is available. Do not upload it again.",
   "notificationsContinuationExpired": "This Activity page link is no longer valid. Earlier results may be shown. Reload to check from the start.",
-  "notificationsReloadFromStart": "Reload this Activity tab"
+  "notificationsReloadFromStart": "Reload this Activity tab",
+  "searchFilterAnyAccount": "Any account",
+  "searchFilterAllProfessionals": "Creators and businesses",
+  "searchFilterCreatorAccounts": "Creators only",
+  "searchFilterBusinessAccounts": "Businesses only",
+  "searchFilterVerifiedOnly": "Verified only",
+  "searchPeopleReturned": "Showing the results returned for this search."
 }

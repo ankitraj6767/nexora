@@ -95,6 +95,8 @@ class _SearchScreenState extends State<SearchScreen> {
   String? _submitted;
   SearchTab _tab = SearchTab.all;
   SearchPostFilters _postFilters = SearchPostFilters.none;
+  SearchPeopleFilters _peopleFilters = SearchPeopleFilters.none;
+  SearchPeopleFilters _creatorFilters = SearchPeopleFilters.none;
   bool _includePastEvents = false;
 
   List<Object> _items = const [];
@@ -161,6 +163,8 @@ class _SearchScreenState extends State<SearchScreen> {
       _submitted = null;
       _tab = SearchTab.all;
       _postFilters = SearchPostFilters.none;
+      _peopleFilters = SearchPeopleFilters.none;
+      _creatorFilters = SearchPeopleFilters.none;
       _includePastEvents = false;
       _items = const [];
       _cursor = null;
@@ -359,6 +363,38 @@ class _SearchScreenState extends State<SearchScreen> {
     if (_submitted != null) _run();
   }
 
+  SearchPeopleFilters _accountFilters(SearchTab tab) =>
+      tab == SearchTab.creators ? _creatorFilters : _peopleFilters;
+
+  void _setAccountFilters(
+    SearchTab tab,
+    SearchPeopleFilters filters,
+    int sequence,
+  ) {
+    if (!mounted ||
+        !_ownsScope ||
+        tab != _tab ||
+        sequence != _sequence ||
+        _submitted == null ||
+        _query.text.trim() != _submitted ||
+        (tab != SearchTab.people && tab != SearchTab.creators)) {
+      return;
+    }
+    final previous = _accountFilters(tab);
+    if (previous.kind == filters.kind &&
+        previous.verifiedOnly == filters.verifiedOnly) {
+      return;
+    }
+    setState(() {
+      if (tab == SearchTab.creators) {
+        _creatorFilters = filters;
+      } else {
+        _peopleFilters = filters;
+      }
+    });
+    _run();
+  }
+
   void _setPostFilters(SearchPostFilters filters) {
     setState(() => _postFilters = filters);
     if (_submitted != null) _run();
@@ -372,15 +408,25 @@ class _SearchScreenState extends State<SearchScreen> {
   /// Runs the current tab's search from the first page, or the next page when [more].
   Future<void> _run({bool more = false}) async {
     final query = _submitted;
-    if (query == null || !_ownsScope) return;
+    if (query == null ||
+        !_ownsScope ||
+        (more &&
+            (_cursor == null ||
+                _tab == SearchTab.people ||
+                _tab == SearchTab.creators))) {
+      return;
+    }
     final sequence = ++_sequence;
     final tab = _tab;
+    final accountFilters = _accountFilters(tab);
     setState(() {
       if (more) {
         _loadingMore = true;
         _loadMoreFailed = false;
       } else {
         _searching = true;
+        _loadingMore = false;
+        _loadMoreFailed = false;
         _error = null;
         _items = const [];
         _cursor = null;
@@ -391,7 +437,13 @@ class _SearchScreenState extends State<SearchScreen> {
     final services = NexoraScope.of(context);
     final clock = Stopwatch()..start();
     try {
-      final page = await _fetch(services, tab, query, more ? _cursor : null);
+      final page = await _fetch(
+        services,
+        tab,
+        query,
+        more ? _cursor : null,
+        accountFilters,
+      );
       if (!mounted || !_ownsScope || sequence != _sequence) return;
       setState(() {
         _items = more ? [..._items, ...page.items] : page.items;
@@ -434,6 +486,7 @@ class _SearchScreenState extends State<SearchScreen> {
     SearchTab tab,
     String query,
     String? cursor,
+    SearchPeopleFilters accountFilters,
   ) async {
     final discovery = services.discovery;
     _ResultPage hits(SearchResponse response) => _ResultPage(
@@ -446,12 +499,21 @@ class _SearchScreenState extends State<SearchScreen> {
       case SearchTab.all:
         return hits(await discovery.search(query, limit: _pageSize));
       case SearchTab.people:
-        return hits(await discovery.searchPeople(query, limit: _pageSize));
+        return hits(
+          await discovery.searchPeople(
+            query,
+            verifiedOnly: accountFilters.verifiedOnly,
+            kind: accountFilters.kind,
+            limit: _pageSize,
+          ),
+        );
       case SearchTab.creators:
         return hits(
           await discovery.searchPeople(
             query,
             creatorsOnly: true,
+            verifiedOnly: accountFilters.verifiedOnly,
+            kind: accountFilters.kind,
             limit: _pageSize,
           ),
         );
@@ -587,6 +649,8 @@ class _SearchScreenState extends State<SearchScreen> {
           : Column(
               children: [
                 _tabRow(context, l10n),
+                if (_tab == SearchTab.people || _tab == SearchTab.creators)
+                  _accountFilterRow(context, l10n),
                 if (_tab == SearchTab.posts || _tab == SearchTab.videos)
                   _postFilterRow(context, l10n),
                 if (_tab == SearchTab.events) _eventsFilterRow(context, l10n),
@@ -660,7 +724,11 @@ class _SearchScreenState extends State<SearchScreen> {
           return Padding(
             padding: const EdgeInsets.all(Space.x16),
             child: Text(
-              _hasMore ? l10n.searchMoreExist : l10n.searchEndOfResults,
+              _hasMore
+                  ? l10n.searchMoreExist
+                  : (_tab == SearchTab.people || _tab == SearchTab.creators)
+                  ? l10n.searchPeopleReturned
+                  : l10n.searchEndOfResults,
               textAlign: TextAlign.center,
               style: TextStyle(color: colors.textSubtle, fontSize: 12),
             ),
@@ -715,6 +783,75 @@ class _SearchScreenState extends State<SearchScreen> {
                 ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _accountFilterRow(BuildContext context, L10n l10n) {
+    final colors = context.colors;
+    final tab = _tab;
+    final sequence = _sequence;
+    final filters = _accountFilters(tab);
+    void update(SearchPeopleFilters value) =>
+        _setAccountFilters(tab, value, sequence);
+    return Container(
+      padding: const EdgeInsets.symmetric(
+        horizontal: Space.x12,
+        vertical: Space.x6,
+      ),
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: colors.border)),
+      ),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            _filterChip(
+              key: const Key('search-people-kind-default'),
+              label: tab == SearchTab.creators
+                  ? l10n.searchFilterAllProfessionals
+                  : l10n.searchFilterAnyAccount,
+              selected: filters.kind == null,
+              choice: true,
+              onSelected: (_) => update(filters.withKind(null)),
+              colors: colors,
+            ),
+            _filterChip(
+              key: const Key('search-people-kind-creator'),
+              label: l10n.searchFilterCreatorAccounts,
+              selected: filters.kind == SearchPeopleKind.creator,
+              choice: true,
+              onSelected: (_) =>
+                  update(filters.withKind(SearchPeopleKind.creator)),
+              colors: colors,
+            ),
+            _filterChip(
+              key: const Key('search-people-kind-business'),
+              label: l10n.searchFilterBusinessAccounts,
+              selected: filters.kind == SearchPeopleKind.business,
+              choice: true,
+              onSelected: (_) =>
+                  update(filters.withKind(SearchPeopleKind.business)),
+              colors: colors,
+            ),
+            _filterChip(
+              key: const Key('search-people-verified'),
+              label: l10n.searchFilterVerifiedOnly,
+              selected: filters.verifiedOnly,
+              onSelected: (value) => update(filters.withVerified(value)),
+              colors: colors,
+            ),
+            if (filters.isActive)
+              TextButton(
+                key: const Key('search-people-clear'),
+                onPressed: () => update(SearchPeopleFilters.none),
+                child: Text(
+                  l10n.searchFilterClear,
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
+          ],
         ),
       ),
     );

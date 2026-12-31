@@ -135,6 +135,7 @@ class DiscoveryService {
     String query, {
     bool creatorsOnly = false,
     bool verifiedOnly = false,
+    SearchPeopleKind? kind,
     int limit = 20,
   }) async {
     final json = await _api.get(
@@ -143,9 +144,21 @@ class DiscoveryService {
         'q': query,
         'limit': limit,
         'verified': verifiedOnly ? true : null,
+        'kind': kind?.name,
       },
     );
-    return SearchResponse.fromJson(json as Map<String, dynamic>);
+    // The current native people endpoints are bounded one-page surfaces.
+    // Never present an invented "Load more" that would reissue this same
+    // request while ignoring an unexpected cursor.
+    if (json is! Map<String, dynamic> ||
+        json['results'] is! List ||
+        (json['results'] as List).any((row) => row is! Map<String, dynamic>) ||
+        json['hasMore'] is! bool ||
+        json['degraded'] is! bool ||
+        json['nextCursor'] != null) {
+      throw const FormatException('Unconfirmed people search results');
+    }
+    return SearchResponse.fromJson(json);
   }
 
   /// Hashtag search with its envelope, for the search screen's Hashtags tab. One page.

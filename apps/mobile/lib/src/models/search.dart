@@ -80,6 +80,22 @@ class SearchResult {
   }
 }
 
+/// Only the two explicit native account-kind filters. Null means the
+/// route's default (any account for People; creator/business for Creators).
+enum SearchPeopleKind { creator, business }
+
+class SearchPeopleFilters {
+  const SearchPeopleFilters({this.verifiedOnly = false, this.kind});
+  static const none = SearchPeopleFilters();
+  final bool verifiedOnly;
+  final SearchPeopleKind? kind;
+  bool get isActive => verifiedOnly || kind != null;
+  SearchPeopleFilters withVerified(bool value) =>
+      SearchPeopleFilters(verifiedOnly: value, kind: kind);
+  SearchPeopleFilters withKind(SearchPeopleKind? value) =>
+      SearchPeopleFilters(verifiedOnly: verifiedOnly, kind: value);
+}
+
 /// The server-side filters `GET /search/posts` and `GET /search/videos` take.
 ///
 /// Sent to the server rather than applied to a page already fetched: the gate runs on the server's candidate

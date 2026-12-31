@@ -2543,5 +2543,11 @@
   "messagesDocumentSessionOnly": "यह चयन और समीक्षा केवल इस खुली बातचीत में रहती है। बाहर जाने या फिर खोलने पर पहले बातचीत जाँचें।",
   "messagesDocumentTicketUnknown": "अपलोड टिकट की पुष्टि नहीं हुई; फ़ाइल की स्थिति उपलब्ध नहीं है। इसे दोबारा अपलोड न करें।",
   "notificationsContinuationExpired": "गतिविधि के इस पेज का लिंक अब मान्य नहीं है। पहले के नतीजे दिख सकते हैं। शुरुआत से जाँचने के लिए रीफ़्रेश करें।",
-  "notificationsReloadFromStart": "यह गतिविधि टैब रीफ़्रेश करें"
+  "notificationsReloadFromStart": "यह गतिविधि टैब रीफ़्रेश करें",
+  "searchFilterAnyAccount": "कोई भी खाता",
+  "searchFilterAllProfessionals": "क्रिएटर और व्यवसाय",
+  "searchFilterCreatorAccounts": "केवल क्रिएटर",
+  "searchFilterBusinessAccounts": "केवल व्यवसाय",
+  "searchFilterVerifiedOnly": "केवल सत्यापित",
+  "searchPeopleReturned": "इस खोज के लिए मिले नतीजे दिखाए जा रहे हैं।"
 }
