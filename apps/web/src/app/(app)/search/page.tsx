@@ -117,7 +117,7 @@ type Outcome =
 
 /**
  * The filters as the URL carries them, blanks dropped. Values are passed to the server as typed — it validates
- * them — except the two closed choices, where an unknown value is simply not a filter.
+ * them — except the closed choices. Account filters are checked explicitly before a People/Creators read.
  */
 interface Filters {
   since?: string;
@@ -126,6 +126,9 @@ interface Filters {
   sort?: 'relevant' | 'recent';
   /** Events only: `false` includes past events. */
   upcoming?: 'false';
+  /** People and Creators only: verified=true restricts; false/absent are unrestricted. */
+  verified?: 'true';
+  kind?: 'creator' | 'business';
 }
 
 function readFilters(params: SearchParams): Filters {
@@ -133,12 +136,15 @@ function readFilters(params: SearchParams): Filters {
     const trimmed = value?.trim();
     return trimmed?.length ? trimmed : undefined;
   };
+  const kind = text(params.kind)?.toLowerCase();
   return {
     since: text(params.since),
     until: text(params.until),
     media: params.media === 'with' || params.media === 'without' ? params.media : undefined,
     sort: params.sort === 'recent' || params.sort === 'relevant' ? params.sort : undefined,
     upcoming: params.upcoming === 'false' ? 'false' : undefined,
+    verified: params.verified === 'true' ? 'true' : undefined,
+    kind: kind === 'creator' || kind === 'business' ? kind : undefined,
   };
 }
 
@@ -153,6 +159,9 @@ function filtersFor(tab: TabKey, filters: Filters): Filters {
   if (tab === 'events') {
     return { upcoming: filters.upcoming };
   }
+  if (tab === 'people' || tab === 'creators') {
+    return { verified: filters.verified, kind: filters.kind };
+  }
   return {};
 }
 
@@ -166,7 +175,7 @@ function searchHref(
 ): string {
   const params = new URLSearchParams({ q: query, tab });
   const own = filtersFor(tab, filters);
-  for (const key of ['since', 'until', 'media', 'sort', 'upcoming'] as const) {
+  for (const key of ['since', 'until', 'media', 'sort', 'upcoming', 'verified', 'kind'] as const) {
     const value = own[key];
     if (value) {
       params.set(key, value);
@@ -192,6 +201,8 @@ function apiQuery(
   if (own.media) params.set('hasMedia', own.media === 'with' ? 'true' : 'false');
   if (own.sort) params.set('sort', own.sort);
   if (own.upcoming) params.set('upcoming', own.upcoming);
+  if (own.verified) params.set('verified', own.verified);
+  if (own.kind) params.set('kind', own.kind);
   // Only the cursor-paged surfaces accept one; anywhere else it would be a stale parameter from another tab.
   if (cursor && (tab === 'posts' || tab === 'videos' || tab === 'events')) {
     params.set('cursor', cursor);
@@ -225,7 +236,16 @@ export default async function SearchPage({
   const { q, tab } = params;
   const query = (q ?? '').trim();
   const active = TABS.find((candidate) => candidate.key === tab) ?? TABS[0];
-  const filters = readFilters(params);
+  const peopleTab = active.key === 'people' || active.key === 'creators';
+  const parsedFilters = readFilters(params);
+  // A stale account filter from an incompatible tab must not silently become active on a later tab switch.
+  const filters = peopleTab
+    ? parsedFilters
+    : { ...parsedFilters, verified: undefined, kind: undefined };
+  const invalidPeopleFilters =
+    peopleTab &&
+    ((params.verified !== undefined && !['', 'true', 'false'].includes(params.verified)) ||
+      (Boolean(params.kind?.trim()) && !filters.kind));
   const pageable = active.key === 'posts' || active.key === 'videos' || active.key === 'events';
   const rawCursor = params.cursor?.trim();
   const cursor = pageable && rawCursor ? rawCursor : undefined;
@@ -336,6 +356,7 @@ export default async function SearchPage({
   let error: string | null = null;
   const apiParams = apiQuery(query, active.key, filters, cursor);
   try {
+    if (invalidPeopleFilters) throw new Error(t('search.invalidPeopleFilters'));
     // This signed-in surface requires exact current actor proof before any result query.
     // Native gates, not an anonymous fallback, remain the source of visibility.
     if (!(await currentSearchOwner())) throw new Error(t('search.failed'));
@@ -435,6 +456,10 @@ export default async function SearchPage({
         <PostFilterBar query={query} tab={active.key} filters={filters} origin={origin} t={t} />
       ) : null}
 
+      {active.key === 'people' || active.key === 'creators' ? (
+        <PeopleFilterBar query={query} tab={active.key} filters={filters} origin={origin} t={t} />
+      ) : null}
+
       {active.key === 'events' ? (
         <EventsWhen query={query} filters={filters} origin={origin} t={t} />
       ) : null}
@@ -443,13 +468,15 @@ export default async function SearchPage({
         <div role="alert" className="nx-card p-24 text-center">
           <p className="text-base text-text">{error}</p>
           <div className="mt-16 flex flex-wrap justify-center gap-8">
-            <Link
-              href={searchHref(query, active.key, filters, origin, cursor)}
-              className="nx-btn-secondary"
-            >
-              {t('common.retry')}
-            </Link>
-            {hasActiveFilters(active.key, filters) || cursor ? (
+            {!invalidPeopleFilters ? (
+              <Link
+                href={searchHref(query, active.key, filters, origin, cursor)}
+                className="nx-btn-secondary"
+              >
+                {t('common.retry')}
+              </Link>
+            ) : null}
+            {invalidPeopleFilters || hasActiveFilters(active.key, filters) || cursor ? (
               // A rejected filter or an expired page link retries into the same error; this is the way out.
               <Link href={searchHref(query, active.key, {}, origin)} className="nx-btn-secondary">
                 {t('search.clearFilters')}
@@ -684,6 +711,72 @@ function PostFilterBar({
           <option value="relevant">{t('search.sortRelevant')}</option>
           <option value="recent">{t('search.sortRecent')}</option>
         </select>
+      </label>
+      <div className="flex items-center gap-8">
+        <button type="submit" className="nx-btn-primary min-h-tap px-16">
+          {t('search.applyFilters')}
+        </button>
+        {hasActiveFilters(tab, filters) ? (
+          <Link
+            href={searchHref(query, tab, {}, origin)}
+            className="nx-focusable flex min-h-tap items-center px-8 text-sm text-accent-text"
+          >
+            {t('search.clearFilters')}
+          </Link>
+        ) : null}
+      </div>
+    </form>
+  );
+}
+
+/** Existing server-side People/Creator filters. The GET form starts a new bounded result query. */
+function PeopleFilterBar({
+  query,
+  tab,
+  filters,
+  origin,
+  t,
+}: {
+  query: string;
+  tab: 'people' | 'creators';
+  filters: Filters;
+  origin?: SearchOrigin;
+  t: Translator;
+}) {
+  const own = filtersFor(tab, filters);
+  return (
+    <form
+      method="get"
+      action="/search"
+      aria-label={t('search.filterBar')}
+      className="nx-card flex flex-wrap items-end gap-12 p-12"
+    >
+      {origin ? <input type="hidden" name="from" value={origin} /> : null}
+      <input type="hidden" name="q" value={query} />
+      <input type="hidden" name="tab" value={tab} />
+      <label className="flex min-w-0 flex-col gap-4 text-xs font-medium text-text-muted">
+        <span>{t('search.filterAccountKind')}</span>
+        <select
+          name="kind"
+          aria-label={t('search.filterAccountKind')}
+          defaultValue={own.kind ?? ''}
+          className="nx-input min-h-tap"
+        >
+          <option value="">
+            {t(tab === 'people' ? 'search.kindAnyPeople' : 'search.kindAnyProfessional')}
+          </option>
+          <option value="creator">{t('search.creatorLabel')}</option>
+          <option value="business">{t('search.businessLabel')}</option>
+        </select>
+      </label>
+      <label className="flex min-h-tap items-center gap-8 text-sm text-text">
+        <input
+          type="checkbox"
+          name="verified"
+          value="true"
+          defaultChecked={own.verified === 'true'}
+        />
+        {t('search.verifiedOnly')}
       </label>
       <div className="flex items-center gap-8">
         <button type="submit" className="nx-btn-primary min-h-tap px-16">

@@ -42,7 +42,7 @@ const source = ts.transpileModule(readFileSync(new URL('./page.tsx', import.meta
   },
 }).outputText;
 type PageModule = typeof import('./page');
-async function render(params: { q: string; tab?: string; cursor?: string } = { q: 'fixture' }) {
+async function render(params: searchParams.RawSearchParams = { q: 'fixture' }) {
   const target = {} as PageModule;
   const deps: Record<string, unknown> = {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
@@ -140,4 +140,155 @@ it('a wholly withheld first window preserves opaque continuation without false e
   expect(html).not.toContain(t('common.endOfList'));
   expect(html).toContain('cursor=opaque-native-cursor');
   expect(html).not.toContain(t('search.partial'));
+});
+
+const emptyHits = { results: [], hasMore: false, degraded: false };
+function ordinarySearchResult(value: unknown = emptyHits) {
+  vi.mocked(apiModule.api).mockResolvedValueOnce({ userId: owner }).mockResolvedValueOnce(value);
+}
+it.each(['people', 'creators'] as const)(
+  'native %s verified/account-type filters keep q, origin and no cursor',
+  async (tab) => {
+    ordinarySearchResult();
+    const html = await render({
+      q: 'fixture & query',
+      tab,
+      from: 'onboarding-people',
+      verified: 'true',
+      kind: 'business',
+      cursor: 'stale-post-cursor',
+    });
+    const route = tab === 'people' ? 'users' : 'creators';
+    expect(vi.mocked(apiModule.api).mock.calls).toEqual([
+      ['/api/v1/users/me', recent.ownSearchScope],
+      [
+        '/api/v1/search/' +
+          route +
+          '?' +
+          new URLSearchParams({
+            q: 'fixture & query',
+            limit: '25',
+            verified: 'true',
+            kind: 'business',
+          }).toString(),
+        recent.ownSearchScope,
+      ],
+    ]);
+    expect(html).toContain(t('search.filterAccountKind'));
+    expect(html).toContain(t('search.verifiedOnly'));
+    expect(html).toContain('name="verified"');
+    expect(html).toContain('checked=""');
+    expect(html).toContain('value="business" selected=""');
+    expect(html).toContain('name="q" value="fixture &amp; query"');
+    expect(html).toContain('name="from" value="onboarding-people"');
+    expect(html).not.toContain('stale-post-cursor');
+    const other = tab === 'people' ? 'creators' : 'people';
+    const compatible = searchOrigin
+      .searchPath(
+        new URLSearchParams({
+          q: 'fixture & query',
+          tab: other,
+          verified: 'true',
+          kind: 'business',
+        }),
+        'onboarding-people',
+      )
+      .replaceAll('&', '&amp;');
+    const clear = searchOrigin
+      .searchPath(new URLSearchParams({ q: 'fixture & query', tab }), 'onboarding-people')
+      .replaceAll('&', '&amp;');
+    expect(html).toContain('href="' + compatible + '"');
+    expect(html).toContain('href="' + clear + '"');
+    expect(html).toContain(
+      t('search.noResults', { query: 'fixture & query' }).replaceAll('&', '&amp;'),
+    );
+    expect(html).not.toContain('>' + t('search.moreResults') + '</a>');
+  },
+);
+it.each(['people', 'creators'] as const)(
+  'default %s is native unrestricted kind/verified (not unverified-only)',
+  async (tab) => {
+    ordinarySearchResult();
+    const html = await render({ q: 'fixture', tab, verified: 'false', kind: '' });
+    const route = tab === 'people' ? 'users' : 'creators';
+    expect(vi.mocked(apiModule.api).mock.calls[1]).toEqual([
+      '/api/v1/search/' + route + '?q=fixture&limit=25',
+      recent.ownSearchScope,
+    ]);
+    expect(html).toContain(
+      t(tab === 'people' ? 'search.kindAnyPeople' : 'search.kindAnyProfessional'),
+    );
+    expect(html).not.toContain('checked=""');
+    expect(html).not.toContain(t('search.clearFilters'));
+  },
+);
+it.each([
+  { verified: 'unverified' },
+  { kind: 'personal' },
+  { kind: 'creator,business' },
+  { verified: 'true', kind: 'unknown' },
+])('invalid people filter explicitly clears without native read %j', async (filters) => {
+  const html = await render({ q: 'fixture', tab: 'people', ...filters });
+  expect(apiModule.api).not.toHaveBeenCalled();
+  expect(html).toContain(t('search.invalidPeopleFilters'));
+  expect(html).toContain(t('search.clearFilters'));
+  expect(html).not.toContain(t('search.noResults', { query: 'fixture' }));
+  expect(html).toContain('href="/search?q=fixture&amp;tab=people"');
+});
+it.each([{ verified: ['true', 'false'] }, { kind: ['creator', 'business'] }])(
+  'repeated account filters rejected by existing URL parser %j',
+  async (filters) => {
+    const html = await render({ q: 'fixture', tab: 'creators', ...filters });
+    expect(apiModule.api).not.toHaveBeenCalled();
+    expect(html).toContain(t('search.repeatedSettings'));
+  },
+);
+it('switching to a post/video/event/other tab never carries people filters into native query or controls', async () => {
+  for (const tab of ['posts', 'videos', 'events', 'tags', 'top']) {
+    vi.resetAllMocks();
+    ordinarySearchResult(tab === 'events' ? { items: [], nextCursor: null } : emptyHits);
+    const html = await render({
+      q: 'fixture',
+      tab,
+      kind: 'creator',
+      verified: 'true',
+      since: '2026-12-01',
+      sort: 'recent',
+    });
+    const native = vi.mocked(apiModule.api).mock.calls[1]?.[0];
+    expect(native).not.toContain('kind=');
+    expect(native).not.toContain('verified=');
+    expect(html).not.toContain(t('search.filterAccountKind'));
+    expect(html).toContain('href="/search?q=fixture&amp;tab=people"');
+    expect(html).toContain('href="/search?q=fixture&amp;tab=creators"');
+    if (tab === 'posts' || tab === 'videos') {
+      expect(native).toContain('since=2026-12-01');
+      expect(native).toContain('sort=recent');
+    }
+  }
+});
+it('native canonical people filter accepts current case-folded account kind and retains native bounded more hint', async () => {
+  ordinarySearchResult({
+    ...emptyHits,
+    hasMore: true,
+    results: Array.from({ length: 25 }, (_, i) => ({
+      id: '22222222-2222-4222-8222-' + String(i).padStart(12, '0'),
+      type: 'USER',
+      handle: 'fixture' + i,
+      title: 'Fixture creator ' + i,
+      accountKind: 'CREATOR',
+      verified: true,
+      popularity: 0,
+      matchedTerms: [],
+    })),
+  });
+  const html = await render({ q: 'fixture', tab: 'creators', kind: ' CREATOR ' });
+  expect(vi.mocked(apiModule.api).mock.calls[1]).toEqual([
+    '/api/v1/search/creators?q=fixture&limit=25&kind=creator',
+    recent.ownSearchScope,
+  ]);
+  expect(html).toContain(t('search.moreExist'));
+  expect(html).toContain('Fixture creator 24');
+  expect(html).toContain('data-fixture-result-count="25"');
+  expect(html).not.toContain('>' + t('search.moreResults') + '</a>');
 });

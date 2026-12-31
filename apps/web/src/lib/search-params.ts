@@ -7,6 +7,8 @@ const SEARCH_FIELDS = [
   'media',
   'sort',
   'upcoming',
+  'verified',
+  'kind',
 ] as const;
 type SearchField = (typeof SEARCH_FIELDS)[number];
 export type SearchParams = Partial<Record<SearchField, string>>;

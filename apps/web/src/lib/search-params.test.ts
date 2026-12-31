@@ -12,18 +12,28 @@ describe('shared search URL parameters', () => {
       media: 'with',
       sort: 'recent',
       upcoming: 'false',
+      verified: 'true',
+      kind: 'creator',
     };
     expect(readSearchParams({ ...params, from: 'onboarding-people' })).toEqual(params);
     expect(readSearchParams({ q: '' })).toEqual({ q: '' });
     expect(readSearchParams({ from: ['onboarding-people', 'other'] })).toEqual({});
   });
 
-  it.each(['q', 'tab', 'cursor', 'since', 'until', 'media', 'sort', 'upcoming'] as const)(
-    'rejects repeated %s instead of choosing one value',
-    (field) => {
-      const raw: RawSearchParams = { q: 'monsoon walks', [field]: ['one value', 'another'] };
-      expect(readSearchParams(raw)).toBeNull();
-      expect(readSearchParams({ ...raw, [field]: ['one value', 'one value'] })).toBeNull();
-    },
-  );
+  it.each([
+    'q',
+    'tab',
+    'cursor',
+    'since',
+    'until',
+    'media',
+    'sort',
+    'upcoming',
+    'verified',
+    'kind',
+  ] as const)('rejects repeated %s instead of choosing one value', (field) => {
+    const raw: RawSearchParams = { q: 'monsoon walks', [field]: ['one value', 'another'] };
+    expect(readSearchParams(raw)).toBeNull();
+    expect(readSearchParams({ ...raw, [field]: ['one value', 'one value'] })).toBeNull();
+  });
 });
