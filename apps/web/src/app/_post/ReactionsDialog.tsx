@@ -129,39 +129,53 @@ export function ReactionsDialog({
     }
     const cursor = state.nextCursor;
     setLoaded((all) => ({ ...all, [tab]: { ...state, loadingMore: true, moreError: null } }));
-    void reactionActors(postId, tab === 'ALL' ? null : tab, cursor).then((result) => {
-      setLoaded((all) => {
-        const before = all[tab];
-        if (!before || 'error' in before) {
-          return all;
-        }
-        if (!result.ok || !result.people) {
+    void reactionActors(postId, tab === 'ALL' ? null : tab, cursor).then(
+      (result) => {
+        setLoaded((all) => {
+          const before = all[tab];
+          if (!before || 'error' in before) {
+            return all;
+          }
+          if (!result.ok || !result.people) {
+            return {
+              ...all,
+              [tab]: {
+                ...before,
+                loadingMore: false,
+                moreError: result.error ?? t('post.reactionsLoadError'),
+              },
+            };
+          }
+          // A reaction changed between pages can repeat somebody; the list keeps the first sighting.
+          const seen = new Set(before.people.map((person) => person.userId));
           return {
             ...all,
             [tab]: {
-              ...before,
+              people: [
+                ...before.people,
+                ...result.people.filter((person) => !seen.has(person.userId)),
+              ],
+              hidden: before.hidden + (result.hidden ?? 0),
+              nextCursor: result.nextCursor ?? null,
               loadingMore: false,
-              moreError: result.error ?? t('post.reactionsLoadError'),
+              moreError: null,
             },
           };
-        }
-        // A reaction changed between pages can repeat somebody; the list keeps the first sighting.
-        const seen = new Set(before.people.map((person) => person.userId));
-        return {
-          ...all,
-          [tab]: {
-            people: [
-              ...before.people,
-              ...result.people.filter((person) => !seen.has(person.userId)),
-            ],
-            hidden: before.hidden + (result.hidden ?? 0),
-            nextCursor: result.nextCursor ?? null,
-            loadingMore: false,
-            moreError: null,
-          },
-        };
-      });
-    });
+        });
+      },
+      () => {
+        // A rejected browser action has no failure receipt; keep the same page and cursor retryable.
+        setLoaded((all) => {
+          const before = all[tab];
+          if (!before || 'error' in before || !before.loadingMore || before.nextCursor !== cursor)
+            return all;
+          return {
+            ...all,
+            [tab]: { ...before, loadingMore: false, moreError: t('post.reactionsLoadError') },
+          };
+        });
+      },
+    );
   };
 
   return (
