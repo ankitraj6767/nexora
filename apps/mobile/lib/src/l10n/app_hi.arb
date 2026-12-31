@@ -2562,5 +2562,12 @@
   "groupMediaAudio": "वॉइस नोट",
   "groupMediaVideo": "वीडियो",
   "groupMediaGif": "GIF",
-  "groupMediaImage": "चित्र"
+  "groupMediaImage": "चित्र",
+  "eventDateRangeTitle": "UTC तिथि सीमा",
+  "eventDateRangeBody": "UTC प्रारंभ तिथि के अनुसार आगामी सार्वजनिक इवेंट। नीचे समय आपके डिवाइस के समय क्षेत्र में हैं।",
+  "eventDateRangeApply": "लागू करें",
+  "eventDateRangeButton": "UTC तिथियाँ चुनें",
+  "eventDateRangeClear": "तिथियाँ हटाएँ",
+  "eventDateRangeEmpty": "इन UTC तिथियों में कोई आगामी सार्वजनिक इवेंट नहीं है।",
+  "eventDateRangeReload": "तिथि सीमा फिर लोड करें"
 }

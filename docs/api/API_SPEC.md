@@ -366,6 +366,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/communities/{communityId}/events`                              | _anonymous_                                                          |
 | GET    | `/api/v1/events`                                                        | _anonymous_                                                          |
 | POST   | `/api/v1/events`                                                        | `events:event:create`                                                |
+| GET    | `/api/v1/events/by-date`                                                | _anonymous_                                                          |
 | GET    | `/api/v1/events/invitations`                                            | `events:event:read`                                                  |
 | GET    | `/api/v1/events/mine`                                                   | `events:event:read`                                                  |
 | GET    | `/api/v1/events/search`                                                 | _anonymous_                                                          |
@@ -731,7 +732,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/users/me/preferences`                                          | `users:account:read:own`                                             |
 | PATCH  | `/api/v1/users/me/preferences`                                          | `users:profile:write:own`                                            |
 
-**504 routes.** Regenerate with `scripts/list-routes.sh`.
+**505 routes.** Regenerate with `scripts/list-routes.sh`.
 
 <!-- END GENERATED ROUTES -->
 
@@ -1485,6 +1486,19 @@ no longer matches the live records is withheld.
   Event discovery, search and host/co-host attendee roster continuations use only visible returned rows.
   Search retains its millisecond/ID ordering and discovery/roster retain full timestamp precision; legacy
   numeric timestamp cursors are accepted. Bounded filtering can yield a short or terminal empty page.
+
+- `GET /events/by-date?from=&through=&limit=&cursor=`: upcoming scheduled public events starting on the
+  inclusive UTC calendar-day range, soonest first by full start timestamp and ID. Both `from` and
+  `through` are required canonical `YYYY-MM-DD` strings (years 0001–9999), and `through` must not precede
+  `from`. Invalid dates or reversed bounds return `400 VALIDATION_FAILED`. Events starting before the
+  current instant are excluded, including when their UTC day is within the requested range. The existing
+  event visibility gate still runs for each candidate using the current viewer, including anonymous callers.
+  Returns the existing `Page<EventView>`; the signed opaque cursor is bound to the current viewer, endpoint
+  and exact requested dates. Changed or invalid cursors return `400 INVALID_CURSOR`; start a new range
+  without a cursor. The bounded scan can return fewer rows with a continuation; if it cannot find a
+  visible row within its scan bound and cannot establish exhaustion, it returns
+  `503 DEPENDENCY_UNAVAILABLE`, not a false terminal empty page. Legacy event discovery and search remain
+  unchanged.
 
 ### 2.10 `/api/v1/communities`, `/pages`, `/events`
 

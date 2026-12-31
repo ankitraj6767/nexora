@@ -38,6 +38,9 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -91,6 +94,7 @@ public class EventService implements EventAccess {
     private static final Duration FUTURE_HORIZON = Duration.ofDays(730);
 
     private static final String ENDPOINT_DISCOVERY = "events.discover";
+    private static final String ENDPOINT_DISCOVERY_DATE = "events.discover.date";
     private static final String ENDPOINT_MINE = "events.mine";
     private static final String ENDPOINT_ROSTER = "events.roster";
     private static final String ENDPOINT_INVITES = "events.invites";
@@ -343,6 +347,48 @@ public class EventService implements EventAccess {
                 nextCursor(page.next(), viewerId, ENDPOINT_DISCOVERY, filterHash));
     }
 
+    /** Upcoming public events starting on the requested inclusive UTC calendar dates. */
+    @Transactional(readOnly = true)
+    public Page<EventView> discoverByDate(NexoraPrincipal viewer, String from, String through,
+                                          Integer limit, String cursor) {
+        LocalDate first = discoveryDate("from", from);
+        LocalDate last = discoveryDate("through", through);
+        if (last.isBefore(first)) {
+            throw NexoraException.validation("through", "BEFORE_FROM", "The last date must not precede the first.");
+        }
+        Instant now = clock.instant();
+        Instant lower = first.atStartOfDay(ZoneOffset.UTC).toInstant();
+        Instant upper = last.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant();
+        Instant effectiveLower = lower.isBefore(now) ? now : lower;
+        PageRequest request = PageRequest.of(limit, cursor, limits);
+        int size = Math.min(request.limit(), DISCOVERY_PAGE_MAX);
+        UUID viewerId = viewer == null || viewer.isAnonymous() ? null : viewer.userId();
+        String filter = SignedCursor.filterHash(ENDPOINT_DISCOVERY_DATE, first, last);
+        Optional<Cursor> decoded = cursors.decode(cursor, viewerId, ENDPOINT_DISCOVERY_DATE, filter);
+        if (!effectiveLower.isBefore(upper)) {
+            return Page.last(List.of());
+        }
+        return boundedProjectedEventPage(viewer, size, boundary(decoded), ENDPOINT_DISCOVERY_DATE, filter,
+                (after, fetch) -> after == null
+                        ? events.findUpcomingInDateRangeFirst(effectiveLower, upper, Limit.of(fetch))
+                        : events.findUpcomingInDateRangeAfter(effectiveLower, upper, after.at(), after.id(), Limit.of(fetch)),
+                item -> true);
+    }
+
+    private static LocalDate discoveryDate(String field, String value) {
+        if (value != null && value.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}")) {
+            try {
+                LocalDate date = LocalDate.parse(value);
+                if (date.getYear() >= 1) {
+                    return date;
+                }
+            } catch (DateTimeParseException ignored) {
+                // Same validation receipt for malformed calendar values.
+            }
+        }
+        throw NexoraException.validation(field, "INVALID_DATE", "Use a UTC date like 2026-12-31.");
+    }
+
     /** Events the caller hosts or has answered, most recent first. */
     @Transactional(readOnly = true)
     public Page<EventView> mine(NexoraPrincipal actor, Integer limit, String cursor) {
@@ -351,7 +397,7 @@ public class EventService implements EventAccess {
         int size = Math.min(request.limit(), DISCOVERY_PAGE_MAX);
         String filter = SignedCursor.filterHash(ENDPOINT_MINE);
         Optional<Cursor> decoded = cursors.decode(cursor, viewerId, ENDPOINT_MINE, filter);
-        return ownEventPage(actor, size, boundary(decoded), ENDPOINT_MINE, filter,
+        return boundedProjectedEventPage(actor, size, boundary(decoded), ENDPOINT_MINE, filter,
                 (after, fetch) -> after == null ? events.findMineFirst(viewerId, fetch)
                         : events.findMineAfter(viewerId, after.at(), after.id(), fetch),
                 view -> viewerId.equals(view.hostId()) || view.viewerRsvp() == RsvpStatus.GOING
@@ -366,7 +412,7 @@ public class EventService implements EventAccess {
         int size = Math.min(request.limit(), DISCOVERY_PAGE_MAX);
         String filter = SignedCursor.filterHash(ENDPOINT_INVITES);
         Optional<Cursor> decoded = cursors.decode(cursor, viewerId, ENDPOINT_INVITES, filter);
-        return ownEventPage(actor, size, boundary(decoded), ENDPOINT_INVITES, filter,
+        return boundedProjectedEventPage(actor, size, boundary(decoded), ENDPOINT_INVITES, filter,
                 (after, fetch) -> after == null ? events.findInvitationsFirst(viewerId, fetch)
                         : events.findInvitationsAfter(viewerId, after.at(), after.id(), fetch),
                 EventView::viewerInvited);
@@ -375,11 +421,12 @@ public class EventService implements EventAccess {
     static final int OWN_EVENT_SCAN_MAX = 500;
     private static final int OWN_EVENT_SCAN_BATCH = 50;
 
-    /** Keep current own membership after the ordinary visibility/projection, never expose a raw cursor. */
-    private Page<EventView> ownEventPage(NexoraPrincipal actor, int size, ListBoundary after,
+    /** Bounded current authorized projection, never expose a raw cursor or false terminal. */
+    private Page<EventView> boundedProjectedEventPage(NexoraPrincipal actor, int size, ListBoundary after,
             String endpoint, String filter, java.util.function.BiFunction<ListBoundary, Integer, List<EventEntity>> fetch,
             java.util.function.Predicate<EventView> ownsContext) {
         List<EventView> visible = new ArrayList<>(size + 1);
+        UUID viewerId = actor == null || actor.isAnonymous() ? null : actor.userId();
         Instant now = clock.instant();
         int scanned = 0;
         while (scanned < OWN_EVENT_SCAN_MAX) {
@@ -394,7 +441,7 @@ public class EventService implements EventAccess {
                 if (ownsContext.test(item)) {
                     visible.add(item);
                     if (visible.size() > size) {
-                        return ownEventContinuation(visible.subList(0, size), actor.userId(), endpoint, filter);
+                        return projectedEventContinuation(visible.subList(0, size), viewerId, endpoint, filter);
                     }
                 }
             }
@@ -407,10 +454,10 @@ public class EventService implements EventAccess {
         if (visible.isEmpty()) {
             throw new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE);
         }
-        return ownEventContinuation(visible, actor.userId(), endpoint, filter);
+        return projectedEventContinuation(visible, viewerId, endpoint, filter);
     }
 
-    private Page<EventView> ownEventContinuation(List<EventView> items, UUID viewerId, String endpoint, String filter) {
+    private Page<EventView> projectedEventContinuation(List<EventView> items, UUID viewerId, String endpoint, String filter) {
         EventView tail = items.getLast();
         return Page.of(items, nextCursor(new ListBoundary(tail.startsAt(), tail.id()), viewerId, endpoint, filter));
     }

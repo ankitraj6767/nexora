@@ -73,6 +73,24 @@ public interface EventRepository extends JpaRepository<EventEntity, UUID> {
                 : findUpcomingAfter(from, after, afterId, limit);
     }
 
+    @Query("""
+            SELECT e FROM EventEntity e
+             WHERE e.state = 'SCHEDULED' AND e.visibility = 'PUBLIC' AND e.startsAt >= :from AND e.startsAt < :before
+             ORDER BY e.startsAt ASC, e.id ASC
+            """)
+    List<EventEntity> findUpcomingInDateRangeFirst(@Param("from") Instant from,
+                                                    @Param("before") Instant before, Limit limit);
+
+    @Query("""
+            SELECT e FROM EventEntity e
+             WHERE e.state = 'SCHEDULED' AND e.visibility = 'PUBLIC' AND e.startsAt >= :from AND e.startsAt < :before
+               AND (e.startsAt > :after OR (e.startsAt = :after AND e.id > :afterId))
+             ORDER BY e.startsAt ASC, e.id ASC
+            """)
+    List<EventEntity> findUpcomingInDateRangeAfter(@Param("from") Instant from, @Param("before") Instant before,
+                                                    @Param("after") Instant after, @Param("afterId") UUID afterId,
+                                                    Limit limit);
+
     // ------------------------------------------------------------------ by host and container
 
     @Query("""

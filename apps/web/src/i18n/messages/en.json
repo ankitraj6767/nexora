@@ -3144,6 +3144,14 @@
     "approve": "Approve"
   },
   "events": {
+    "dateRangeUtc": "Filter upcoming events by their start date (UTC, both dates inclusive). Event times below use the host’s time zone.",
+    "dateFrom": "From (UTC)",
+    "dateThrough": "Through (UTC)",
+    "applyDates": "Apply dates",
+    "clearDates": "Clear dates",
+    "dateRangeInvalid": "Enter two valid UTC dates, with the start date on or before the end date.",
+    "datePageEmptyMore": "No events are shown in this date range on this page. More pages are available.",
+    "datePageEmpty": "No events are shown on this page within the selected date range.",
     "invitationsHeading": "Invitations",
     "invitePageEmpty": "There are no unanswered invitations on this page.",
     "invitationsDenied": "These invitations are not available to your current account.",

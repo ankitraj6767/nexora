@@ -4665,5 +4665,12 @@
   "groupMediaAudio": "Voice note",
   "groupMediaVideo": "Video",
   "groupMediaGif": "GIF",
-  "groupMediaImage": "Image"
+  "groupMediaImage": "Image",
+  "eventDateRangeTitle": "UTC date range",
+  "eventDateRangeBody": "Upcoming public events by UTC start date. Event times below use your device’s time zone.",
+  "eventDateRangeApply": "Apply",
+  "eventDateRangeButton": "Choose UTC dates",
+  "eventDateRangeClear": "Clear dates",
+  "eventDateRangeEmpty": "No upcoming public events in these UTC dates.",
+  "eventDateRangeReload": "Reload date range"
 }

@@ -2,6 +2,36 @@ import type { EventView, Page } from './types';
 export type EventPanel = 'discover' | 'mine' | 'invite';
 export type EventCursorPosition = { valid: true; value?: string } | { valid: false };
 export type EventPositions = Record<EventPanel, EventCursorPosition>;
+export type EventDateRange =
+  | { kind: 'absent' }
+  | { kind: 'invalid'; from?: string; through?: string }
+  | { kind: 'valid'; from: string; through: string };
+
+function calendarDate(value: unknown): value is string {
+  if (
+    typeof value !== 'string' ||
+    !/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(value) ||
+    value.startsWith('0000')
+  )
+    return false;
+  const time = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(time.getTime()) && time.toISOString().slice(0, 10) === value;
+}
+
+export function eventDateRange(from: unknown, through: unknown): EventDateRange {
+  if (from === undefined && through === undefined) return { kind: 'absent' };
+  if (!calendarDate(from) || !calendarDate(through) || from > through)
+    return {
+      kind: 'invalid',
+      from: calendarDate(from) ? from : undefined,
+      through: calendarDate(through) ? through : undefined,
+    };
+  return { kind: 'valid', from, through };
+}
+
+function opaqueDateCursor(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const names = { discover: 'cursor', mine: 'mineCursor', invite: 'inviteCursor' } as const;
 const anchors = {
@@ -19,13 +49,25 @@ export function eventCursorPosition(value: unknown): EventCursorPosition {
   if (value === undefined) return { valid: true };
   return cursor(value) ? { valid: true, value } : { valid: false };
 }
-export function eventPositions(params: {
-  cursor?: unknown;
-  mineCursor?: unknown;
-  inviteCursor?: unknown;
-}): EventPositions {
+export function eventPositions(
+  params: {
+    cursor?: unknown;
+    mineCursor?: unknown;
+    inviteCursor?: unknown;
+  },
+  dates: EventDateRange = { kind: 'absent' },
+): EventPositions {
   return {
-    discover: eventCursorPosition(params.cursor),
+    discover:
+      dates.kind === 'valid'
+        ? params.cursor === undefined
+          ? { valid: true }
+          : opaqueDateCursor(params.cursor)
+            ? { valid: true, value: params.cursor }
+            : { valid: false }
+        : dates.kind === 'invalid'
+          ? { valid: false }
+          : eventCursorPosition(params.cursor),
     mine: eventCursorPosition(params.mineCursor),
     invite: eventCursorPosition(params.inviteCursor),
   };
@@ -34,12 +76,19 @@ export function eventPanelHref(
   positions: EventPositions,
   panel: EventPanel,
   next?: string,
+  dates: EventDateRange = { kind: 'absent' },
 ): string {
   const query = new URLSearchParams();
   for (const key of ['discover', 'mine', 'invite'] as const) {
     const current = positions[key];
     const value = key === panel ? next : current.valid ? current.value : undefined;
-    if (cursor(value)) query.set(names[key], value);
+    if (key === 'discover' && dates.kind === 'valid') {
+      if (opaqueDateCursor(value)) query.set(names[key], value);
+    } else if (cursor(value)) query.set(names[key], value);
+  }
+  if (dates.kind !== 'absent') {
+    query.set('from', dates.from ?? '');
+    query.set('through', dates.through ?? '');
   }
   return `/events${query.size ? `?${query}` : ''}#${anchors[panel]}`;
 }
@@ -51,13 +100,17 @@ export function exactEventPage(
   viewerId: string | undefined,
   currentCursor?: string,
   limit = 20,
+  dates: EventDateRange = { kind: 'absent' },
 ): Page<EventView> | null {
   const result = value as Page<EventView> | undefined;
   if (
     !Array.isArray(result?.items) ||
     result.items.length > limit ||
     result.totalCount !== null ||
-    (result.nextCursor !== null && !cursor(result.nextCursor)) ||
+    (result.nextCursor !== null &&
+      !(dates.kind === 'valid'
+        ? opaqueDateCursor(result.nextCursor)
+        : cursor(result.nextCursor))) ||
     (currentCursor !== undefined && result.nextCursor === currentCursor)
   )
     return null;
@@ -80,6 +133,18 @@ export function exactEventPage(
     )
       return null;
     if (panel === 'invite' && event.viewerInvited !== true) return null;
+    if (panel === 'discover' && dates.kind === 'valid') {
+      if (typeof event.startsAt !== 'string') return null;
+      const start = new Date(event.startsAt);
+      if (
+        event.visibility !== 'PUBLIC' ||
+        event.state !== 'SCHEDULED' ||
+        !Number.isFinite(start.getTime())
+      )
+        return null;
+      const day = start.toISOString().slice(0, 10);
+      if (day < dates.from || day > dates.through) return null;
+    }
     ids.add(event.id);
   }
   return { items: result.items, nextCursor: result.nextCursor, totalCount: null };

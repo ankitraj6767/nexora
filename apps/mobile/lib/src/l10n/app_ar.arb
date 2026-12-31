@@ -2561,5 +2561,12 @@
   "groupMediaAudio": "رسالة صوتية",
   "groupMediaVideo": "فيديو",
   "groupMediaGif": "صورة GIF",
-  "groupMediaImage": "صورة"
+  "groupMediaImage": "صورة",
+  "eventDateRangeTitle": "نطاق التواريخ بالتوقيت العالمي (UTC)",
+  "eventDateRangeBody": "الفعاليات العامة القادمة حسب تاريخ البدء بالتوقيت العالمي (UTC). الأوقات أدناه حسب توقيت جهازك.",
+  "eventDateRangeApply": "تطبيق",
+  "eventDateRangeButton": "اختيار تواريخ UTC",
+  "eventDateRangeClear": "مسح التواريخ",
+  "eventDateRangeEmpty": "لا توجد فعاليات عامة قادمة ضمن تواريخ UTC هذه.",
+  "eventDateRangeReload": "إعادة تحميل نطاق التواريخ"
 }

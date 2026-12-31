@@ -16,6 +16,8 @@ type Search = {
   cursor?: string | string[];
   mineCursor?: string | string[];
   inviteCursor?: string | string[];
+  from?: string | string[];
+  through?: string | string[];
 };
 const start = '/api/v1/events',
   cursor = 'opaque_synthetic-1',
@@ -53,6 +55,9 @@ type Event = {
   viewerRsvp?: string;
   viewerInvited?: boolean;
   canManage?: boolean;
+  startsAt?: string;
+  state?: string;
+  visibility?: string;
 };
 type NativePage = { items: Event[]; nextCursor: string | null; totalCount: null };
 const native = (items: Event[], nextCursor: string | null = null): NativePage => ({
@@ -96,7 +101,7 @@ function setup(
         calls.push(request);
         const path = request.split('?')[0],
           source =
-            path === start
+            path === start || path === start + '/by-date'
               ? discovery
               : path === start + '/mine'
                 ? own
@@ -298,4 +303,194 @@ it('current authenticated own actor absent: discovery works but own native lists
   expect(html).not.toContain(mine.title);
   expect(html).not.toContain(invitation.title);
   expect(f.calls).toEqual([start + `?limit=20&cursor=${cursor}`]);
+});
+
+const from = '2027-02-01',
+  through = '2027-02-28';
+const filteredEvent = {
+  ...discover,
+  startsAt: '2027-02-28T23:59:59.999999Z',
+  state: 'SCHEDULED',
+  visibility: 'PUBLIC',
+};
+const filteredCursor = 'opaque +/?=漢';
+const nextDate = 'next +?';
+const dates = { from, through };
+const filteredPath = (at?: string) => {
+  const q = new URLSearchParams({ limit: '20' });
+  if (at !== undefined) q.set('cursor', at);
+  q.set('from', from);
+  q.set('through', through);
+  return start + '/by-date?' + q.toString();
+};
+const escapedHref = (href: string) => href.replaceAll('&', '&amp;');
+
+it('filters only discovery by exact inclusive UTC dates, retaining independent own positions and ordered native rows', async () => {
+  const f = setup(
+    'en',
+    native([invitation], 'invite-next'),
+    native([mine], 'own-next'),
+    { ...dates, cursor: filteredCursor, mineCursor, inviteCursor },
+    native([filteredEvent], nextDate),
+  );
+  const html = await f.render();
+  expect(f.calls).toEqual([
+    filteredPath(filteredCursor),
+    start + '/mine?limit=20&cursor=' + mineCursor,
+    start + '/invitations?limit=20&cursor=' + inviteCursor,
+  ]);
+  expect(html).toContain(filteredEvent.title);
+  expect(html).toContain(f.dict.events.dateRangeUtc);
+  expect(html).toMatch(/<input type="date"[^>]*name="from" value="2027-02-01"/);
+  expect(html).toMatch(/<input type="date"[^>]*name="through" value="2027-02-28"/);
+  expect(html).toContain('name="mineCursor" value="' + mineCursor + '"');
+  expect(html).toContain('name="inviteCursor" value="' + inviteCursor + '"');
+  expect(html).not.toContain('name="cursor"');
+  const pos = positions.eventPositions(
+    { cursor: filteredCursor, mineCursor, inviteCursor },
+    positions.eventDateRange(from, through),
+  );
+  const range = positions.eventDateRange(from, through);
+  for (const [panel, next] of [
+    ['discover', nextDate],
+    ['mine', 'own-next'],
+    ['invite', 'invite-next'],
+  ] as const) {
+    expect(html).toContain(escapedHref(positions.eventPanelHref(pos, panel, next, range)));
+  }
+  expect(html).toContain(escapedHref(positions.eventPanelHref(pos, 'discover', undefined, range)));
+  expect(html).toContain(escapedHref(positions.eventPanelHref(pos, 'discover')));
+});
+
+it.each([
+  { from: '2027-02-29', through },
+  { from: '2027-02-30', through },
+  { from: '0000-01-01', through },
+  { from: '2027-02-1', through },
+  { from: through, through: from },
+  { from: [from, from], through },
+  { from },
+  { through },
+  { from: '', through: '' },
+])(
+  'invalid range is not sent or silently replaced by default discovery, but own panels continue %j',
+  async (input) => {
+    const f = setup(
+      'en',
+      native([invitation], 'invite-next'),
+      native([mine], 'own-next'),
+      { ...input, cursor, mineCursor, inviteCursor },
+      [filteredEvent],
+    );
+    const html = await f.render();
+    expect(f.calls).toEqual([
+      start + '/mine?limit=20&cursor=' + mineCursor,
+      start + '/invitations?limit=20&cursor=' + inviteCursor,
+    ]);
+    expect(html).toContain(f.dict.events.dateRangeInvalid);
+    expect(html).not.toContain(filteredEvent.title);
+    expect(html).toContain(mine.title);
+    const range = positions.eventDateRange(input.from, input.through);
+    const pos = positions.eventPositions({ cursor, mineCursor, inviteCursor }, range);
+    expect(html).toContain(escapedHref(positions.eventPanelHref(pos, 'mine', 'own-next', range)));
+    expect(positions.eventPanelHref(pos, 'mine', 'own-next', range)).not.toContain(
+      'cursor=' + cursor,
+    );
+  },
+);
+it.each([
+  { from: '0001-01-01', through: '9999-12-31' },
+  { from: '2028-02-29', through: '2028-02-29' },
+])('accepts exact Gregorian year boundaries and leap day %j', ({ from, through }) => {
+  expect(positions.eventDateRange(from, through)).toEqual({ kind: 'valid', from, through });
+});
+it.each([nextDate, null])(
+  'distinguishes empty continuation and terminal in the filtered scope %s',
+  async (nextCursor) => {
+    const f = setup('en', [], [], dates, native([], nextCursor));
+    const html = await f.render();
+    expect(f.calls[0]).toBe(filteredPath());
+    expect(html).toContain(
+      nextCursor ? f.dict.events.datePageEmptyMore : f.dict.events.datePageEmpty,
+    );
+    expect(html).not.toContain(f.dict.events.nothingUpcoming);
+    expect(html).not.toContain(f.dict.events.createAnEvent);
+    expect(html.includes(f.dict.events.moreEvents)).toBe(nextCursor !== null);
+  },
+);
+it.each([400, 503, 429, 404])(
+  'native failure remains in date scope; invalid restart and transient explicit retry %s',
+  async (status) => {
+    const f = setup(
+      'en',
+      [],
+      [],
+      { ...dates, cursor: filteredCursor },
+      failure(status, status === 400 ? 'INVALID_CURSOR' : 'OTHER'),
+    );
+    const html = await f.render();
+    expect(f.calls[0]).toBe(filteredPath(filteredCursor));
+    expect(f.calls).toHaveLength(3);
+    expect(html).not.toContain(filteredEvent.title);
+    if (status === 400)
+      expect(html).toContain(
+        escapedHref(
+          positions.eventPanelHref(
+            positions.eventPositions(
+              { cursor: filteredCursor },
+              positions.eventDateRange(from, through),
+            ),
+            'discover',
+            undefined,
+            positions.eventDateRange(from, through),
+          ),
+        ),
+      );
+    else if (status === 503 || status === 429) expect(f.controls).toEqual([f.dict.common.retry]);
+    else expect(f.controls).toEqual([]);
+  },
+);
+it.each([
+  { ...filteredEvent, startsAt: '2027-03-01T00:00:00Z' },
+  { ...filteredEvent, visibility: 'PRIVATE' },
+  { ...filteredEvent, state: 'CANCELLED' },
+])('malformed/out-of-range native result never becomes a visible row', async (row) => {
+  const f = setup('en', [], [], dates, native([row]));
+  const html = await f.render();
+  expect(f.calls[0]).toBe(filteredPath());
+  expect(html).not.toContain(filteredEvent.title);
+  expect(f.controls).toEqual([f.dict.common.retry]);
+});
+it('repeated filtered cursor does not call the native date endpoint; restart keeps the exact range', async () => {
+  const f = setup(
+    'en',
+    [],
+    [],
+    { ...dates, cursor: [filteredCursor, filteredCursor] },
+    native([filteredEvent]),
+  );
+  const html = await f.render();
+  expect(f.calls).toEqual([start + '/mine?limit=20', start + '/invitations?limit=20']);
+  expect(html).toContain(f.dict.events.listCursorInvalid);
+  expect(html).toContain(
+    escapedHref(
+      positions.eventPanelHref(
+        positions.eventPositions({}, positions.eventDateRange(from, through)),
+        'discover',
+        undefined,
+        positions.eventDateRange(from, through),
+      ),
+    ),
+  );
+});
+
+it('native date validation refusal retains editable dates and no unfiltered fallback', async () => {
+  const f = setup('hi', [], [], dates, failure(400, 'VALIDATION_FAILED'));
+  const html = await f.render();
+  expect(f.calls[0]).toBe(filteredPath());
+  expect(f.calls).toHaveLength(3);
+  expect(html).toContain(f.dict.events.dateRangeInvalid);
+  expect(html).toMatch(/name="from" value="2027-02-01"/);
+  expect(html).toMatch(/name="through" value="2027-02-28"/);
+  expect(f.controls).toEqual([]);
 });

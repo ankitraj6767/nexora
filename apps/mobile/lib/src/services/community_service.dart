@@ -1579,6 +1579,51 @@ class EventService {
         maxRows: limit,
       );
 
+  /// Explicit UTC calendar date filter. Never derive dates from the
+  /// device's offset or convert the selected local calendar midnight.
+  Future<CursorPage<Event>> discoverByDate({
+    required String from,
+    required String through,
+    String? cursor,
+    int limit = 20,
+  }) {
+    final first = _utcCalendarDate(from), last = _utcCalendarDate(through);
+    if (first == null ||
+        last == null ||
+        last.isBefore(first) ||
+        limit < 1 ||
+        limit > 50 ||
+        (cursor != null && (cursor.trim().isEmpty || cursor.length > 8192))) {
+      throw const FormatException('Invalid UTC event date range');
+    }
+    final upper = DateTime.utc(last.year, last.month, last.day + 1);
+    return _eventPage(
+      '/api/v1/events/by-date',
+      cursor: cursor,
+      limit: limit,
+      maxRows: limit,
+      filters: {'from': from, 'through': through},
+      eligible: (event) =>
+          event.visibility == 'PUBLIC' &&
+          event.state == 'SCHEDULED' &&
+          event.startsAt.isUtc &&
+          !event.startsAt.isBefore(first) &&
+          event.startsAt.isBefore(upper),
+    );
+  }
+
+  static DateTime? _utcCalendarDate(String value) {
+    if (!RegExp(r'^[0-9]{4}-[0-9]{2}-[0-9]{2}$').hasMatch(value)) return null;
+    final year = int.parse(value.substring(0, 4));
+    final month = int.parse(value.substring(5, 7));
+    final day = int.parse(value.substring(8, 10));
+    if (year < 1) return null;
+    final date = DateTime.utc(year, month, day);
+    return date.year == year && date.month == month && date.day == day
+        ? date
+        : null;
+  }
+
   /// Hosted or GOING/INTERESTED events. Legacy replicas return a bounded
   /// merge (up to twice the requested size) rather than a complete history.
   Future<CursorPage<Event>> mine({
@@ -1611,9 +1656,10 @@ class EventService {
     required int limit,
     required int maxRows,
     bool Function(Event)? eligible,
+    Map<String, String> filters = const {},
   }) async {
     final query = Uri(
-      queryParameters: {'limit': '$limit', 'cursor': ?cursor},
+      queryParameters: {'limit': '$limit', 'cursor': ?cursor, ...filters},
     ).query;
     var whole = false;
     final raw = await _api.readExactSession(

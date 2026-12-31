@@ -164,12 +164,12 @@ A screen is not complete until every code listed for it is implemented **and** c
 
 ## 12. Events
 
-| ID        | Screen          | Platforms | Purpose                                               | States              | Primary endpoints                            |
-| --------- | --------------- | --------- | ----------------------------------------------------- | ------------------- | -------------------------------------------- |
-| `EVNT-01` | Discover events | W M       | Upcoming, nearby (coarse), by community               | `L K E X R P`       | `GET /api/v1/events/discover`                |
-| `EVNT-02` | Event detail    | W M       | When, where, RSVP, attendees, discussion              | `L K E X O R P D S` | `GET /api/v1/events/{id}`, `POST /{id}/rsvp` |
-| `EVNT-03` | Create event    | W M       | Title, time, timezone, location or online, visibility | `L X R D C S`       | `POST /api/v1/events`                        |
-| `EVNT-04` | Attendees       | W M       | Going / interested, invite more                       | `L K E X R P S`     | `GET /api/v1/events/{id}/attendees`          |
+| ID        | Screen          | Platforms | Purpose                                                             | States              | Primary endpoints                                                                |
+| --------- | --------------- | --------- | ------------------------------------------------------------------- | ------------------- | -------------------------------------------------------------------------------- |
+| `EVNT-01` | Discover events | W M       | Upcoming public events; inclusive UTC start-date range at `/events` | `L K E X R P`       | `GET /api/v1/events`, `GET /api/v1/events/by-date?from=&through=&limit=&cursor=` |
+| `EVNT-02` | Event detail    | W M       | When, where, RSVP, attendees, discussion                            | `L K E X O R P D S` | `GET /api/v1/events/{id}`, `POST /{id}/rsvp`                                     |
+| `EVNT-03` | Create event    | W M       | Title, time, timezone, location or online, visibility               | `L X R D C S`       | `POST /api/v1/events`                                                            |
+| `EVNT-04` | Attendees       | W M       | Going / interested, invite more                                     | `L K E X R P S`     | `GET /api/v1/events/{id}/attendees`                                              |
 
 ## 13. Settings
 

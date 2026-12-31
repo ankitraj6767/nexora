@@ -71,6 +71,17 @@ public class EventController {
         return events.discover(CurrentPrincipal.get(), limit, cursor);
     }
 
+    /** Upcoming public events by inclusive UTC start-date range. */
+    @GetMapping("/events/by-date")
+    @PermitAnonymous(reason = "Same public upcoming discovery and per-viewer event gate, restricted by UTC dates.",
+            enrichedWhenAuthenticated = true)
+    public Page<EventView> discoverEventsByDate(@RequestParam("from") String from,
+                                                @RequestParam("through") String through,
+                                                @RequestParam(name = "limit", required = false) Integer limit,
+                                                @RequestParam(name = "cursor", required = false) String cursor) {
+        return events.discoverByDate(CurrentPrincipal.get(), from, through, limit, cursor);
+    }
+
     /**
      * Event search by title, location and description. {@code upcoming} defaults to true (scheduled and not yet
      * ended, soonest first); {@code upcoming=false} includes past events, most recent first.
