@@ -68,6 +68,11 @@ export default async function ContentPage() {
             <Link href="/content/archive" prefetch={false} className="nx-btn-secondary">
               Archived posts
             </Link>
+            <form action="/content/stories" method="get">
+              <button type="submit" className="nx-btn-secondary">
+                Story history
+              </button>
+            </form>
           </div>
         }
       />

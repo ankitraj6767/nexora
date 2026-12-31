@@ -176,6 +176,9 @@ it('offers the existing Content screen an explicit private archive link without 
     expect.objectContaining({ href: '/content/scheduled', children: 'Scheduled posts' }),
   );
   expect(reads.some((request) => request.startsWith(endpoint))).toBe(false);
+  expect(html).toContain('<form action="/content/stories" method="get">');
+  expect(html).toContain('<button type="submit" class="nx-btn-secondary">Story history</button>');
+  expect(reads.some((request) => request.startsWith('/api/v1/stories/archive'))).toBe(false);
 });
 
 it('renders only the existing scoped response caption and archive date, and treats the cursor as opaque', async () => {
