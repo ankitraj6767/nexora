@@ -1453,6 +1453,14 @@
     "noAlt": "कोई विवरण नहीं"
   },
   "messages": {
+    "galleryTitle": "साझा मीडिया",
+    "galleryEmpty": "इस पेज पर कोई साझा मीडिया नहीं मिला।",
+    "galleryEmptyMore": "इस पेज पर कोई मीडिया नहीं दिख रहा है। आगे और पेज उपलब्ध हैं।",
+    "galleryUnavailable": "साझा मीडिया उपलब्ध नहीं है।",
+    "galleryInvalidCursor": "इस मीडिया पेज की अवधि समाप्त हो गई है या यह अमान्य है। पहला पेज खोलें।",
+    "galleryFirst": "पहले मीडिया पेज पर वापस जाएँ",
+    "galleryEarlier": "पुराना मीडिया",
+    "galleryBack": "बातचीत के विवरण पर वापस जाएँ",
     "presenceOnline": "ऑनलाइन",
     "presenceLastActive": "पिछली सक्रियता {time}",
     "confirmedReadPending": "संदेश की पुष्टि हो गई है। नवीनतम बातचीत देखने के लिए बातचीत फिर से देखें।",

@@ -6,6 +6,7 @@ import '../l10n/generated/app_localizations.dart';
 import '../models/media.dart';
 import '../services/services.dart';
 import 'captions.dart';
+import 'ephemeral_media_image.dart';
 
 /// Why a video cannot be shown. Kept as a value rather than text because it can be decided before a
 /// [BuildContext] is usable (from [State.initState]); the build method maps it to localised text.
@@ -38,6 +39,7 @@ class AssetVideoPlayer extends StatefulWidget {
     this.analyticsItemId,
     this.onStarted,
     this.onPlaybackEvidence,
+    this.ephemeralPoster = false,
   });
 
   final MediaAsset asset;
@@ -45,6 +47,7 @@ class AssetVideoPlayer extends StatefulWidget {
   final bool looping;
   final bool muted;
   final BoxFit fit;
+  final bool ephemeralPoster;
 
   /// Fired once when playback reaches the end (not when looping).
   final VoidCallback? onCompleted;
@@ -265,6 +268,10 @@ class _AssetVideoPlayerState extends State<AssetVideoPlayer> {
     setState(() {});
   }
 
+  Widget _posterImage(String url) => widget.ephemeralPoster
+      ? EphemeralMediaImage(url: url, fit: widget.fit)
+      : CachedNetworkImage(imageUrl: url, fit: widget.fit);
+
   @override
   Widget build(BuildContext context) {
     final player = _player;
@@ -277,8 +284,7 @@ class _AssetVideoPlayerState extends State<AssetVideoPlayer> {
       return Stack(
         fit: StackFit.expand,
         children: [
-          if (poster != null)
-            CachedNetworkImage(imageUrl: poster, fit: widget.fit),
+          if (poster != null) _posterImage(poster),
           Center(
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -305,7 +311,7 @@ class _AssetVideoPlayerState extends State<AssetVideoPlayer> {
           fit: StackFit.expand,
           children: [
             if (poster != null)
-              CachedNetworkImage(imageUrl: poster, fit: widget.fit)
+              _posterImage(poster)
             else
               const ColoredBox(color: Colors.black),
             Center(
@@ -331,7 +337,7 @@ class _AssetVideoPlayerState extends State<AssetVideoPlayer> {
           fit: StackFit.expand,
           children: [
             if (!ready && poster != null)
-              CachedNetworkImage(imageUrl: poster, fit: widget.fit)
+              _posterImage(poster)
             else if (!ready)
               const ColoredBox(color: Colors.black),
             if (ready)
@@ -360,7 +366,7 @@ class _AssetVideoPlayerState extends State<AssetVideoPlayer> {
           fit: StackFit.expand,
           children: [
             if (!ready && poster != null)
-              CachedNetworkImage(imageUrl: poster, fit: widget.fit)
+              _posterImage(poster)
             else if (!ready)
               const ColoredBox(color: Colors.black),
             if (ready)

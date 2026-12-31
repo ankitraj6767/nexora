@@ -89,6 +89,16 @@ public class MessageController {
         return messages.historyPage(CurrentPrincipal.require(), conversationId, cursor, limit);
     }
 
+    /** Attachment-bearing messages, scanning one visible history window per request. */
+    @GetMapping("/conversations/{conversationId}/media/page")
+    @RequiresPermission(Permission.MESSAGING_MESSAGE_READ_MEMBER)
+    public com.nexora.platform.pagination.Page<MessageView> conversationMediaPage(
+            @PathVariable UUID conversationId,
+            @RequestParam(name = "cursor", required = false) String cursor,
+            @RequestParam(name = "limit", defaultValue = "30") int limit) {
+        return messages.mediaPage(CurrentPrincipal.require(), conversationId, cursor, limit);
+    }
+
     // ------------------------------------------------------------------ write
 
     @PostMapping("/conversations/{conversationId}/messages")

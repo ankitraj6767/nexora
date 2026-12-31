@@ -74,6 +74,7 @@ REQUIRED = {
     "com.nexora.messaging.domain.ConversationSendReceiptDbTest": 1,
     "com.nexora.messaging.domain.GroupLifecycleReceiptDbTest": 1,
     "com.nexora.messaging.domain.MessageHistoryPageDbTest": 1,
+    "com.nexora.messaging.domain.MessageMediaPageDbTest": 1,
     "com.nexora.messaging.domain.MessageRequestDecisionDbTest": 1,
     "com.nexora.messaging.domain.ReceiptBlockPrivacyDbTest": 10,
     "com.nexora.messaging.domain.ReceiptMembershipPrivacyDbTest": 9,

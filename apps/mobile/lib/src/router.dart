@@ -34,6 +34,7 @@ import 'features/home/scheduled_posts_screen.dart';
 import 'features/home/archived_posts_screen.dart';
 import 'features/messages/conversation_screen.dart';
 import 'features/messages/group_details_screen.dart';
+import 'features/messages/group_media_screen.dart';
 import 'features/messages/message_requests_screen.dart';
 import 'features/messages/message_search_screen.dart';
 import 'features/messages/messages_screen.dart';
@@ -401,6 +402,12 @@ GoRouter buildRouter(Services services) {
               conversationId: state.pathParameters['conversationId']!,
             ),
             routes: [
+              GoRoute(
+                path: 'media',
+                builder: (context, state) => GroupMediaScreen(
+                  conversationId: state.pathParameters['conversationId']!,
+                ),
+              ),
               GoRoute(
                 path: 'add',
                 builder: (context, state) => NewConversationScreen(

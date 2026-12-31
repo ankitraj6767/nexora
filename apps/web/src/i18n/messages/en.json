@@ -1453,6 +1453,14 @@
     "noAlt": "No description"
   },
   "messages": {
+    "galleryTitle": "Shared media",
+    "galleryEmpty": "No shared media was found on this page.",
+    "galleryEmptyMore": "No media is shown on this page. More pages are available.",
+    "galleryUnavailable": "Shared media is unavailable.",
+    "galleryInvalidCursor": "This media page has expired or is invalid. Open the first page.",
+    "galleryFirst": "Back to the first media page",
+    "galleryEarlier": "Earlier media",
+    "galleryBack": "Back to conversation details",
     "presenceOnline": "Online",
     "presenceLastActive": "Last active {time}",
     "confirmedReadPending": "Message confirmed. Review the conversation for the latest view.",

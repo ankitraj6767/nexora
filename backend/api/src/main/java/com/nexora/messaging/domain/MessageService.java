@@ -910,6 +910,7 @@ public class MessageService {
     }
 
     private static final String HISTORY_ENDPOINT = "messaging.history";
+    private static final String MEDIA_ENDPOINT = "messaging.media";
 
     /**
      * Cursor-based counterpart to the legacy timestamp history, with exact hidden exclusion
@@ -919,11 +920,23 @@ public class MessageService {
     @Transactional
     public com.nexora.platform.pagination.Page<MessageView> historyPage(NexoraPrincipal actor,
             UUID conversationId, String encodedCursor, int limit) {
+        return projectedHistoryPage(actor, conversationId, encodedCursor, limit, HISTORY_ENDPOINT, false);
+    }
+
+    /** Attachment-bearing messages from one bounded, currently projected history window. */
+    @Transactional
+    public com.nexora.platform.pagination.Page<MessageView> mediaPage(NexoraPrincipal actor,
+            UUID conversationId, String encodedCursor, int limit) {
+        return projectedHistoryPage(actor, conversationId, encodedCursor, limit, MEDIA_ENDPOINT, true);
+    }
+
+    private com.nexora.platform.pagination.Page<MessageView> projectedHistoryPage(NexoraPrincipal actor,
+            UUID conversationId, String encodedCursor, int limit, String endpoint, boolean mediaOnly) {
         ParticipantEntity self = membership.require(actor, conversationId);
         int capped = Math.min(Math.max(limit, 1), limits().pageSizeMax());
         Instant joinedAt = self.getJoinedAt();
         String filter = com.nexora.platform.pagination.SignedCursor.filterHash(conversationId, joinedAt);
-        var after = cursors.decode(encodedCursor, actor.userId(), HISTORY_ENDPOINT, filter);
+        var after = cursors.decode(encodedCursor, actor.userId(), endpoint, filter);
         List<MessageEntity> fetched = after.isEmpty()
                 ? messages.findVisibleHistoryFirst(conversationId, actor.userId(), joinedAt, capped + 1)
                 : messages.findVisibleHistoryAfter(conversationId, actor.userId(), joinedAt,
@@ -941,7 +954,12 @@ public class MessageService {
         if (more) {
             MessageEntity last = rows.getLast();
             next = cursors.encode(new com.nexora.platform.pagination.Cursor(last.getCreatedAt().toString(),
-                    last.getId(), actor.userId(), HISTORY_ENDPOINT, filter, clock.instant()));
+                    last.getId(), actor.userId(), endpoint, filter, clock.instant()));
+        }
+        if (mediaOnly) {
+            // The source cursor may advance over an authorized text-only window. Never return
+            // a reply preview as a second attachment occurrence, or infer exhaustion from item count.
+            items = items.stream().filter(item -> !item.attachments().isEmpty()).toList();
         }
         return com.nexora.platform.pagination.Page.of(items, next);
     }

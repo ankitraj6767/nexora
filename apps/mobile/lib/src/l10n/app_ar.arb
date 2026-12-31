@@ -2550,5 +2550,16 @@
   "searchFilterVerifiedOnly": "الموثقة فقط",
   "searchPeopleReturned": "يتم عرض النتائج التي أُعيدت لهذا البحث.",
   "reelViewerOpenPost": "فتح المنشور",
-  "reelViewerOpenPostToShare": "فتح المنشور للمشاركة"
+  "reelViewerOpenPostToShare": "فتح المنشور للمشاركة",
+  "groupMediaTitle": "الوسائط المشتركة",
+  "groupMediaEmpty": "لا توجد مرفقات مشتركة لعرضها.",
+  "groupMediaWindowEmpty": "لا توجد مرفقات في هذه الصفحة. حمّل المزيد للمتابعة.",
+  "groupMediaBlocked": "رسالة من حساب محظور",
+  "groupMediaUnavailable": "العنصر المشترك غير متاح. أعد التحميل للتحقق.",
+  "groupMediaReload": "إعادة تحميل الوسائط المشتركة",
+  "groupMediaOpen": "فتح المرفق",
+  "groupMediaAudio": "رسالة صوتية",
+  "groupMediaVideo": "فيديو",
+  "groupMediaGif": "صورة GIF",
+  "groupMediaImage": "صورة"
 }

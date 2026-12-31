@@ -427,6 +427,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/conversations/{conversationId}`                                | `messaging:conversation:read:member`                                 |
 | PATCH  | `/api/v1/conversations/{conversationId}`                                | `messaging:group:manage:admin`                                       |
 | POST   | `/api/v1/conversations/{conversationId}/leave`                          | `messaging:conversation:leave:member`                                |
+| GET    | `/api/v1/conversations/{conversationId}/media/page`                     | `messaging:message:read:member`                                      |
 | POST   | `/api/v1/conversations/{conversationId}/members`                        | `messaging:group:manage:admin`                                       |
 | DELETE | `/api/v1/conversations/{conversationId}/members/{memberId}`             | `messaging:group:manage:admin`                                       |
 | POST   | `/api/v1/conversations/{conversationId}/members/{memberId}/promote`     | `messaging:group:manage:admin`                                       |
@@ -730,7 +731,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/users/me/preferences`                                          | `users:account:read:own`                                             |
 | PATCH  | `/api/v1/users/me/preferences`                                          | `users:profile:write:own`                                            |
 
-**503 routes.** Regenerate with `scripts/list-routes.sh`.
+**504 routes.** Regenerate with `scripts/list-routes.sh`.
 
 <!-- END GENERATED ROUTES -->
 
@@ -1344,8 +1345,22 @@ url, expiresAt, createdAt}`. Both assets must be the caller's (`404 MEDIA_NOT_FO
 | GET                 | `/message-requests` · `/message-requests/count`                                   | `messaging:request:manage:own`                                    |
 | POST                | `/message-requests/{requestId}/accept` · `/decline`                               | `messaging:request:manage:own`                                    |
 
-Inbox and message history are bare arrays; use `before` and `limit`, with the last returned row's
-`lastMessageAt` (or `createdAt` when absent) for inbox and `sentAt` for history.
+The legacy inbox and message history routes return bare arrays; use `before` and `limit`, with
+the last returned row's `lastMessageAt` (or `createdAt` when absent) for inbox and `sentAt`
+for history.
+
+**Conversation attachments — `GET /conversations/{conversationId}/media/page?cursor=&limit=`.**
+The additive gallery route uses the existing `messaging:message:read:member` permission and
+returns the normal `Page<MessageView>` envelope. It scans one bounded, visible history
+window, then retains only messages with attachments. The first request has no cursor;
+`limit` defaults to 30 and is bounded by the existing page-size limit. Continuation is an
+opaque, viewer-, conversation- and current join-boundary-scoped cursor, separate from ordinary
+message-history cursors. Pass the returned cursor unchanged. A text-only visible history window
+may return no gallery items while still returning a next cursor; only `nextCursor: null` ends
+the scan. `totalCount: null` is not a count of all attachments. Reply previews are not separate
+gallery attachment occurrences. This route returns the existing authorized message attachment
+projections; it does not add a separate asset lookup or grant new media access.
+Existing history routes, response schemas and member eligibility are unchanged.
 `/conversations/unread-count` is `{conversations}`; `/message-requests/count` is `{pending}`.
 The incoming request list returns `ConversationView` with nested `request: {requestId, state, incoming}`.
 Accept uses **requestId**, not the conversation ID, returns the conversation with the recipient's accepted

@@ -2,6 +2,7 @@ import '../core/api_client.dart';
 import '../core/api_exception.dart';
 import '../core/local_store.dart';
 import '../models/conversation.dart';
+import '../models/document_original.dart';
 import '../models/cursor_page.dart';
 import '../models/message.dart';
 import '../models/presence.dart';
@@ -588,6 +589,104 @@ class MessageService {
         throw const FormatException('Invalid message history item.');
       }
       rows.add(Message.fromJson(row));
+    }
+    return CursorPage(items: rows, nextCursor: next as String?);
+  }
+
+  /// The server's attachment-bearing history window, not a global asset catalogue.
+  Future<CursorPage<Message>> mediaPage(
+    String conversationId, {
+    String? cursor,
+    int limit = 30,
+  }) async {
+    final owner = _viewerId?.call(),
+        epoch = _api.credentialEpoch,
+        session = _api.sessionGeneration;
+    bool current() =>
+        owner != null &&
+        owner == _viewerId?.call() &&
+        _api.hasSession &&
+        epoch == _api.credentialEpoch &&
+        session == _api.sessionGeneration;
+    if (!current() ||
+        !documentUuid.hasMatch(conversationId) ||
+        limit < 1 ||
+        limit > 30 ||
+        (cursor != null && (cursor.trim().isEmpty || cursor.length > 8192))) {
+      throw const FormatException('Invalid shared media request');
+    }
+    var whole = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/conversations/${Uri.encodeComponent(conversationId)}/media/page?limit=$limit${cursor == null ? '' : '&cursor=${Uri.encodeQueryComponent(cursor)}'}',
+      fresh: true,
+      onHeaders: (h) => whole = _wholeConversationJson(h),
+    );
+    if (!current() ||
+        !whole ||
+        raw is! Map<String, dynamic> ||
+        raw['items'] is! List ||
+        (raw['items'] as List).length > limit ||
+        raw['empty'] != (raw['items'] as List).isEmpty ||
+        !raw.containsKey('totalCount') ||
+        raw['totalCount'] != null ||
+        !raw.containsKey('nextCursor')) {
+      throw const FormatException('Unconfirmed shared media page');
+    }
+    final next = raw['nextCursor'];
+    if (next != null &&
+        (next is! String ||
+            next.trim().isEmpty ||
+            next.length > 8192 ||
+            next == cursor)) {
+      throw const FormatException('Invalid shared media continuation');
+    }
+    final rows = <Message>[], ids = <String>{};
+    for (final item in raw['items'] as List) {
+      if (item is! Map<String, dynamic> ||
+          item['conversationId'] != conversationId ||
+          item['id'] is! String ||
+          !documentUuid.hasMatch(item['id'] as String) ||
+          !ids.add(item['id'] as String) ||
+          item['deletedForEveryone'] != false ||
+          item['fromBlockedAccount'] is! bool ||
+          item['pendingReview'] is! bool ||
+          item['kind'] is! String ||
+          item['kind'] == 'SYSTEM' ||
+          item['attachments'] is! List ||
+          (item['attachments'] as List).isEmpty) {
+        throw const FormatException('Unconfirmed shared media row');
+      }
+      final attachmentIds = <String>{};
+      for (final asset in item['attachments'] as List) {
+        if (asset is! Map<String, dynamic> ||
+            asset['id'] is! String ||
+            !documentUuid.hasMatch(asset['id'] as String) ||
+            !attachmentIds.add(asset['id'] as String) ||
+            !const {
+              'IMAGE',
+              'VIDEO',
+              'GIF',
+              'AUDIO',
+              'DOCUMENT',
+            }.contains(asset['kind']) ||
+            !const {
+              'PENDING',
+              'UPLOADED',
+              'PROCESSING',
+              'READY',
+              'FAILED',
+              'REJECTED',
+            }.contains(asset['status']) ||
+            asset['renditions'] is! List) {
+          throw const FormatException('Unconfirmed shared attachment');
+        }
+      }
+      final row = Message.fromJson(item);
+      if (row.media.length != attachmentIds.length ||
+          !row.hasReceiptTimestamp) {
+        throw const FormatException('Unconfirmed shared attachment receipt');
+      }
+      rows.add(row);
     }
     return CursorPage(items: rows, nextCursor: next as String?);
   }

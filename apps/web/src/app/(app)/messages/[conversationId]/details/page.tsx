@@ -11,6 +11,7 @@ import { MemberActions } from './MemberActions';
 import { AddMembers } from './AddMembers';
 import { getT } from '@/i18n/server';
 import { ConversationSettings } from './ConversationSettings';
+import { canViewGroupGallery, galleryHref } from './media/gallery';
 
 export async function generateMetadata(): Promise<Metadata> {
   return { title: (await getT())('messages.detailsTitle') };
@@ -104,6 +105,12 @@ export default async function ConversationDetailsPage({
           </p>
         </div>
       </div>
+
+      {canViewGroupGallery(conversation, conversationId, viewerId) ? (
+        <a href={galleryHref(conversation.id)} className="nx-btn-secondary">
+          {t('messages.galleryTitle')}
+        </a>
+      ) : null}
 
       {isGroup && isAdmin ? (
         <GroupRename conversationId={conversation.id} currentTitle={conversation.title ?? ''} />

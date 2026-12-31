@@ -4654,5 +4654,16 @@
   "searchFilterVerifiedOnly": "Verified only",
   "searchPeopleReturned": "Showing the results returned for this search.",
   "reelViewerOpenPost": "Open post",
-  "reelViewerOpenPostToShare": "Open post to share"
+  "reelViewerOpenPostToShare": "Open post to share",
+  "groupMediaTitle": "Shared media",
+  "groupMediaEmpty": "No shared attachments to show.",
+  "groupMediaWindowEmpty": "No attachments in this window. Load more to continue.",
+  "groupMediaBlocked": "Message from a blocked account",
+  "groupMediaUnavailable": "Shared item unavailable. Reload to check again.",
+  "groupMediaReload": "Reload shared media",
+  "groupMediaOpen": "Open attachment",
+  "groupMediaAudio": "Voice note",
+  "groupMediaVideo": "Video",
+  "groupMediaGif": "GIF",
+  "groupMediaImage": "Image"
 }

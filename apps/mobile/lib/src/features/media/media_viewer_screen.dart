@@ -7,11 +7,16 @@ import '../../models/media.dart';
 import '../../services/services.dart';
 import '../../theme/tokens.dart';
 import '../../widgets/states.dart';
+import '../../widgets/ephemeral_media_image.dart';
 import '../../widgets/video_view.dart';
 
 /// What `/media-viewer` is opened with when the caller already holds the assets.
 class MediaViewerArgs {
-  const MediaViewerArgs({required this.media, this.initialIndex = 0, this.heroTagPrefix});
+  const MediaViewerArgs({
+    required this.media,
+    this.initialIndex = 0,
+    this.heroTagPrefix,
+  });
 
   final List<MediaAsset> media;
   final int initialIndex;
@@ -90,10 +95,15 @@ class _MediaViewerLoaderState extends State<_MediaViewerLoader> {
     if (asset != null) return MediaViewerScreen(media: [asset]);
     return Scaffold(
       backgroundColor: Colors.black,
-      appBar: AppBar(backgroundColor: Colors.black, foregroundColor: Colors.white),
+      appBar: AppBar(
+        backgroundColor: Colors.black,
+        foregroundColor: Colors.white,
+      ),
       body: _error != null
           ? ErrorStateView(error: _error!, onRetry: _load)
-          : const Center(child: CircularProgressIndicator(color: Colors.white24)),
+          : const Center(
+              child: CircularProgressIndicator(color: Colors.white24),
+            ),
     );
   }
 }
@@ -112,11 +122,13 @@ class MediaViewerScreen extends StatefulWidget {
     required this.media,
     this.initialIndex = 0,
     this.heroTagPrefix,
+    this.ephemeral = false,
   });
 
   final List<MediaAsset> media;
   final int initialIndex;
   final String? heroTagPrefix;
+  final bool ephemeral;
 
   @override
   State<MediaViewerScreen> createState() => _MediaViewerScreenState();
@@ -131,7 +143,9 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
   double _drag = 0;
   bool _zoomed = false;
 
-  int get _initial => widget.media.isEmpty ? 0 : widget.initialIndex.clamp(0, widget.media.length - 1);
+  int get _initial => widget.media.isEmpty
+      ? 0
+      : widget.initialIndex.clamp(0, widget.media.length - 1);
 
   static const _dismissDistance = 120.0;
 
@@ -145,13 +159,15 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
   }
 
   TransformationController _zoomFor(int index) => _zoom.putIfAbsent(index, () {
-        final controller = TransformationController();
-        controller.addListener(() {
-          final zoomed = controller.value.getMaxScaleOnAxis() > 1.01;
-          if (zoomed != _zoomed && index == _index) setState(() => _zoomed = zoomed);
-        });
-        return controller;
-      });
+    final controller = TransformationController();
+    controller.addListener(() {
+      final zoomed = controller.value.getMaxScaleOnAxis() > 1.01;
+      if (zoomed != _zoomed && index == _index) {
+        setState(() => _zoomed = zoomed);
+      }
+    });
+    return controller;
+  });
 
   void _close() {
     if (context.canPop()) {
@@ -180,7 +196,9 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
     final controller = _zoomFor(index);
     // Double-tap zooms to 2.5x around the centre, or back out. Pinch remains the precise control; this is
     // the one-handed one.
-    controller.value = _zoomed ? Matrix4.identity() : (Matrix4.identity()..scaleByDouble(2.5, 2.5, 1, 1));
+    controller.value = _zoomed
+        ? Matrix4.identity()
+        : (Matrix4.identity()..scaleByDouble(2.5, 2.5, 1, 1));
   }
 
   @override
@@ -189,9 +207,15 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
     if (widget.media.isEmpty) {
       return Scaffold(
         backgroundColor: Colors.black,
-        appBar: AppBar(backgroundColor: Colors.black, foregroundColor: Colors.white),
+        appBar: AppBar(
+          backgroundColor: Colors.black,
+          foregroundColor: Colors.white,
+        ),
         body: Center(
-          child: Text(l10n.mediaViewerNothing, style: const TextStyle(color: Colors.white70)),
+          child: Text(
+            l10n.mediaViewerNothing,
+            style: const TextStyle(color: Colors.white70),
+          ),
         ),
       );
     }
@@ -227,7 +251,9 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
                 child: PageView.builder(
                   controller: _pages,
                   // Paging off while zoomed, for the same reason dismissal is: the drag is a pan.
-                  physics: _zoomed ? const NeverScrollableScrollPhysics() : null,
+                  physics: _zoomed
+                      ? const NeverScrollableScrollPhysics()
+                      : null,
                   itemCount: widget.media.length,
                   onPageChanged: (index) => setState(() {
                     _index = index;
@@ -250,7 +276,11 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
                   label: l10n.mediaViewerAltText,
                   child: Text(
                     altText,
-                    style: const TextStyle(color: Colors.white70, fontSize: 13, height: 1.4),
+                    style: const TextStyle(
+                      color: Colors.white70,
+                      fontSize: 13,
+                      height: 1.4,
+                    ),
                   ),
                 ),
               ),
@@ -266,7 +296,12 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
     Widget content;
     if (item.isVideo) {
       // Plays only while it is the visible page; paging away pauses it.
-      content = AssetVideoPlayer(asset: item, autoplay: index == _index, analyticsItemId: item.id);
+      content = AssetVideoPlayer(
+        asset: item,
+        autoplay: index == _index,
+        analyticsItemId: widget.ephemeral ? null : item.id,
+        ephemeralPoster: widget.ephemeral,
+      );
     } else {
       // Opened on purpose, so still large — but the 1080 px rendition rather than 2048 under data saver.
       final saveData = NexoraScope.of(context).dataSaver.active;
@@ -274,8 +309,14 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
       if (url == null) {
         content = Center(
           child: Semantics(
-            label: item.isPending ? l10n.mediaStillProcessing : l10n.mediaUnavailable,
-            child: const Icon(Icons.image_not_supported_outlined, color: Colors.white54, size: 32),
+            label: item.isPending
+                ? l10n.mediaStillProcessing
+                : l10n.mediaUnavailable,
+            child: const Icon(
+              Icons.image_not_supported_outlined,
+              color: Colors.white54,
+              size: 32,
+            ),
           ),
         );
       } else {
@@ -288,17 +329,27 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
             child: Center(
               child: Semantics(
                 image: true,
-                label: item.altText?.isNotEmpty == true ? item.altText : l10n.mediaNoDescription,
-                child: CachedNetworkImage(
-                  imageUrl: url,
-                  fit: BoxFit.contain,
-                  placeholder: (context, _) => const Center(
-                    child: CircularProgressIndicator(color: Colors.white24),
-                  ),
-                  errorWidget: (context, _, _) => const Center(
-                    child: Icon(Icons.broken_image_outlined, color: Colors.white54, size: 32),
-                  ),
-                ),
+                label: item.altText?.isNotEmpty == true
+                    ? item.altText
+                    : l10n.mediaNoDescription,
+                child: widget.ephemeral
+                    ? EphemeralMediaImage(url: url, fit: BoxFit.contain)
+                    : CachedNetworkImage(
+                        imageUrl: url,
+                        fit: BoxFit.contain,
+                        placeholder: (context, _) => const Center(
+                          child: CircularProgressIndicator(
+                            color: Colors.white24,
+                          ),
+                        ),
+                        errorWidget: (context, _, _) => const Center(
+                          child: Icon(
+                            Icons.broken_image_outlined,
+                            color: Colors.white54,
+                            size: 32,
+                          ),
+                        ),
+                      ),
               ),
             ),
           ),
@@ -311,10 +362,13 @@ class _MediaViewerScreenState extends State<MediaViewerScreen> {
       tag: mediaHeroTag(prefix, item.id),
       // The tile flies in both directions, never the viewer's page. The viewer's page for a video is a
       // player, and building a second player inside the flight overlay would open the stream twice.
-      flightShuttleBuilder: (context, animation, direction, fromContext, toContext) {
-        final tile = direction == HeroFlightDirection.push ? fromContext.widget : toContext.widget;
-        return (tile as Hero).child;
-      },
+      flightShuttleBuilder:
+          (context, animation, direction, fromContext, toContext) {
+            final tile = direction == HeroFlightDirection.push
+                ? fromContext.widget
+                : toContext.widget;
+            return (tile as Hero).child;
+          },
       child: content,
     );
   }
