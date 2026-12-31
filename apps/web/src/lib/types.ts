@@ -354,6 +354,13 @@ export interface FeedResponse {
   rankingVersion: number;
 }
 
+/** Additive HOME ranked snapshot continuation; never pass its cursor as legacy before. */
+export interface RankedHomeResponse extends Omit<FeedResponse, 'kind' | 'nextCursor'> {
+  kind: 'HOME';
+  nextCursor: string | null;
+  continuation: 'MORE' | 'EXHAUSTED' | 'RETAINED_LIMIT';
+}
+
 /**
  * One row of `GET /api/v1/reactions/{type}/{id}/actors/page` — `ReactionService.ReactionActor`, in a `Page`.
  * Newest first. `totalCount` is set on the first page only (the tab's exact count) and null after.
@@ -513,6 +520,8 @@ export interface MetaConfig {
   capabilities?: {
     /** Explicit deployment opt-in; absent/false means unknown sends can be reviewed but not replayed. */
     keyedMessageReplay?: boolean;
+    /** Explicit opt-in; absent/false retains legacy HOME timestamp paging. */
+    rankedHomeContinuation?: boolean;
     endToEndEncryptedMessaging: boolean;
     automatedContentClassification: boolean;
     verifiedAgeAssurance: boolean;

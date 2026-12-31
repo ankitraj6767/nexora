@@ -3380,6 +3380,22 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/api/v1/feed/home/page": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["rankedHomePage"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/api/v1/feed/impressions": {
         readonly parameters: {
             readonly query?: never;
@@ -6977,6 +6993,7 @@ export interface components {
             readonly keyedTextPostCreate?: boolean;
             readonly passkeySignIn?: boolean;
             readonly phoneSignIn?: boolean;
+            readonly rankedHomeContinuation?: boolean;
             readonly translation?: boolean;
             readonly verifiedAgeAssurance?: boolean;
             readonly videoUpload?: boolean;
@@ -9496,6 +9513,18 @@ export interface components {
             readonly status?: string;
             readonly structuredReason?: string;
         };
+        readonly RankedHomePage: {
+            /** @enum {string} */
+            readonly continuation?: "MORE" | "EXHAUSTED" | "RETAINED_LIMIT";
+            /** Format: int32 */
+            readonly followedSharePercent?: number;
+            readonly items?: readonly components["schemas"]["PostView"][];
+            /** @enum {string} */
+            readonly kind?: "HOME";
+            readonly nextCursor: string | null;
+            /** Format: int32 */
+            readonly rankingVersion?: number;
+        };
         readonly ReactRequest: {
             readonly reactionType: string;
         };
@@ -10951,6 +10980,7 @@ export type SchemaQuarantineNotice = components['schemas']['QuarantineNotice'];
 export type SchemaQueue = components['schemas']['Queue'];
 export type SchemaQueueSummary = components['schemas']['QueueSummary'];
 export type SchemaQueued = components['schemas']['Queued'];
+export type SchemaRankedHomePage = components['schemas']['RankedHomePage'];
 export type SchemaReactRequest = components['schemas']['ReactRequest'];
 export type SchemaReactionActor = components['schemas']['ReactionActor'];
 export type SchemaReactionStateResponse = components['schemas']['ReactionStateResponse'];
@@ -16848,6 +16878,29 @@ export interface operations {
                 };
                 content: {
                     readonly "*/*": components["schemas"]["FeedResponse"];
+                };
+            };
+        };
+    };
+    readonly rankedHomePage: {
+        readonly parameters: {
+            readonly query?: {
+                readonly limit?: number;
+                readonly cursor?: string;
+            };
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["RankedHomePage"];
                 };
             };
         };

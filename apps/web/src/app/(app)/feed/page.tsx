@@ -1,7 +1,13 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
 import { api, ApiError } from '@/lib/api';
-import type { FeedResponse, MetaConfig, ProfileView, SelfProfileFlags } from '@/lib/types';
+import type {
+  FeedResponse,
+  RankedHomeResponse,
+  MetaConfig,
+  ProfileView,
+  SelfProfileFlags,
+} from '@/lib/types';
 import { getViewer } from '@/lib/viewer';
 import { getT } from '@/i18n/server';
 import type { MessageKey } from '@/i18n/translate';
@@ -68,40 +74,103 @@ const TABS = [
   emptyBody: MessageKey;
 }[];
 
+const homeCursor = (value: unknown): value is string =>
+  typeof value === 'string' && value.trim() !== '';
+
+function rankedPage(value: unknown, current?: string): value is RankedHomeResponse {
+  if (!value || typeof value !== 'object') return false;
+  const page = value as Partial<RankedHomeResponse>;
+  if (
+    page.kind !== 'HOME' ||
+    !Array.isArray(page.items) ||
+    page.items.length > 20 ||
+    typeof page.followedSharePercent !== 'number' ||
+    !Number.isSafeInteger(page.followedSharePercent) ||
+    page.followedSharePercent < 0 ||
+    page.followedSharePercent > 100 ||
+    typeof page.rankingVersion !== 'number' ||
+    !Number.isSafeInteger(page.rankingVersion) ||
+    page.rankingVersion < 0 ||
+    !page.items.every((item) => item && typeof item.id === 'string' && item.id !== '') ||
+    new Set(page.items.map(({ id }) => id)).size !== page.items.length
+  )
+    return false;
+  return page.continuation === 'MORE'
+    ? homeCursor(page.nextCursor) && page.nextCursor !== current
+    : (page.continuation === 'EXHAUSTED' || page.continuation === 'RETAINED_LIMIT') &&
+        page.nextCursor === null;
+}
+
 export default async function FeedPage({
   searchParams,
 }: {
-  searchParams: Promise<{ tab?: string; before?: string }>;
+  searchParams: Promise<{ tab?: string | string[]; before?: string; cursor?: string | string[] }>;
 }) {
-  const { tab, before } = await searchParams;
+  const { tab, before, cursor } = await searchParams;
   const t = await getT();
   const active = TABS.find((candidate) => candidate.key === tab) ?? TABS[0];
 
-  let feed: FeedResponse | null = null;
+  let feed: FeedResponse | RankedHomeResponse | null = null;
   let error: string | null = null;
-  let invalidBefore = false;
+  let restart = false;
+  let retainedLimit = false;
 
-  try {
-    const query = before ? `?limit=20&before=${encodeURIComponent(before)}` : '?limit=20';
-    feed = await api<FeedResponse>(`${active.path}${query}`);
-  } catch (caught) {
-    // Rendered as an error state with a retry rather than thrown. Brief §44 requires a real error
-    // state on every screen; throwing here would give Next's generic boundary instead.
-    error = caught instanceof ApiError ? caught.message : t('feed.loadError');
-    // The API reports a malformed timestamp as a validation error on the before parameter.
-    invalidBefore =
-      caught instanceof ApiError &&
-      caught.code === 'VALIDATION_FAILED' &&
-      caught.fieldCode('before') === 'INVALID_TYPE';
-  }
-  // The poll option ceiling is configuration; a failure falls back to today's value.
-  const [meta, feelings, allowVideo, viewer] = await Promise.all([
-    api<MetaConfig>('/api/v1/meta/config', { cache: 'force-cache' }).catch(() => null),
+  // Start the current metadata read with the other independent reads. A first HOME read
+  // opts in only on explicit current support; legacy bookmarks/tabs retain their old mode.
+  const firstHome =
+    (tab === undefined || tab === 'home') && before === undefined && cursor === undefined;
+  const metaRead = api<MetaConfig>('/api/v1/meta/config', {
+    cache: firstHome ? 'no-store' : 'force-cache',
+  }).catch(() => null);
+  const sideReads = Promise.all([
     getFeelings(),
     videoUploadAvailable(),
-    // Shared with the layout's own read through `cache()`, so this costs no second request.
     getViewer().catch(() => null),
   ]);
+  const homeMeta = firstHome ? await metaRead : null;
+  const ranked =
+    active.key === 'home' &&
+    (cursor !== undefined ||
+      (firstHome && homeMeta?.capabilities?.rankedHomeContinuation === true));
+  try {
+    if (
+      cursor !== undefined &&
+      ((tab !== undefined && tab !== 'home') || before !== undefined || !homeCursor(cursor))
+    ) {
+      error = t('feed.rankedReview');
+      restart = true;
+    } else if (ranked) {
+      const query = new URLSearchParams({ limit: '20' });
+      if (homeCursor(cursor)) query.set('cursor', cursor);
+      const result = await api<unknown>(`/api/v1/feed/home/page?${query}`, {
+        expectedStatus: 200,
+        rejectRedirect: true,
+      });
+      if (!rankedPage(result, homeCursor(cursor) ? cursor : undefined)) {
+        error = t('feed.rankedReview');
+        restart = true;
+      } else {
+        feed = result;
+        retainedLimit = result.continuation === 'RETAINED_LIMIT';
+      }
+    } else {
+      const query = before ? `?limit=20&before=${encodeURIComponent(before)}` : '?limit=20';
+      feed = await api<FeedResponse>(`${active.path}${query}`);
+    }
+  } catch (caught) {
+    error = caught instanceof ApiError ? caught.message : t('feed.loadError');
+    if (ranked) {
+      restart =
+        caught instanceof ApiError && caught.status === 400 && caught.code === 'INVALID_CURSOR';
+      if (restart) error = t('feed.rankedReview');
+    } else {
+      restart =
+        caught instanceof ApiError &&
+        caught.code === 'VALIDATION_FAILED' &&
+        caught.fieldCode('before') === 'INVALID_TYPE';
+    }
+  }
+  const [meta, [feelings, allowVideo, viewer]] = await Promise.all([metaRead, sideReads]);
   // Self-reads carry `canSchedulePosts`. Only an explicit false hides the scheduler; an older API that does
   // not send it keeps the option, and the server refuses a scheduled post it will not accept either way.
   const viewerId = viewer?.kind === 'signed-in' ? viewer.me.userId : undefined;
@@ -112,8 +181,11 @@ export default async function FeedPage({
   // Visibility filters can leave a scanned page empty without exhausting the server cursor.
   const nextCursor = feed?.nextCursor;
   const canContinue =
-    typeof nextCursor === 'string' && nextCursor.trim() !== '' && nextCursor !== before;
-  const scannedEmpty = Boolean(before) || Boolean(nextCursor);
+    typeof nextCursor === 'string' &&
+    nextCursor.trim() !== '' &&
+    nextCursor !== (ranked ? cursor : before);
+  const scannedEmpty =
+    Boolean(before) || cursor !== undefined || Boolean(nextCursor) || retainedLimit;
 
   const tabHref = (key: string, cursor?: string) => {
     const params = new URLSearchParams();
@@ -121,7 +193,7 @@ export default async function FeedPage({
       params.set('tab', key);
     }
     if (cursor) {
-      params.set('before', cursor);
+      params.set(ranked && key === 'home' ? 'cursor' : 'before', cursor);
     }
     const query = params.toString();
     return query ? `/feed?${query}` : '/feed';
@@ -142,7 +214,11 @@ export default async function FeedPage({
         gifSearch={Boolean(meta?.capabilities?.gifSearch)}
         gifProvider={meta?.gifProvider ?? null}
         homeFirstPage={
-          viewerId && feed && !before && (tab === undefined || tab === 'home')
+          viewerId &&
+          feed &&
+          !before &&
+          cursor === undefined &&
+          (tab === undefined || tab === 'home')
             ? { viewerId, ids: feed.items.map(({ id }) => id) }
             : null
         }
@@ -176,9 +252,9 @@ export default async function FeedPage({
       {error ? (
         <div role="alert" className="nx-card p-24 text-center">
           <p className="text-base text-text">{error}</p>
-          {invalidBefore ? (
+          {restart ? (
             <Link href={tabHref(active.key)} prefetch={false} className="nx-btn-secondary mt-16">
-              {t('common.retry')}
+              {t(ranked || cursor !== undefined ? 'feed.rankedRestart' : 'common.retry')}
             </Link>
           ) : (
             <RetryFeedButton label={t('common.retry')} />
@@ -219,7 +295,14 @@ export default async function FeedPage({
         </FeedImpressions>
       ) : null}
 
-      {canContinue ? (
+      {retainedLimit ? (
+        <div className="space-y-8 pb-32 text-center text-sm text-text-muted">
+          <p>{t('feed.rankedRetainedLimit')}</p>
+          <Link href={tabHref(active.key)} prefetch={false} className="nx-btn-secondary">
+            {t('feed.rankedRestart')}
+          </Link>
+        </div>
+      ) : canContinue ? (
         <div className="flex justify-center pb-32">
           <Link
             href={tabHref(active.key, nextCursor)}

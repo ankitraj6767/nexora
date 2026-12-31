@@ -70,3 +70,73 @@ class FeedPage {
     );
   }
 }
+
+/// HOME uses two deliberately separate continuation transports. Legacy clients
+/// still receive timestamps; a ranked snapshot token is never parsed as one.
+sealed class HomeFeedCursor {
+  const HomeFeedCursor();
+}
+
+final class LegacyHomeCursor extends HomeFeedCursor {
+  const LegacyHomeCursor(this.before);
+  final DateTime before;
+}
+
+final class RankedHomeCursor extends HomeFeedCursor {
+  const RankedHomeCursor(this.token);
+  final String token;
+}
+
+enum RankedHomeContinuation { more, exhausted, retainedLimit }
+
+class HomeFeedWindow {
+  const HomeFeedWindow({
+    required this.page,
+    required this.cursor,
+    this.rankedContinuation,
+  });
+
+  final FeedPage page;
+  final HomeFeedCursor? cursor;
+  final RankedHomeContinuation? rankedContinuation;
+
+  factory HomeFeedWindow.legacy(FeedPage page) => HomeFeedWindow(
+    page: page,
+    cursor: page.nextCursor == null ? null : LegacyHomeCursor(page.nextCursor!),
+  );
+
+  factory HomeFeedWindow.ranked(
+    Map<String, dynamic> raw, {
+    required int limit,
+  }) {
+    final value = raw['continuation'];
+    final state = switch (value) {
+      'MORE' => RankedHomeContinuation.more,
+      'EXHAUSTED' => RankedHomeContinuation.exhausted,
+      'RETAINED_LIMIT' => RankedHomeContinuation.retainedLimit,
+      _ => throw const FormatException('Unconfirmed ranked Home continuation'),
+    };
+    final token = raw['nextCursor'];
+    if (!raw.containsKey('nextCursor') ||
+        (state == RankedHomeContinuation.more
+            ? token is! String || token.trim().isEmpty
+            : token != null)) {
+      throw const FormatException('Invalid ranked Home continuation');
+    }
+    final page = FeedPage.fromJson({
+      ...raw,
+      'nextCursor': null,
+    }, expectedKind: 'HOME');
+    final ids = page.items.map((post) => post.id).toSet();
+    if (!page.metadataConfirmed ||
+        page.items.length > limit ||
+        ids.length != page.items.length) {
+      throw const FormatException('Unconfirmed ranked Home page');
+    }
+    return HomeFeedWindow(
+      page: page,
+      cursor: token == null ? null : RankedHomeCursor(token as String),
+      rankedContinuation: state,
+    );
+  }
+}

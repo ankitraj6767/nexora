@@ -744,6 +744,9 @@
           "phoneSignIn": {
             "type": "boolean"
           },
+          "rankedHomeContinuation": {
+            "type": "boolean"
+          },
           "translation": {
             "type": "boolean"
           },
@@ -8020,6 +8023,48 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "RankedHomePage": {
+        "properties": {
+          "continuation": {
+            "enum": [
+              "MORE",
+              "EXHAUSTED",
+              "RETAINED_LIMIT"
+            ],
+            "type": "string"
+          },
+          "followedSharePercent": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PostView"
+            },
+            "type": "array"
+          },
+          "kind": {
+            "enum": [
+              "HOME"
+            ],
+            "type": "string"
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rankingVersion": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "nextCursor"
+        ],
         "type": "object"
       },
       "ReactRequest": {
@@ -20107,6 +20152,46 @@
         },
         "tags": [
           "feed-controller"
+        ]
+      }
+    },
+    "/api/v1/feed/home/page": {
+      "get": {
+        "operationId": "rankedHomePage",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/RankedHomePage"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "ranked-home-page-controller"
         ]
       }
     },

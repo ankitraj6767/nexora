@@ -67,6 +67,7 @@ describe('Home publication recheck', () => {
       '/p/' + id,
       '/feed?tab=discover',
       '/feed?before=2',
+      '/feed?cursor=' + 'A'.repeat(43),
       '/feed?tab=home&tab=home',
     ]) {
       f.state.href = origin + path;

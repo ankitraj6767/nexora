@@ -395,6 +395,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/feed/discover`                                                 | `feed:read:own`                                                      |
 | GET    | `/api/v1/feed/following`                                                | `feed:read:own`                                                      |
 | GET    | `/api/v1/feed/friends`                                                  | `feed:read:own`                                                      |
+| GET    | `/api/v1/feed/home/page`                                                | `feed:read:own`                                                      |
 | POST   | `/api/v1/feed/impressions`                                              | `feed:impression:write:own`                                          |
 | POST   | `/api/v1/feed/signals/{signal}`                                         | `feed:signal:write:own`                                              |
 |        | **`media`**                                                             |                                                                      |
@@ -729,7 +730,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/users/me/preferences`                                          | `users:account:read:own`                                             |
 | PATCH  | `/api/v1/users/me/preferences`                                          | `users:profile:write:own`                                            |
 
-**502 routes.** Regenerate with `scripts/list-routes.sh`.
+**503 routes.** Regenerate with `scripts/list-routes.sh`.
 
 <!-- END GENERATED ROUTES -->
 
@@ -1215,15 +1216,50 @@ search is a separate capability; file upload may supply a valid GIF.
 
 ### 2.5 `/api/v1/feed`
 
-| Method | Path                                      | Notes                                                                                               |
-| ------ | ----------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| GET    | `/feed/home?cursor=&limit=`               | Ranked. Response includes `rankerVersion` so a fallback is visible to the client and to our metrics |
-| GET    | `/feed/following`                         | Strictly chronological                                                                              |
-| GET    | `/feed/friends`                           |                                                                                                     |
-| GET    | `/feed/discover`                          | Recommendations with diversity rules applied                                                        |
-| GET    | `/feed/community/{communityId}`           |                                                                                                     |
-| POST   | `/feed/impressions`                       | Batched impression reporting (feeds ranking and the `feed_impression` analytics event)              |
-| POST   | `/feed/{postId}/not-interested` · `/hide` | Explicit negative feedback — a first-class signal, not a hidden one                                 |
+| Method | Path                                      | Notes                                                                                  |
+| ------ | ----------------------------------------- | -------------------------------------------------------------------------------------- |
+| GET    | `/feed?before=&limit=`                    | Legacy ranked HOME, timestamp continuation; existing response and clients unchanged    |
+| GET    | `/feed/home/page?limit=&cursor=`          | Additive bounded ranked HOME continuation, default off; see below                      |
+| GET    | `/feed/following`                         | Strictly chronological                                                                 |
+| GET    | `/feed/friends`                           |                                                                                        |
+| GET    | `/feed/discover`                          | Recommendations with diversity rules applied                                           |
+| GET    | `/feed/community/{communityId}`           |                                                                                        |
+| POST   | `/feed/impressions`                       | Batched impression reporting (feeds ranking and the `feed_impression` analytics event) |
+| POST   | `/feed/{postId}/not-interested` · `/hide` | Explicit negative feedback — a first-class signal, not a hidden one                    |
+
+#### Bounded ranked HOME continuation — `GET /feed/home/page`
+
+This additive authenticated, own-feed route is available only when `/meta/config`
+advertises `capabilities.rankedHomeContinuation: true`. The switch
+`NEXORA_FEED_RANKED_HOME_CONTINUATION_ENABLED` defaults to false. The capability
+also requires the configured retained timeline and pull-author limits to stay within
+the implementation's bounds (800 entries and 200 pull authors). Disabled means
+`503 DEPENDENCY_UNAVAILABLE` on this route; legacy `GET /feed?before=&limit=` and
+all other feed routes retain their existing contracts.
+
+A first page takes `limit` (default 20, within the configured page-size bound) and no
+cursor. The native receipt is `{kind: HOME, items: PostView[], nextCursor, followedSharePercent,
+rankingVersion, continuation}`. For `MORE`, use the exact opaque returned cursor
+and the same limit, even if the returned page is short or empty. Terminal
+`EXHAUSTED` means the retained session was consumed; `RETAINED_LIMIT` means the
+retention bound was reached, not that older posts do not exist. Both have
+`nextCursor: null`. Do not decode the token, substitute a timestamp, infer an end
+from item count, or mix legacy and ranked continuation mid-session.
+
+Browsing sessions are bounded to three active per viewer with an absolute ten-minute
+lifetime. Repeating a successor can replay its planned page, with current content
+eligibility rechecked; it does not renew the lifetime or invent a fresh position.
+At the session cap, a deliberate new first page may retire the oldest first-page-only
+session, otherwise the oldest continued session inactive for at least 120 seconds.
+If all three were recently continued, the new request receives `429 RATE_LIMITED`.
+Expired, retired, incompatible or invalid cursors receive `400 INVALID_CURSOR`;
+return to a fresh first page explicitly. A store/ranking dependency failure receives
+`503 DEPENDENCY_UNAVAILABLE` rather than a fabricated end or a mixed-version page.
+
+Keep the capability disabled until the compatible API replicas, Redis delivery
+conditions and compatible client continuation/retry UI have been qualified together.
+An enabled replica must not be mixed with incompatible replicas. No enablement
+or deployment is implied by the additive contract.
 
 #### Recommended posts — `GET /feed/discover` and `GET /recommendations/posts?before=&limit=`
 

@@ -62,6 +62,7 @@ public class MetaController {
     private final com.nexora.posts.api.KeyedTextPostCreateCapability keyedTextPostCreate;
     private final com.nexora.moderation.api.CommunityQuarantineCapability communityQuarantine;
     private final com.nexora.comments.api.CommentGifCapability commentGifs;
+    private final com.nexora.feed.api.RankedHomeContinuationCapability rankedHomeContinuation;
 
     public MetaController(com.nexora.platform.config.EffectiveLimits effectiveLimits,
                           NexoraProperties properties,
@@ -80,7 +81,8 @@ public class MetaController {
                           KeyedMessageReplayCapability keyedMessageReplay,
                           com.nexora.posts.api.KeyedTextPostCreateCapability keyedTextPostCreate,
                           com.nexora.moderation.api.CommunityQuarantineCapability communityQuarantine,
-                          com.nexora.comments.api.CommentGifCapability commentGifs) {
+                          com.nexora.comments.api.CommentGifCapability commentGifs,
+                          com.nexora.feed.api.RankedHomeContinuationCapability rankedHomeContinuation) {
         this.search = search;
         this.gifs = gifs;
         this.translation = translation;
@@ -88,6 +90,7 @@ public class MetaController {
         this.keyedTextPostCreate = keyedTextPostCreate;
         this.communityQuarantine = communityQuarantine;
         this.commentGifs = commentGifs;
+        this.rankedHomeContinuation = rankedHomeContinuation;
         this.effectiveLimits = effectiveLimits;
         this.attachments = attachments;
         this.properties = properties;
@@ -223,7 +226,8 @@ public class MetaController {
                         // client can tell a server that has POST /auth/webauthn/login from one that predates it.
                         properties.webauthn() != null && properties.webauthn().configured(),
                         translationProvider() != null, keyedMessageReplay.available(),
-                        keyedTextPostCreate.available(), communityQuarantine.available(), commentGifs.available()),
+                        keyedTextPostCreate.available(), communityQuarantine.available(), commentGifs.available(),
+                        rankedHomeContinuation.available()),
                 new AttachmentConfig(
                         attachments.maxPerMessage(),
                         attachments.allowedAudioTypes(),
@@ -414,7 +418,8 @@ public class MetaController {
                                boolean keyedMessageReplay,
                                boolean keyedTextPostCreate,
                                boolean communityQuarantine,
-                               boolean gifComments) {
+                               boolean gifComments,
+                               boolean rankedHomeContinuation) {
     }
 
     public record ReactionType(String key, String iconKey, int sortOrder) {

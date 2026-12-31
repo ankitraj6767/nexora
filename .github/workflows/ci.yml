@@ -532,6 +532,17 @@ jobs:
           --health-timeout 5s
           --health-retries 20
 
+      redishomeqa:
+        # Dedicated disposable store for the ranked HOME continuation SQL/Redis fixture.
+        image: redis:7
+        ports:
+          - 56379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
     steps:
       - uses: actions/checkout@v4
 
@@ -556,6 +567,19 @@ jobs:
             exit 1
           fi
 
+      - name: Verify the disposable ranked HOME Redis service identity
+        env:
+          NEXORA_QA_HOME_REDIS_CONTAINER: ${{ job.services.redishomeqa.id }}
+        run: |
+          set -euo pipefail
+          [[ "$NEXORA_QA_HOME_REDIS_CONTAINER" =~ ^[a-f0-9]{64}$ ]]
+          mapped="$(docker inspect --format '{{(index (index .NetworkSettings.Ports "6379/tcp") 0).HostPort}}' "$NEXORA_QA_HOME_REDIS_CONTAINER")"
+          identity="$(docker exec "$NEXORA_QA_HOME_REDIS_CONTAINER" redis-cli ping)"
+          if [[ "$mapped" != 56379 || "$identity" != PONG ]]; then
+            echo "::error::expected the dedicated throwaway ranked HOME Redis test service"
+            exit 1
+          fi
+
       - name: Check the PostgreSQL evidence verifier itself
         run: python3 -B -m unittest discover -s scripts -p test_ci_postgres_test_reports.py -v
 
@@ -564,10 +588,12 @@ jobs:
           NEXORA_TEST_PG_URL: jdbc:postgresql://127.0.0.1:55998/nexora_ci_db_tests
           NEXORA_TEST_PG_USER: postgres
           NEXORA_TEST_PG_PASSWORD: x
+          NEXORA_TEST_RANKED_HOME_REDIS_PORT: '56379'
         run: |
           set -euo pipefail
           [[ "$NEXORA_TEST_PG_URL" == jdbc:postgresql://127.0.0.1:55998/nexora_ci_db_tests &&
-             "$NEXORA_TEST_PG_USER" == postgres && "$NEXORA_TEST_PG_PASSWORD" == x ]]
+             "$NEXORA_TEST_PG_USER" == postgres && "$NEXORA_TEST_PG_PASSWORD" == x &&
+             "$NEXORA_TEST_RANKED_HOME_REDIS_PORT" == 56379 ]]
           classes="$(python3 -I scripts/ci_postgres_test_reports.py select)"
           [[ -n "$classes" ]]
           # A fresh checkout has no test reports. Fail rather than accepting stale files.

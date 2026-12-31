@@ -605,6 +605,99 @@ public class FeedService {
         return new Page(built.kind(), built.items(), built.nextCursor(), built.followedSharePercent(), version);
     }
 
+    // Additive HOME continuation helpers. The legacy home method above is deliberately unchanged.
+    record RankedHomeWindow(List<UUID> ids, int version, RankingVariant variant) {}
+    record RankedHomeSelection(List<UUID> ids, int consumed) {}
+
+    RankedHomeWindow rankCurrentHomeWindow(NexoraPrincipal viewer, List<UUID> orderedIds) {
+        Map<UUID, Cand> candidates = currentHomeCandidates(viewer, orderedIds);
+        RankingVariant selected = variants.variantFor(viewer);
+        if (candidates.isEmpty()) {
+            // A short/empty first window may still have a continuation. Announce the selected policy
+            // so a later nonempty window cannot manufacture a different ranking version.
+            RankingVariant variant = selected == null ? RankingVariant.CONTROL : selected;
+            return new RankedHomeWindow(List.of(), ranker.weightsVersion(variant), variant);
+        }
+        Ranked ranked = rankWithFallback(viewer, candidates.values(), selected);
+        int version = ranked.variant() == null ? 0 : ranker.weightsVersion(ranked.variant());
+        return new RankedHomeWindow(ranked.postIds(), version, ranked.variant());
+    }
+
+    RankedHomeWindow rankPinnedHomeWindow(NexoraPrincipal viewer, List<UUID> orderedIds,
+                                           int version, RankingVariant variant) {
+        requirePinnedHomePolicy(viewer, version, variant);
+        Map<UUID, Cand> candidates = currentHomeCandidates(viewer, orderedIds);
+        if (variant == null) {
+            return new RankedHomeWindow(chronologicalOrder(candidates.values()), version, null);
+        }
+        try {
+            return new RankedHomeWindow(candidates.isEmpty() ? List.of() : rank(viewer, candidates.values(), variant),
+                    version, variant);
+        } catch (RuntimeException e) {
+            // A later failed rank is retryable with the same continuation, not a mixed-version fallback.
+            throw new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+        }
+    }
+
+    void requirePinnedHomePolicy(NexoraPrincipal viewer, int version, RankingVariant variant) {
+        if (variant == null) {
+            if (version != 0) {
+                throw new NexoraException(ErrorCode.INVALID_CURSOR);
+            }
+        } else if (ranker.weightsVersion(variant) != version
+                || variant == RankingVariant.TREATMENT && variants.variantFor(viewer) != RankingVariant.TREATMENT) {
+            throw new NexoraException(ErrorCode.INVALID_CURSOR);
+        }
+    }
+
+    /**
+     * Select from the bounded rank-ordered remainder using the current ordinary hide/keyword filters.
+     * An examined item is retired for this session, but a not-yet-examined suffix stays available.
+     */
+    RankedHomeSelection selectCurrentHomePage(NexoraPrincipal viewer, List<UUID> pending, int limit) {
+        int examined = Math.min(pending.size(), com.nexora.posts.api.MutedKeywordFilter.MAX_POSTS_PER_CALL);
+        List<UUID> prefix = pending.subList(0, examined);
+        Map<UUID, Cand> candidates = currentHomeCandidates(viewer, prefix);
+        List<UUID> selected = withoutMutedKeywords(viewer.userId(), List.copyOf(candidates.keySet()), limit);
+        int consumed = selected.size() >= limit ? prefix.indexOf(selected.getLast()) + 1 : examined;
+        return new RankedHomeSelection(selected, consumed);
+    }
+
+    /** Re-project the planned membership on every read, including replay. No rendered content is stored. */
+    Page renderCurrentHomePage(NexoraPrincipal viewer, List<UUID> planned, int version) {
+        Map<UUID, Cand> candidates = currentHomeCandidates(viewer, planned);
+        List<UUID> ids = withoutMutedKeywords(viewer.userId(), List.copyOf(candidates.keySet()), planned.size());
+        Page built = page(FeedKind.HOME, hydration.hydrate(viewer, ids), candidates);
+        return new Page(built.kind(), built.items(), null, built.followedSharePercent(), version);
+    }
+
+    void rankedHomePageServed(RankingVariant variant, int size) {
+        if (variant != null) {
+            experiment.pageServed(variant, size);
+        }
+    }
+
+    private Map<UUID, Cand> currentHomeCandidates(NexoraPrincipal viewer, List<UUID> orderedIds) {
+        Map<UUID, Cand> candidates = new LinkedHashMap<>();
+        if (orderedIds.isEmpty()) {
+            return candidates;
+        }
+        UUID viewerId = viewer.userId();
+        Set<UUID> hiddenPosts = new HashSet<>(negativeSignals.hiddenPostIds(viewerId));
+        Set<UUID> hiddenAuthors = new HashSet<>(negativeSignals.hiddenAuthorIds(viewerId));
+        Map<UUID, TimelineEntryEntity> current = new HashMap<>();
+        for (TimelineEntryEntity row : timeline.currentRankedHomeRows(viewerId, orderedIds)) {
+            current.put(row.getPostId(), row);
+        }
+        for (UUID id : orderedIds) {
+            TimelineEntryEntity row = current.get(id);
+            if (row != null && !hiddenPosts.contains(id) && !hiddenAuthors.contains(row.getAuthorId())) {
+                candidates.putIfAbsent(id, Cand.of(row));
+            }
+        }
+        return candidates;
+    }
+
     /** What ordered a page: the variant whose weights ranked it, or null for the chronological last resort. */
     private record Ranked(List<UUID> postIds, RankingVariant variant) {
     }

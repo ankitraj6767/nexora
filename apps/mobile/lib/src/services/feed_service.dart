@@ -9,6 +9,65 @@ class FeedService {
 
   Future<FeedPage> home({DateTime? before, int limit = 20}) =>
       _read('', before, limit);
+
+  /// A fresh HOME chain negotiates the server's additive route once. Every
+  /// continuation carries its own transport type; there is no mid-chain
+  /// fallback, even if the flag changes or the server rejects a token.
+  Future<HomeFeedWindow> homeWindow({
+    HomeFeedCursor? cursor,
+    int limit = 20,
+    bool Function()? scopeCurrent,
+  }) async {
+    void requireCurrent() {
+      if (scopeCurrent?.call() == false) {
+        throw const FormatException('Home window retired');
+      }
+    }
+
+    requireCurrent();
+    if (cursor is LegacyHomeCursor) {
+      return HomeFeedWindow.legacy(
+        await home(before: cursor.before, limit: limit),
+      );
+    }
+    if (cursor == null) {
+      final config = await _readFeedJson('/api/v1/meta/config', fresh: true);
+      requireCurrent();
+      final capabilities = config['capabilities'];
+      if (config.containsKey('capabilities') &&
+          capabilities is! Map<String, dynamic>) {
+        throw const FormatException('Unconfirmed Home capability');
+      }
+      final flags = capabilities as Map<String, dynamic>?;
+      final enabled = flags?['rankedHomeContinuation'];
+      if (flags?.containsKey('rankedHomeContinuation') == true &&
+          enabled is! bool) {
+        throw const FormatException('Unconfirmed Home capability');
+      }
+      if (enabled != true) {
+        return HomeFeedWindow.legacy(await home(limit: limit));
+      }
+    }
+    final token = cursor is RankedHomeCursor ? cursor.token : null;
+    if (token != null && token.trim().isEmpty) {
+      throw const FormatException('Invalid ranked Home continuation');
+    }
+    final query = Uri(
+      queryParameters: {'limit': '$limit', 'cursor': ?token},
+    ).query;
+    final raw = await _readFeedJson(
+      '/api/v1/feed/home/page?$query',
+      fresh: true,
+    );
+    final result = HomeFeedWindow.ranked(raw, limit: limit);
+    if (token != null &&
+        result.cursor is RankedHomeCursor &&
+        (result.cursor as RankedHomeCursor).token == token) {
+      throw const FormatException('Ranked Home continuation did not advance');
+    }
+    return result;
+  }
+
   Future<FeedPage> following({DateTime? before, int limit = 20}) =>
       _read('/following', before, limit);
   Future<FeedPage> friends({DateTime? before, int limit = 20}) =>
@@ -30,10 +89,28 @@ class FeedService {
         'before=${Uri.encodeQueryComponent(before.toUtc().toIso8601String())}',
       );
     }
+    final json = await _readFeedJson('/api/v1/feed$suffix?${query.join('&')}');
+    final page = FeedPage.fromJson(
+      json,
+      expectedKind: suffix.isEmpty ? 'HOME' : suffix.substring(1).toUpperCase(),
+    );
+    if (before != null &&
+        page.nextCursor != null &&
+        !page.nextCursor!.isBefore(before)) {
+      throw const FormatException('Feed continuation did not advance');
+    }
+    return page;
+  }
+
+  Future<Map<String, dynamic>> _readFeedJson(
+    String path, {
+    bool fresh = false,
+  }) async {
     String? contentType;
     var partial = false;
     final json = await _api.readExactSession(
-      '/api/v1/feed$suffix?${query.join('&')}',
+      path,
+      fresh: fresh,
       onHeaders: (headers) {
         for (final entry in headers.entries) {
           switch (entry.key.toLowerCase()) {
@@ -51,16 +128,7 @@ class FeedService {
             'application/json') {
       throw const FormatException('Unconfirmed feed');
     }
-    final page = FeedPage.fromJson(
-      json,
-      expectedKind: suffix.isEmpty ? 'HOME' : suffix.substring(1).toUpperCase(),
-    );
-    if (before != null &&
-        page.nextCursor != null &&
-        !page.nextCursor!.isBefore(before)) {
-      throw const FormatException('Feed continuation did not advance');
-    }
-    return page;
+    return json;
   }
 
   /// Reports which posts were shown, feeding the repetition penalty. Fire-and-forget: a failure here

@@ -5,6 +5,8 @@ import 'package:go_router/go_router.dart';
 
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/post.dart';
+import '../../models/feed.dart';
+import '../../core/api_exception.dart';
 import '../../services/services.dart';
 import '../../services/session_controller.dart';
 import '../../theme/brand.dart';
@@ -132,77 +134,133 @@ class OutboxBanner extends StatelessWidget {
     final outbox = services.outbox;
     final l10n = L10n.of(context);
 
-    return StreamBuilder<void>(stream: services.api.credentialEpochChanges,
+    return StreamBuilder<void>(
+      stream: services.api.credentialEpochChanges,
       builder: (context, _) => ListenableBuilder(
-      listenable: Listenable.merge([outbox, services.session]),
-      builder: (context, _) {
-        final review = outbox.reviewedPosts.isEmpty ? null : NoticeBanner(
-            message: l10n.outboxPostReviewRequired,
-            icon: Icons.info_outline, tone: NoticeTone.warning,
-            actionLabel: l10n.composerReviewPosts,
-            onAction: () => _review(context, services),
+        listenable: Listenable.merge([outbox, services.session]),
+        builder: (context, _) {
+          final review = outbox.reviewedPosts.isEmpty
+              ? null
+              : NoticeBanner(
+                  message: l10n.outboxPostReviewRequired,
+                  icon: Icons.info_outline,
+                  tone: NoticeTone.warning,
+                  actionLabel: l10n.composerReviewPosts,
+                  onAction: () => _review(context, services),
+                );
+          Widget withReview(Widget other) =>
+              review == null ? other : Column(children: [review, other]);
+          if (outbox.pendingCount == 0 && outbox.failed.isEmpty) {
+            return review ?? const SizedBox.shrink();
+          }
+
+          if (outbox.failed.isNotEmpty) {
+            return withReview(
+              NoticeBanner(
+                message: outbox.failed.length == 1
+                    ? l10n.outboxFailedOne(
+                        outbox.failed.first.lastError ?? l10n.stateErrorGeneric,
+                      )
+                    : l10n.outboxFailedMany(outbox.failed.length),
+                icon: Icons.error_outline,
+                tone: NoticeTone.danger,
+                actionLabel: l10n.outboxDismiss,
+                onAction: () => outbox.failed.clear(),
+              ),
+            );
+          }
+
+          return withReview(
+            NoticeBanner(
+              message: outbox.isDraining
+                  ? l10n.outboxSending
+                  : l10n.outboxWaiting(outbox.pendingCount),
+              icon: outbox.isDraining
+                  ? Icons.sync
+                  : Icons.schedule_send_outlined,
+              actionLabel: outbox.isDraining ? null : l10n.outboxSendNow,
+              onAction: outbox.isDraining ? null : outbox.drain,
+            ),
           );
-        Widget withReview(Widget other) => review == null ? other : Column(children: [review, other]);
-        if (outbox.pendingCount == 0 && outbox.failed.isEmpty) {
-          return review ?? const SizedBox.shrink();
-        }
-
-        if (outbox.failed.isNotEmpty) {
-          return withReview(NoticeBanner(
-            message: outbox.failed.length == 1
-                ? l10n.outboxFailedOne(outbox.failed.first.lastError ?? l10n.stateErrorGeneric)
-                : l10n.outboxFailedMany(outbox.failed.length),
-            icon: Icons.error_outline,
-            tone: NoticeTone.danger,
-            actionLabel: l10n.outboxDismiss,
-            onAction: () => outbox.failed.clear(),
-          ));
-        }
-
-        return withReview(NoticeBanner(
-          message: outbox.isDraining ? l10n.outboxSending : l10n.outboxWaiting(outbox.pendingCount),
-          icon: outbox.isDraining ? Icons.sync : Icons.schedule_send_outlined,
-          actionLabel: outbox.isDraining ? null : l10n.outboxSendNow,
-          onAction: outbox.isDraining ? null : outbox.drain,
-        ));
-      },
-    ));
+        },
+      ),
+    );
   }
 
   void _review(BuildContext context, Services services) {
     final owner = services.session.profileCacheOwner;
     final epoch = services.api.credentialEpoch;
-    bool current() => owner != null && owner == services.session.profileCacheOwner &&
-        epoch == services.api.credentialEpoch && services.session.isValidated && services.api.hasSession;
+    bool current() =>
+        owner != null &&
+        owner == services.session.profileCacheOwner &&
+        epoch == services.api.credentialEpoch &&
+        services.session.isValidated &&
+        services.api.hasSession;
     if (!current()) return;
-    showModalBottomSheet<void>(context: context, isScrollControlled: true,
-      builder: (context) => StreamBuilder<void>(stream: services.api.credentialEpochChanges,
-        builder: (context, _) => ListenableBuilder(listenable: Listenable.merge([services.session,services.outbox]),
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (context) => StreamBuilder<void>(
+        stream: services.api.credentialEpochChanges,
+        builder: (context, _) => ListenableBuilder(
+          listenable: Listenable.merge([services.session, services.outbox]),
           builder: (context, _) {
             final l10n = L10n.of(context);
             if (!current()) {
-              return SafeArea(child: Padding(padding: const EdgeInsets.all(Space.x16),
-                child: Text(l10n.deleteAccountScreenSessionChanged)));
+              return SafeArea(
+                child: Padding(
+                  padding: const EdgeInsets.all(Space.x16),
+                  child: Text(l10n.deleteAccountScreenSessionChanged),
+                ),
+              );
             }
-            return SafeArea(child: ListView(shrinkWrap: true, padding: const EdgeInsets.all(Space.x16), children: [
-              Text(l10n.outboxPostReviewRequired),
-              for (final entry in services.outbox.reviewedPosts)
-                ListTile(title: Text(entry.body),
-                  subtitle: entry.lastError == null ? null : Text(entry.lastError!),
-                  trailing: Wrap(children: [TextButton(onPressed: () {
-                    if (!current()) return;
-                    final router = GoRouter.of(context);
-                    Navigator.of(context).pop();
-                    router.push(entry.communityId == null ? '/me' : '/c/${Uri.encodeComponent(entry.communityId!)}');
-                  }, child: Text(l10n.composerReviewPosts)),
-                  TextButton(onPressed: () async {
-                    if (!current()) return;
-                    final ok = await confirmDestructive(context, title: l10n.outboxDismiss,
-                        message: l10n.outboxPostReviewRequired, confirmLabel: l10n.outboxDismiss);
-                    if (!ok || !context.mounted || !current()) return;
-                    await services.outbox.discardReviewedPost(entry);
-                  }, child: Text(l10n.outboxDismiss))])),
-            ]));
+            return SafeArea(
+              child: ListView(
+                shrinkWrap: true,
+                padding: const EdgeInsets.all(Space.x16),
+                children: [
+                  Text(l10n.outboxPostReviewRequired),
+                  for (final entry in services.outbox.reviewedPosts)
+                    ListTile(
+                      title: Text(entry.body),
+                      subtitle: entry.lastError == null
+                          ? null
+                          : Text(entry.lastError!),
+                      trailing: Wrap(
+                        children: [
+                          TextButton(
+                            onPressed: () {
+                              if (!current()) return;
+                              final router = GoRouter.of(context);
+                              Navigator.of(context).pop();
+                              router.push(
+                                entry.communityId == null
+                                    ? '/me'
+                                    : '/c/${Uri.encodeComponent(entry.communityId!)}',
+                              );
+                            },
+                            child: Text(l10n.composerReviewPosts),
+                          ),
+                          TextButton(
+                            onPressed: () async {
+                              if (!current()) return;
+                              final ok = await confirmDestructive(
+                                context,
+                                title: l10n.outboxDismiss,
+                                message: l10n.outboxPostReviewRequired,
+                                confirmLabel: l10n.outboxDismiss,
+                              );
+                              if (!ok || !context.mounted || !current()) return;
+                              await services.outbox.discardReviewedPost(entry);
+                            },
+                            child: Text(l10n.outboxDismiss),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            );
           },
         ),
       ),
@@ -238,6 +296,10 @@ class _FeedListState extends State<_FeedList>
   Timer? _impressionTimer;
   final Set<String> _pending = {};
   int? _pendingConsent;
+  RankedHomeContinuation? _homeContinuation;
+  int? _homeWindowVersion;
+  final _homeIds = <String>{};
+  final _homeConsumedTokens = <String>{};
   String? _feedKind;
   int? _rankerVersion;
   FeedImpressionBatcher? _batcher;
@@ -308,7 +370,8 @@ class _FeedListState extends State<_FeedList>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final visible = TickerMode.valuesOf(context).enabled &&
+    final visible =
+        TickerMode.valuesOf(context).enabled &&
         (ModalRoute.isCurrentOf(context) ?? true);
     final changed = visible != _surfaceVisible;
     _surfaceVisible = visible;
@@ -330,7 +393,10 @@ class _FeedListState extends State<_FeedList>
       _batcher?.resume();
       if (_scopeRemountPending) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && _scopeRemountPending && _activeTab && _surfaceVisible) {
+          if (mounted &&
+              _scopeRemountPending &&
+              _activeTab &&
+              _surfaceVisible) {
             setState(() {});
           }
         });
@@ -368,6 +434,10 @@ class _FeedListState extends State<_FeedList>
       _generation++;
       _read++;
       _scopeRemountPending = true;
+      _homeContinuation = null;
+      _homeWindowVersion = null;
+      _homeIds.clear();
+      _homeConsumedTokens.clear();
       _listKey = GlobalKey<PagedListViewState<Post>>();
     });
   }
@@ -397,27 +467,67 @@ class _FeedListState extends State<_FeedList>
     if (!_current(owner, epoch, session, generation)) {
       throw StateError('Feed scope unavailable');
     }
+    final isHome = widget.kind == _FeedKind.home;
+    if (isHome && cursor != null && cursor is! HomeFeedCursor) {
+      throw const FormatException('Invalid Home continuation type');
+    }
+    final home = isHome
+        ? await _services.feed.homeWindow(
+            cursor: cursor as HomeFeedCursor?,
+            scopeCurrent: () =>
+                _current(owner, epoch, session, generation) && read == _read,
+          )
+        : null;
     final before = cursor is DateTime ? cursor : null;
-    final page = switch (widget.kind) {
-      _FeedKind.home => await _services.feed.home(before: before),
-      _FeedKind.following => await _services.feed.following(before: before),
-      _FeedKind.friends => await _services.feed.friends(before: before),
-      _FeedKind.communities => await _services.feed.communities(before: before),
-      _FeedKind.discover => await _services.feed.discover(before: before),
-    };
+    final page =
+        home?.page ??
+        switch (widget.kind) {
+          _FeedKind.home => throw StateError('Home page unavailable'),
+          _FeedKind.following => await _services.feed.following(before: before),
+          _FeedKind.friends => await _services.feed.friends(before: before),
+          _FeedKind.communities => await _services.feed.communities(
+            before: before,
+          ),
+          _FeedKind.discover => await _services.feed.discover(before: before),
+        };
     if (!_current(owner, epoch, session, generation) || read != _read) {
       throw StateError('Feed scope retired');
     }
-    if (before != null &&
-        (!page.metadataConfirmed || page.kind != _feedKind ||
+    if (home != null) {
+      final ranked = home.rankedContinuation;
+      if (cursor is RankedHomeCursor) {
+        final next = home.cursor;
+        if (ranked == null ||
+            page.rankingVersion != _homeWindowVersion ||
+            page.items.any((post) => _homeIds.contains(post.id)) ||
+            (next is RankedHomeCursor &&
+                _homeConsumedTokens.contains(next.token))) {
+          throw const FormatException('Inconsistent ranked Home continuation');
+        }
+        _homeConsumedTokens.add(cursor.token);
+      } else if (cursor == null) {
+        _homeIds.clear();
+        _homeConsumedTokens.clear();
+        _homeWindowVersion = ranked == null ? null : page.rankingVersion;
+      }
+      if (ranked != null) _homeIds.addAll(page.items.map((post) => post.id));
+      if (_homeContinuation != ranked) {
+        setState(() => _homeContinuation = ranked);
+      }
+    }
+    if (cursor != null &&
+        (!page.metadataConfirmed ||
+            page.kind != _feedKind ||
             page.rankingVersion != _rankerVersion)) {
       // Do not relabel earlier rows with a later page's metadata. Resume
       // measurements only after a new confirmed first-page cursor chain.
       _clearMeasurements();
-    } else if (before == null && !page.metadataConfirmed) {
+    } else if (cursor == null && !page.metadataConfirmed) {
       _clearMeasurements();
-    } else if (before == null && (_batcher == null ||
-        page.kind != _feedKind || page.rankingVersion != _rankerVersion)) {
+    } else if (cursor == null &&
+        (_batcher == null ||
+            page.kind != _feedKind ||
+            page.rankingVersion != _rankerVersion)) {
       _clearMeasurements();
       _feedKind = page.kind;
       _rankerVersion = page.rankingVersion;
@@ -432,7 +542,10 @@ class _FeedListState extends State<_FeedList>
       );
       _visibilityChanged();
     }
-    return PageResult(page.items, nextCursor: page.nextCursor);
+    return PageResult(
+      page.items,
+      nextCursor: home == null ? page.nextCursor : home.cursor,
+    );
   }
 
   /// Schedule only measured visible dwell, never merely fetched rows.
@@ -494,9 +607,17 @@ class _FeedListState extends State<_FeedList>
         return _load(cursor);
       },
       header: widget.showTray ? const StoryTray() : null,
-      emptyTitle: l10n.emptyFeedTitle,
+      emptyTitle: switch (_homeContinuation) {
+        RankedHomeContinuation.retainedLimit => l10n.feedHomeWindowLimitTitle,
+        RankedHomeContinuation.exhausted => l10n.feedHomeWindowEmptyTitle,
+        _ => l10n.emptyFeedTitle,
+      },
       emptyMessage: switch (widget.kind) {
-        _FeedKind.home => l10n.emptyFeedBody,
+        _FeedKind.home => switch (_homeContinuation) {
+          RankedHomeContinuation.retainedLimit => l10n.feedHomeWindowLimitBody,
+          RankedHomeContinuation.exhausted => l10n.feedHomeWindowEnd,
+          _ => l10n.emptyFeedBody,
+        },
         _FeedKind.following => l10n.feedFollowingEmpty,
         _FeedKind.friends => l10n.feedFriendsEmpty,
         _FeedKind.communities => l10n.feedCommunitiesEmpty,
@@ -512,7 +633,19 @@ class _FeedListState extends State<_FeedList>
               onPressed: () => context.push('/discover'),
               child: Text(l10n.navDiscover),
             ),
-      endLabel: l10n.feedCaughtUp,
+      endLabel: switch (_homeContinuation) {
+        RankedHomeContinuation.retainedLimit => l10n.feedHomeWindowLimitBody,
+        RankedHomeContinuation.exhausted => l10n.feedHomeWindowEnd,
+        _ => l10n.feedCaughtUp,
+      },
+      restartPageOnError: widget.kind == _FeedKind.home
+          ? (error) =>
+                _homeContinuation != null &&
+                error is ApiException &&
+                error.status == 400 &&
+                error.code == 'INVALID_CURSOR'
+          : null,
+      restartPageLabel: l10n.feedHomeReloadWindow,
       emptyContinuationLabel: l10n.ownListLoadMore,
       itemBuilder: (context, post, index) {
         if (!current()) return const SizedBox.shrink();
@@ -565,15 +698,34 @@ class FeedShortcuts extends StatelessWidget {
       decoration: BoxDecoration(
         border: Border(bottom: BorderSide(color: colors.border)),
       ),
-      padding: const EdgeInsets.symmetric(horizontal: Space.x12, vertical: Space.x8),
+      padding: const EdgeInsets.symmetric(
+        horizontal: Space.x12,
+        vertical: Space.x8,
+      ),
       child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
         child: Row(
           children: [
-            _Shortcut(icon: Icons.play_circle_outline, label: l10n.reelsTitle, route: '/reels'),
-            _Shortcut(icon: Icons.groups_outlined, label: l10n.communitiesTitle, route: '/communities'),
-            _Shortcut(icon: Icons.event_outlined, label: l10n.eventsTitle, route: '/events'),
-            _Shortcut(icon: Icons.flag_outlined, label: l10n.pagesTitle, route: '/pages'),
+            _Shortcut(
+              icon: Icons.play_circle_outline,
+              label: l10n.reelsTitle,
+              route: '/reels',
+            ),
+            _Shortcut(
+              icon: Icons.groups_outlined,
+              label: l10n.communitiesTitle,
+              route: '/communities',
+            ),
+            _Shortcut(
+              icon: Icons.event_outlined,
+              label: l10n.eventsTitle,
+              route: '/events',
+            ),
+            _Shortcut(
+              icon: Icons.flag_outlined,
+              label: l10n.pagesTitle,
+              route: '/pages',
+            ),
           ],
         ),
       ),
@@ -582,7 +734,11 @@ class FeedShortcuts extends StatelessWidget {
 }
 
 class _Shortcut extends StatelessWidget {
-  const _Shortcut({required this.icon, required this.label, required this.route});
+  const _Shortcut({
+    required this.icon,
+    required this.label,
+    required this.route,
+  });
 
   final IconData icon;
   final String label;

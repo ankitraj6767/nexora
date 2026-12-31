@@ -71,6 +71,26 @@ public interface TimelineEntryRepository
                 : findChronologicalAfter(userId, before, limit);
     }
 
+    /**
+     * Bounded scalar membership for the additive ranked HOME continuation. PostgreSQL supplies the
+     * exact timestamp and UUID tie ordering; the planner retains this order without re-sorting UUIDs.
+     */
+    @Query("""
+            SELECT new com.nexora.feed.infrastructure.RankedHomeSnapshotRow(e.postId, e.authorId, e.postCreatedAt)
+              FROM TimelineEntryEntity e
+             WHERE e.userId = :userId
+             ORDER BY e.postCreatedAt DESC, e.postId DESC
+            """)
+    List<RankedHomeSnapshotRow> rankedHomeSnapshot(@Param("userId") UUID userId, Limit limit);
+
+    /** Current rows from the caller's timeline, for ranking and projecting a bounded planned page. */
+    @Query("""
+            SELECT e FROM TimelineEntryEntity e
+             WHERE e.userId = :userId AND e.postId IN :postIds
+            """)
+    List<TimelineEntryEntity> currentRankedHomeRows(@Param("userId") UUID userId,
+                                                    @Param("postIds") Collection<UUID> postIds);
+
     /** Entries by specific authors, for the FOLLOWING and FRIENDS feeds. */
     @Query("""
             SELECT e FROM TimelineEntryEntity e

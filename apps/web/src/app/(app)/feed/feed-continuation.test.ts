@@ -17,25 +17,41 @@ function Composer() {
   return null;
 }
 
-function findComposer(node: ReactNode): { key: string | null; owner?: string } | null {
+function findComposer(
+  node: ReactNode,
+  includePage = false,
+): { key: string | null; owner?: string; homeFirstPage?: unknown } | null {
   if (Array.isArray(node)) {
     for (const child of node as ReactNode[]) {
-      const found = findComposer(child);
+      const found = findComposer(child, includePage);
       if (found) return found;
     }
     return null;
   }
-  if (!isValidElement<{ children?: ReactNode; draftOwner?: string }>(node)) return null;
-  if (node.type === Composer) return { key: node.key, owner: node.props.draftOwner };
-  return findComposer(node.props.children);
+  if (!isValidElement<{ children?: ReactNode; draftOwner?: string; homeFirstPage?: unknown }>(node))
+    return null;
+  if (node.type === Composer)
+    return {
+      key: node.key,
+      owner: node.props.draftOwner,
+      ...(includePage ? { homeFirstPage: node.props.homeFirstPage } : {}),
+    };
+  return findComposer(node.props.children, includePage);
 }
 const cursor = 'sealed+position/&=2';
 const before = 'current-position';
 const post = { id: 'fixture-public-post', body: 'An older visible post' };
 
-function compilePage(feed: unknown, error?: Error, viewer: ViewerFixture = null) {
+function compilePage(
+  feed: unknown,
+  error?: Error,
+  viewer: ViewerFixture = null,
+  meta: unknown = null,
+) {
   const requests: string[] = [];
   const links: LinkProps[] = [];
+  const metaOptions: unknown[] = [];
+  const feedOptions: unknown[] = [];
   const dependencies: Record<string, unknown> = {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
     'next/link': {
@@ -47,12 +63,16 @@ function compilePage(feed: unknown, error?: Error, viewer: ViewerFixture = null)
     },
     '@/lib/api': {
       ApiError,
-      api: (path: string) => {
-        if (path === '/api/v1/meta/config') return Promise.resolve(null);
+      api: (path: string, options?: unknown) => {
+        if (path === '/api/v1/meta/config') {
+          metaOptions.push(options);
+          return Promise.resolve(meta);
+        }
         if (!path.startsWith('/api/v1/feed')) {
           return Promise.reject(new Error('Unexpected call: ' + path));
         }
         requests.push(path);
+        feedOptions.push(options);
         if (error) return Promise.reject(error);
         return Promise.resolve(feed);
       },
@@ -87,19 +107,23 @@ function compilePage(feed: unknown, error?: Error, viewer: ViewerFixture = null)
     if (!(specifier in dependencies)) throw new Error('Unexpected dependency: ' + specifier);
     return dependencies[specifier];
   });
-  return { ...compiled, requests, links };
+  return { ...compiled, requests, links, metaOptions, feedOptions };
 }
 
 async function render(
   feed: unknown,
-  params: { tab?: string; before?: string } = {},
+  params: { tab?: string | string[]; before?: string; cursor?: string | string[] } = {},
   error?: Error,
+  meta: unknown = null,
 ) {
-  const page = compilePage(feed, error);
+  const page = compilePage(feed, error, null, meta);
   const html = renderToStaticMarkup(await page.default({ searchParams: Promise.resolve(params) }));
   return {
     html,
     requests: page.requests,
+    metaOptions: page.metaOptions,
+    feedOptions: page.feedOptions,
+    restartLinks: page.links.filter((link) => link.children === en.feed.rankedRestart),
     older: page.links.filter((link) => link.children === en.common.showOlder),
     retryLinks: page.links.filter((link) => link.children === en.common.retry),
   };
@@ -195,4 +219,190 @@ it('does not retain the owner composer instance or accept an owner value when th
   const page = compilePage({ items: [], nextCursor: null }, undefined, { kind: 'anonymous' });
   const unknown = await page.default({ searchParams: Promise.resolve({}) });
   expect(findComposer(unknown)).toEqual({ key: 'unknown-viewer', owner: undefined });
+});
+
+const rankedCursor = 'A'.repeat(43);
+const rankedNext = 'B'.repeat(43);
+const optIn = { capabilities: { rankedHomeContinuation: true } };
+const optOut = { capabilities: { rankedHomeContinuation: false } };
+const ranked = (items: unknown[], nextCursor: string | null, continuation: string) => ({
+  kind: 'HOME',
+  items,
+  nextCursor,
+  followedSharePercent: 0,
+  rankingVersion: 1,
+  continuation,
+});
+
+it.each([null, {}, optOut, { capabilities: { rankedHomeContinuation: 'true' } }])(
+  'legacy first page for absent/false/nonboolean capability %j',
+  async (meta) => {
+    const result = await render({ items: [], nextCursor: cursor }, {}, undefined, meta);
+    expect(result.requests).toEqual(['/api/v1/feed?limit=20']);
+    expect(result.older[0]?.href).toBe(
+      '/feed?' + new URLSearchParams({ before: cursor }).toString(),
+    );
+    expect(result.metaOptions).toEqual([{ cache: 'no-store' }]);
+  },
+);
+
+it('explicit true selects stable HOME first with exact empty continuation, no automatic second read', async () => {
+  const result = await render(ranked([], rankedNext, 'MORE'), {}, undefined, optIn);
+  expect(result.requests).toEqual(['/api/v1/feed/home/page?limit=20']);
+  expect(result.feedOptions).toEqual([{ expectedStatus: 200, rejectRedirect: true }]);
+  expect(result.older).toEqual([
+    { children: en.common.showOlder, href: '/feed?cursor=' + rankedNext, prefetch: false },
+  ]);
+  expect(result.html).toContain(en.feed.emptyPage);
+  expect(result.html).not.toContain(en.feed.emptyHome);
+  expect(result.html).not.toContain(en.feed.caughtUp);
+});
+
+it.each([optIn, optOut, null])(
+  'ongoing stable HOME never falls back under capability change %j',
+  async (meta) => {
+    const result = await render(
+      ranked([post], rankedNext, 'MORE'),
+      { cursor: rankedCursor },
+      undefined,
+      meta,
+    );
+    expect(result.requests).toEqual(['/api/v1/feed/home/page?limit=20&cursor=' + rankedCursor]);
+    expect(result.older[0]?.href).toBe('/feed?cursor=' + rankedNext);
+    expect(result.html).toContain(post.body);
+  },
+);
+
+it('opt-in leaves legacy bookmarked before and every other tab on timestamp native paths', async () => {
+  const legacy = await render({ items: [], nextCursor: cursor }, { before }, undefined, optIn);
+  expect(legacy.requests).toEqual(['/api/v1/feed?limit=20&before=' + before]);
+  expect(legacy.older[0]?.href).toBe('/feed?' + new URLSearchParams({ before: cursor }).toString());
+  for (const tab of ['following', 'friends', 'communities', 'discover']) {
+    const page = await render({ items: [], nextCursor: cursor }, { tab, before }, undefined, optIn);
+    expect(page.requests).toEqual(['/api/v1/feed/' + tab + '?limit=20&before=' + before]);
+  }
+});
+
+it.each([
+  { cursor: '   ' },
+  { cursor: '' },
+  { cursor: [rankedCursor, rankedNext] },
+  { cursor: rankedCursor, before },
+  { cursor: rankedCursor, tab: 'following' },
+  { cursor: rankedCursor, tab: ['home', 'home'] },
+])('rejects malformed/mixed mode %j without any feed request', async (params) => {
+  const result = await render(null, params, undefined, optIn);
+  expect(result.requests).toEqual([]);
+  expect(result.restartLinks).toHaveLength(1);
+  expect(result.older).toEqual([]);
+  expect(result.html).toContain(en.feed.rankedReview);
+});
+
+it.each(['EXHAUSTED', 'RETAINED_LIMIT'])(
+  'renders only the exact native terminal semantics %s',
+  async (continuation) => {
+    const page = await render(
+      ranked([post], null, continuation),
+      { cursor: rankedCursor },
+      undefined,
+      optIn,
+    );
+    expect(page.older).toEqual([]);
+    if (continuation === 'RETAINED_LIMIT') {
+      expect(page.html).toContain(en.feed.rankedRetainedLimit);
+      expect(page.html).not.toContain(en.feed.caughtUp);
+      expect(page.restartLinks[0]?.href).toBe('/feed');
+    } else {
+      expect(page.html).toContain(en.feed.caughtUp);
+      expect(page.html).not.toContain(en.feed.rankedRetainedLimit);
+    }
+  },
+);
+it('empty retained terminal remains explicitly bounded, never empty HOME or caught-up', async () => {
+  const page = await render(ranked([], null, 'RETAINED_LIMIT'), {}, undefined, optIn);
+  expect(page.html).toContain(en.feed.rankedRetainedLimit);
+  expect(page.html).not.toContain(en.feed.emptyHome);
+  expect(page.html).not.toContain(en.feed.caughtUp);
+});
+it.each([
+  ranked([], rankedCursor, 'MORE'),
+  ranked([], null, 'MORE'),
+  ranked([], rankedNext, 'EXHAUSTED'),
+  ranked([], null, 'UNKNOWN'),
+  { ...ranked([], rankedNext, 'MORE'), kind: 'FOLLOWING' },
+  { ...ranked([], rankedNext, 'MORE'), rankingVersion: -1 },
+  ranked([post, post], rankedNext, 'MORE'),
+])(
+  'invalid native ranked envelope stays explicit review, never fallback or terminal %j',
+  async (response) => {
+    const result = await render(response, { cursor: rankedCursor }, undefined, optIn);
+    expect(result.requests).toEqual(['/api/v1/feed/home/page?limit=20&cursor=' + rankedCursor]);
+    expect(result.restartLinks[0]?.href).toBe('/feed');
+    expect(result.older).toEqual([]);
+    expect(result.html).not.toContain(en.feed.caughtUp);
+  },
+);
+it('invalid native token gets explicit first page restart', async () => {
+  const invalid = new ApiError(
+    400,
+    { error: { code: 'INVALID_CURSOR', message: 'Invalid cursor' } },
+    'Fixture error',
+  );
+  const result = await render(null, { cursor: rankedCursor }, invalid, optIn);
+  expect(result.requests).toHaveLength(1);
+  expect(result.restartLinks[0]?.href).toBe('/feed');
+});
+it.each([
+  [503, 'DEPENDENCY_UNAVAILABLE'],
+  [429, 'RATE_LIMITED'],
+  [404, 'NOT_FOUND'],
+] as const)(
+  'stable endpoint error %s preserves exact current route for manual read retry, no old fallback',
+  async (status, code) => {
+    const err = new ApiError(status, { error: { code, message: 'Unavailable' } }, 'Fixture error');
+    const result = await render(null, { cursor: rankedCursor }, err, optOut);
+    expect(result.requests).toEqual(['/api/v1/feed/home/page?limit=20&cursor=' + rankedCursor]);
+    expect(result.restartLinks).toEqual([]);
+    expect(result.html).toContain('<button type="button">' + en.common.retry + '</button>');
+    expect(result.older).toEqual([]);
+  },
+);
+
+it('first stable HOME retains exact own composer attribution but opaque continuation does not', async () => {
+  const viewer = { kind: 'signed-in', me: { userId: 'fixture-owner' } } as const;
+  const native = compilePage(ranked([post], rankedNext, 'MORE'), undefined, viewer, optIn);
+  const first = await native.default({ searchParams: Promise.resolve({}) });
+  const later = await native.default({ searchParams: Promise.resolve({ cursor: rankedCursor }) });
+  expect(findComposer(first, true)).toEqual({
+    key: 'owner:fixture-owner',
+    owner: 'fixture-owner',
+    homeFirstPage: { viewerId: 'fixture-owner', ids: [post.id] },
+  });
+  expect(findComposer(later, true)).toEqual({
+    key: 'owner:fixture-owner',
+    owner: 'fixture-owner',
+    homeFirstPage: null,
+  });
+});
+
+it('transports future exact opaque cursors with reserved characters unchanged through URLSearchParams', async () => {
+  const current = 'future+token/&=? #';
+  const future = 'opaque+/&=next? #';
+  const result = await render(
+    ranked([post], future, 'MORE'),
+    { cursor: current },
+    undefined,
+    optOut,
+  );
+  expect(result.requests).toEqual([
+    '/api/v1/feed/home/page?' + new URLSearchParams({ limit: '20', cursor: current }).toString(),
+  ]);
+  expect(result.older).toEqual([
+    {
+      children: en.common.showOlder,
+      href: '/feed?' + new URLSearchParams({ cursor: future }).toString(),
+      prefetch: false,
+    },
+  ]);
+  expect(result.restartLinks).toEqual([]);
 });
