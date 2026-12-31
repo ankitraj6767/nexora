@@ -38,17 +38,22 @@ const code = ts.transpileModule(readFileSync(new URL('./ReelCard.tsx', import.me
   },
 }).outputText;
 
-function render(viewerId?: string, hashtags: string[] = []) {
+function render(viewerId?: string, hashtags: string[] = [], viewerBookmarked = false) {
   const reports: unknown[] = [],
     links: unknown[] = [],
-    spans: unknown[] = [];
+    spans: unknown[] = [],
+    saves: unknown[] = [];
   function linkMarker() {
     return null;
   }
   function reportMarker() {
     return null;
   }
-  const jsx = (type: unknown, props: unknown) => {
+  function saveMarker() {
+    return null;
+  }
+  const jsx = (type: unknown, props: unknown, key?: string) => {
+    if (type === saveMarker) saves.push({ props, key });
     if (type === reportMarker) reports.push(props);
     if (type === linkMarker) links.push(props);
     if (type === 'span') spans.push(props);
@@ -64,6 +69,7 @@ function render(viewerId?: string, hashtags: string[] = []) {
     'next/link': { default: linkMarker },
     '@/lib/hashtags': { normaliseTag, tagPath },
     './ReelComments': {},
+    '@/app/(public)/p/[postId]/SaveButton': { SaveButton: saveMarker },
     '@/lib/format': { compactCount: String, relativeTime: String },
     '../Avatar': {},
     '../ReportDialog': { ReportDialog: reportMarker },
@@ -81,8 +87,12 @@ function render(viewerId?: string, hashtags: string[] = []) {
     if (!(key in deps)) throw Error('Unexpected reel fixture dependency ' + key);
     return deps[key];
   });
-  exports.ReelCard({ video: { ...fixture, hashtags }, viewerId, reportOptions: [reason] });
-  return { reports, links, spans };
+  exports.ReelCard({
+    video: { ...fixture, hashtags, viewerBookmarked },
+    viewerId,
+    reportOptions: [reason],
+  });
+  return { reports, links, spans, saves };
 }
 
 it('offers current non-own viewers exact visible reel ID (not companion post ID), and never own or unidentified viewers', () => {
@@ -122,4 +132,20 @@ it('native canonical reel hashtags link to the same existing route, including at
   ).toHaveLength(2);
   for (const tag of ['2026', 'bad tag', 'Cycling'])
     expect(spans).toContainEqual(expect.objectContaining({ children: ['#', tag] }));
+});
+
+it('reuses the existing bookmark control on the authorized companion post with the exact viewer projection', () => {
+  for (const [owner, initialSaved] of [
+    [viewer, false],
+    [viewer, true],
+    [author, true],
+  ] as const) {
+    expect(render(owner, [], initialSaved).saves).toEqual([
+      {
+        props: { postId: post, viewerId: owner, initialSaved },
+        key: `${owner}:${post}`,
+      },
+    ]);
+  }
+  expect(render(undefined, [], true).saves).toEqual([]);
 });

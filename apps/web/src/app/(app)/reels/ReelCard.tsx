@@ -5,6 +5,7 @@ import type { CommentGifConfig } from '@/lib/types';
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ReelComments } from './ReelComments';
+import { SaveButton } from '@/app/(public)/p/[postId]/SaveButton';
 import type { ReasonOption, ShortVideoView } from '@/lib/types';
 import { compactCount, relativeTime } from '@/lib/format';
 import { Avatar } from '../Avatar';
@@ -158,6 +159,14 @@ export function ReelCard({
           >
             {t('reels.commentsButton', { n: compactCount(video.commentCount) })}
           </button>
+          {viewerId ? (
+            <SaveButton
+              key={`${viewerId}:${video.postId}`}
+              postId={video.postId}
+              viewerId={viewerId}
+              initialSaved={video.viewerBookmarked}
+            />
+          ) : null}
           {viewerId && viewerId === video.authorId ? (
             <Link href={`/reels/${video.id}/edit`} className="nx-btn-ghost ms-auto px-12">
               {t('reels.edit')}
