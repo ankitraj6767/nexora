@@ -2756,6 +2756,11 @@
     "send": "Send appeal"
   },
   "communities": {
+    "mineCursorInvalid": "This page of your communities is no longer valid. Open the latest page.",
+    "mineDenied": "Your communities are unavailable.",
+    "minePageEmpty": "No joined communities are shown on this page.",
+    "mineLatest": "Back to your latest communities",
+    "mineMore": "More of your communities",
     "pendingPosts": {
       "title": "Your pending community posts",
       "lead": "Your recent community posts that are still waiting for review. This list does not show decisions.",
@@ -2783,7 +2788,6 @@
     "yours": "Your communities",
     "mineUnavailable": "We could not load your communities. This is not an empty list.",
     "mineEmpty": "There are no communities in your current list.",
-    "mineCapped": "Showing {count}. Paging through your memberships is not built yet.",
     "inCategory": "Communities in {category}",
     "discover": "Discover",
     "loadError": "We could not load communities just now.",

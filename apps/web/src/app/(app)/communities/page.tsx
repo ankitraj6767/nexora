@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import type { CommunityView, Page } from '@/lib/types';
 import { getT } from '@/i18n/server';
 import { readCommunityInviteCount } from './community-invite-count';
@@ -22,10 +22,10 @@ export async function generateMetadata(): Promise<Metadata> {
  * score does not have. So search shows one bounded set and says so, rather than offering a "more" button that
  * cannot work.
  *
- * <h2>`/communities/mine` is a single page, permanently</h2>
- * It returns a `Page` but its `nextCursor` is always null — the service decodes the cursor only to validate it.
- * So this must not become an infinite scroller; it is at most `limit` memberships. Stated here because the type
- * says otherwise and a future reader would reasonably assume paging works.
+ * <h2>Own memberships and discovery have independent native positions</h2>
+ * The signed own-membership cursor is never passed to discovery, and vice versa. A short or empty own
+ * page is not the end while the native continuation exists. The caller's own authorized role projection
+ * is carried intact, including private communities.
  *
  * <h2>Discovery excludes private communities in SQL</h2>
  * Not filtered afterwards, so a page cannot come back silently short for that reason. It *can* still be short
@@ -34,13 +34,78 @@ export async function generateMetadata(): Promise<Metadata> {
  */
 
 const PAGE_SIZE = 20;
+type MineResult =
+  | { kind: 'ok'; page: Page<CommunityView> }
+  | { kind: 'invalid' | 'denied' | 'unavailable' };
+type MinePosition = string | string[] | undefined;
+function opaqueMineCursor(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+function directoryHref(cursor?: string, category?: string, mineCursor?: MinePosition): string {
+  const parts: string[] = [];
+  if (cursor) parts.push(`cursor=${encodeURIComponent(cursor)}`);
+  if (category) parts.push(`category=${encodeURIComponent(category)}`);
+  if (mineCursor !== undefined) {
+    for (const value of Array.isArray(mineCursor) ? mineCursor : [mineCursor])
+      parts.push(`mineCursor=${encodeURIComponent(value)}`);
+  }
+  return `/communities${parts.length ? '?' + parts.join('&') : ''}`;
+}
+async function loadMine(position: MinePosition): Promise<MineResult> {
+  if (position !== undefined && !opaqueMineCursor(position)) return { kind: 'invalid' };
+  const query = new URLSearchParams({ limit: String(PAGE_SIZE) });
+  if (position !== undefined) query.set('cursor', position);
+  try {
+    const page = await api<Page<CommunityView>>(`/api/v1/communities/mine?${query}`, {
+      expectedStatus: 200,
+      cache: 'no-store',
+      rejectRedirect: true,
+    });
+    if (
+      !Array.isArray(page?.items) ||
+      page.items.length > PAGE_SIZE ||
+      page.totalCount !== null ||
+      (page.nextCursor !== null &&
+        (!opaqueMineCursor(page.nextCursor) || page.nextCursor === position))
+    )
+      return { kind: 'unavailable' };
+    const seen = new Set<string>();
+    for (const row of page.items) {
+      if (
+        !row ||
+        typeof row.id !== 'string' ||
+        !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(row.id) ||
+        seen.has(row.id) ||
+        typeof row.name !== 'string' ||
+        !row.name.trim() ||
+        typeof row.slug !== 'string' ||
+        !row.slug.trim() ||
+        !['MEMBER', 'MODERATOR', 'OWNER'].includes(row.viewerRole ?? '')
+      )
+        return { kind: 'unavailable' };
+      seen.add(row.id);
+    }
+    return { kind: 'ok', page };
+  } catch (error) {
+    if (error instanceof ApiError) {
+      if (error.status === 400 && error.code === 'INVALID_CURSOR') return { kind: 'invalid' };
+      if ([401, 403, 404].includes(error.status)) return { kind: 'denied' };
+    }
+    return { kind: 'unavailable' };
+  }
+}
 
 export default async function CommunitiesPage({
   searchParams,
 }: {
-  searchParams: Promise<{ q?: string; cursor?: string; category?: string }>;
+  searchParams: Promise<{
+    q?: string;
+    cursor?: string;
+    category?: string;
+    mineCursor?: string | string[];
+  }>;
 }) {
-  const { q, cursor, category } = await searchParams;
+  const { q, cursor, category, mineCursor } = await searchParams;
   const query = (q ?? '').trim();
   const t = await getT();
 
@@ -112,7 +177,7 @@ export default async function CommunitiesPage({
     ),
     // "Mine" and the invitation count are both allowed to fail alone: neither is the page, and a broken badge
     // must not take down discovery.
-    api<Page<CommunityView>>(`/api/v1/communities/mine?limit=${PAGE_SIZE}`).catch(() => null),
+    loadMine(mineCursor),
     readCommunityInviteCount(),
   ]);
 
@@ -129,33 +194,68 @@ export default async function CommunitiesPage({
         <h2 id="mine-heading" className="text-base font-semibold text-text">
           {t('communities.yours')}
         </h2>
-        {!mine ? (
+        {mine.kind !== 'ok' ? (
           <div role="alert" className="nx-card p-16">
-            <p>{t('communities.mineUnavailable')}</p>
-            <a href="/communities#mine-heading" className="nx-btn-secondary mt-8">
-              {t('common.retry')}
-            </a>
+            <p>
+              {t(
+                mine.kind === 'invalid'
+                  ? 'communities.mineCursorInvalid'
+                  : mine.kind === 'denied'
+                    ? 'communities.mineDenied'
+                    : 'communities.mineUnavailable',
+              )}
+            </p>
+            {mine.kind !== 'denied' ? (
+              <a
+                href={directoryHref(
+                  cursor,
+                  category,
+                  mine.kind === 'invalid' ? undefined : mineCursor,
+                )}
+                className="nx-btn-secondary mt-8"
+              >
+                {t(mine.kind === 'invalid' ? 'communities.mineLatest' : 'common.retry')}
+              </a>
+            ) : null}
           </div>
-        ) : mine.items.length === 0 ? (
-          <p className="nx-card p-16 text-sm text-text-muted">{t('communities.mineEmpty')}</p>
         ) : (
           <>
-            <ul className="nx-card divide-y divide-border">
-              {mine.items.map((community) => (
-                <li key={community.id}>
-                  <CommunityCard community={community} />
-                </li>
-              ))}
-            </ul>
-            {/*
-            No pagination control. `mine.nextCursor` is always null server-side, so a "more" link would render
-            once and never work. If somebody is in more than 20 communities this list is genuinely incomplete,
-            and saying so is better than a dead button.
-          */}
-            {mine.items.length >= PAGE_SIZE ? (
-              <p className="text-xs text-text-subtle">
-                {t('communities.mineCapped', { count: PAGE_SIZE })}
+            {mine.page.items.length === 0 ? (
+              <p className="nx-card p-16 text-sm text-text-muted">
+                {t(
+                  mine.page.nextCursor || mineCursor !== undefined
+                    ? 'communities.minePageEmpty'
+                    : 'communities.mineEmpty',
+                )}
               </p>
+            ) : (
+              <ul className="nx-card divide-y divide-border">
+                {mine.page.items.map((community) => (
+                  <li key={community.id}>
+                    <CommunityCard community={community} />
+                  </li>
+                ))}
+              </ul>
+            )}
+            {mineCursor !== undefined || mine.page.nextCursor ? (
+              <nav
+                aria-label={t('communities.yours')}
+                className="flex flex-wrap justify-center gap-8"
+              >
+                {mineCursor !== undefined ? (
+                  <a href={directoryHref(cursor, category)} className="nx-btn-secondary">
+                    {t('communities.mineLatest')}
+                  </a>
+                ) : null}
+                {mine.page.nextCursor ? (
+                  <a
+                    href={directoryHref(cursor, category, mine.page.nextCursor)}
+                    className="nx-btn-secondary"
+                  >
+                    {t('communities.mineMore')}
+                  </a>
+                ) : null}
+              </nav>
             ) : null}
           </>
         )}
@@ -171,7 +271,11 @@ export default async function CommunitiesPage({
         {!discover.ok ? (
           <div role="alert" className="nx-card p-24 text-center">
             <p className="text-sm text-text">{t('communities.loadError')}</p>
-            <Link href="/communities" className="nx-btn-secondary mt-16">
+            <Link
+              href={directoryHref(undefined, category, mineCursor)}
+              prefetch={false}
+              className="nx-btn-secondary mt-16"
+            >
               {t('common.retry')}
             </Link>
           </div>
@@ -184,7 +288,11 @@ export default async function CommunitiesPage({
               {cursor ? t('communities.endReached') : t('communities.beFirst')}
             </p>
             {cursor ? (
-              <Link href="/communities" className="nx-btn-secondary mt-16">
+              <Link
+                href={directoryHref(undefined, category, mineCursor)}
+                prefetch={false}
+                className="nx-btn-secondary mt-16"
+              >
                 {t('communities.backToTop')}
               </Link>
             ) : (
@@ -213,9 +321,8 @@ export default async function CommunitiesPage({
             {discover.page.nextCursor ? (
               <nav aria-label={t('communities.pagination')} className="flex justify-center">
                 <Link
-                  href={`/communities?cursor=${encodeURIComponent(discover.page.nextCursor)}${
-                    category ? `&category=${encodeURIComponent(category)}` : ''
-                  }`}
+                  href={directoryHref(discover.page.nextCursor, category, mineCursor)}
+                  prefetch={false}
                   className="nx-btn-secondary"
                 >
                   {t('communities.more')}

@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { compileFunction } from 'node:vm';
 import ts from 'typescript';
 import { expect, it } from 'vitest';
+import { ApiError } from '@/lib/api';
 
 type Route = typeof import('./page').default;
 const code = ts.transpileModule(readFileSync(new URL('./page.tsx', import.meta.url), 'utf8'), {
@@ -20,6 +21,7 @@ async function render(own: unknown) {
     },
     'next/link': {},
     '@/lib/api': {
+      ApiError,
       api: (path: string) => {
         if (path === '/api/v1/communities?limit=20')
           return Promise.resolve({ items: [], nextCursor: null });
@@ -50,7 +52,7 @@ it('own review anchor remains available and never disguises unavailable own read
   expect(unavailable).toContain('mine-heading');
   expect(unavailable).toContain('communities.mineUnavailable');
   expect(unavailable).not.toContain('communities.mineEmpty');
-  const empty = await render({ items: [], nextCursor: null });
+  const empty = await render({ items: [], nextCursor: null, totalCount: null });
   expect(empty).toContain('mine-heading');
   expect(empty).toContain('communities.mineEmpty');
   expect(empty).not.toContain('communities.mineUnavailable');
