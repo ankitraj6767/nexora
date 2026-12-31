@@ -37,7 +37,8 @@ class _CommunityInvitesScreenState extends State<CommunityInvitesScreen> {
   int _loadSequence = 0;
   StreamSubscription<void>? _credentials;
 
-  bool get _ownsScope => _scopeOwner != null &&
+  bool get _ownsScope =>
+      _scopeOwner != null &&
       _scopeOwner == _services.session.profileCacheOwner &&
       _scopeSession == _services.api.sessionGeneration;
 
@@ -69,7 +70,9 @@ class _CommunityInvitesScreenState extends State<CommunityInvitesScreen> {
     _scopeOwner = _services.session.profileCacheOwner;
     _scopeSession = _services.api.sessionGeneration;
     _services.session.addListener(_syncScope);
-    _credentials = _services.api.credentialEpochChanges.listen((_) => _syncScope());
+    _credentials = _services.api.credentialEpochChanges.listen(
+      (_) => _syncScope(),
+    );
     _load();
   }
 
@@ -115,10 +118,16 @@ class _CommunityInvitesScreenState extends State<CommunityInvitesScreen> {
     }
   }
 
-  Future<void> _act(String key, Future<void> Function() action, String success, {
-    required String? owner, required int session, bool invitationDecision = false,
+  Future<void> _act(
+    String key,
+    Future<void> Function() action,
+    String success, {
+    required String? owner,
+    required int session,
+    bool invitationDecision = false,
   }) async {
-    if (!_ownsRow(owner, session) || _busy.contains(key) ||
+    if (!_ownsRow(owner, session) ||
+        _busy.contains(key) ||
         (invitationDecision && !_invites.any((row) => row.inviteId == key))) {
       return;
     }
@@ -133,13 +142,19 @@ class _CommunityInvitesScreenState extends State<CommunityInvitesScreen> {
       // Opposing decisions or a lost/unconfirmed response never imply success.
       // Refresh only the caller's own invitation tray; do not replay a POST
       // or probe a private community target.
-      if (invitationDecision && error is ApiException &&
-          (error.status == 409 || error.status == 404 || error.isNetwork ||
-              error.code == 'UNCONFIRMED' || error.status >= 500)) {
+      if (invitationDecision &&
+          error is ApiException &&
+          (error.status == 409 ||
+              error.status == 404 ||
+              error.isNetwork ||
+              error.code == 'UNCONFIRMED' ||
+              error.status >= 500)) {
         await _load();
         if (!_ownsRow(owner, session)) return;
       }
-      if (mounted && _ownsRow(owner, session)) showMessage(context, describeError(error), isError: true);
+      if (mounted && _ownsRow(owner, session)) {
+        showMessage(context, describeError(error), isError: true);
+      }
     } finally {
       if (_ownsRow(owner, session)) setState(() => _busy.remove(key));
     }
@@ -152,158 +167,207 @@ class _CommunityInvitesScreenState extends State<CommunityInvitesScreen> {
     final services = _services;
     final owner = _scopeOwner;
     final session = _scopeSession;
-    final isEmpty = _invites.isEmpty && _requests.isEmpty && _requestsError == null;
+    final isEmpty =
+        _invites.isEmpty && _requests.isEmpty && _requestsError == null;
 
     return Scaffold(
       appBar: AppBar(title: Text(l10n.communitiesInvitations)),
       body: !_ownsScope || _loading
           ? const LoadingState()
           : _error != null
-              ? ErrorStateView(error: _error!, onRetry: _load)
-              : isEmpty
-                  ? EmptyStateView(
-                      title: l10n.communityInvitesEmptyTitle,
-                      message: l10n.communityInvitesEmptyBody,
-                      icon: Icons.mail_outline,
-                    )
-                  : RefreshIndicator(
-                      onRefresh: _load,
-                      child: ListView(
-                        children: [
-                          if (_invites.isNotEmpty)
-                            SettingsSection(
-                              title: l10n.communitiesInvitations,
-                              children: [
-                                for (final invite in _invites)
-                                  ListTile(
-                                    onTap: invite.mayOpenPreview ? () {
+          ? ErrorStateView(error: _error!, onRetry: _load)
+          : isEmpty
+          ? EmptyStateView(
+              title: l10n.communityInvitesEmptyTitle,
+              message: l10n.communityInvitesEmptyBody,
+              icon: Icons.mail_outline,
+            )
+          : RefreshIndicator(
+              onRefresh: _load,
+              child: ListView(
+                children: [
+                  if (_invites.isNotEmpty)
+                    SettingsSection(
+                      title: l10n.communitiesInvitations,
+                      children: [
+                        for (final invite in _invites)
+                          Material(
+                            type: MaterialType.transparency,
+                            child: ListTile(
+                              onTap: invite.mayOpenPreview
+                                  ? () {
                                       if (_ownsRow(owner, session)) {
-                                        context.push('/c/${Uri.encodeComponent(invite.communityId)}');
+                                        context.push(
+                                          '/c/${Uri.encodeComponent(invite.communityId)}',
+                                        );
                                       }
-                                    } : null,
-                                    leading: Container(
-                                      width: 40,
-                                      height: 40,
-                                      alignment: Alignment.center,
-                                      decoration: BoxDecoration(
-                                        color: colors.surfaceSunken,
-                                        borderRadius: BorderRadius.circular(Radii.md),
-                                      ),
-                                      child: Icon(Icons.groups_outlined,
-                                          size: 19, color: colors.textMuted),
-                                    ),
-                                    title: Text(
-                                      invite.communityName,
-                                      style: const TextStyle(
-                                          fontSize: 14, fontWeight: FontWeight.w600),
-                                    ),
-                                    subtitle: Text(
-                                      [
-                                        if (invite.inviterHandle != null)
-                                          l10n.communityInvitesInvitedBy('@${invite.inviterHandle}'),
-                                        l10n.communityListMemberCount(invite.communityMemberCount, compactCount(invite.communityMemberCount)),
-                                        switch (invite.communityVisibility) {
-                                          'PRIVATE' => l10n.communitySettingsVisibilityPrivate,
-                                          'RESTRICTED' => l10n.communitySettingsVisibilityRestricted,
-                                          _ => l10n.communitySettingsVisibilityPublic,
-                                        },
-                                        relativeTime(invite.createdAt),
-                                      ].where((part) => part.isNotEmpty).join(' · '),
-                                      style: TextStyle(color: colors.textMuted, fontSize: 12),
-                                    ),
-                                    trailing: _busy.contains(invite.inviteId)
-                                        ? const SizedBox(
-                                            width: 18,
-                                            height: 18,
-                                            child: CircularProgressIndicator(strokeWidth: 2))
-                                        : Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              FilledButton(
-                                                onPressed: () => _act(
-                                                  invite.inviteId,
-                                                  () => services.communities
-                                                      .acceptInvite(invite.inviteId),
-                                                  l10n.communityInvitesJoined,
-                                                  owner: owner, session: session, invitationDecision: true,
-                                                ),
-                                                style: FilledButton.styleFrom(
-                                                  minimumSize: const Size(0, 32),
-                                                  padding: const EdgeInsets.symmetric(
-                                                      horizontal: Space.x12),
-                                                  textStyle: const TextStyle(fontSize: 13),
-                                                ),
-                                                child: Text(l10n.actionJoin),
-                                              ),
-                                              IconButton(
-                                                onPressed: () async {
-                                                  final ok = await confirmDestructive(
-                                                    context,
-                                                    title: l10n.communityInvitesDeclineTitle,
-                                                    message: l10n.communityInvitesDeclineBody,
-                                                    confirmLabel: l10n.requestsDecline,
-                                                    cancelLabel: l10n.actionCancel,
-                                                  );
-                                                  if (!ok || !_ownsRow(owner, session)) return;
-                                                  await _act(
-                                                    invite.inviteId,
-                                                    () => services.communities
-                                                        .declineInvite(invite.inviteId),
-                                                    l10n.communityInvitesDeclined,
-                                                    owner: owner, session: session, invitationDecision: true,
-                                                  );
-                                                },
-                                                icon: const Icon(Icons.close),
-                                                iconSize: 18,
-                                                tooltip: l10n.requestsDecline,
-                                              ),
-                                            ],
-                                          ),
-                                  ),
-                              ],
-                            ),
-                          if (_requestsError != null)
-                            SettingsSection(
-                              title: l10n.communityInvitesYourRequests,
-                              children: [
-                                NoticeBanner(
-                                  message: describeError(_requestsError!),
-                                  onAction: _load,
-                                  actionLabel: l10n.actionRetry,
+                                    }
+                                  : null,
+                              leading: Container(
+                                width: 40,
+                                height: 40,
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  color: colors.surfaceSunken,
+                                  borderRadius: BorderRadius.circular(Radii.md),
                                 ),
-                              ],
-                            ),
-                          if (_requests.isNotEmpty)
-                            SettingsSection(
-                              title: l10n.communityInvitesYourRequests,
-                              children: [
-                                for (final request in _requests)
-                                  ListTile(
-                                    title: Text(
-                                      request.communityName ?? l10n.communityInvitesUnnamed,
-                                      style: const TextStyle(fontSize: 14),
+                                child: Icon(
+                                  Icons.groups_outlined,
+                                  size: 19,
+                                  color: colors.textMuted,
+                                ),
+                              ),
+                              title: Text(
+                                invite.communityName,
+                                style: const TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              subtitle: Text(
+                                [
+                                  if (invite.inviterHandle != null)
+                                    l10n.communityInvitesInvitedBy(
+                                      '@${invite.inviterHandle}',
                                     ),
-                                    subtitle: Text(
-                                      l10n.communityInvitesWaiting(relativeTime(request.createdAt)),
-                                      style: TextStyle(color: colors.textMuted, fontSize: 12),
-                                    ),
-                                    trailing: TextButton(
-                                      onPressed: () => _act(
-                                        request.requestId,
-                                        () => services.communities
-                                            .withdrawJoinRequest(request.requestId),
-                                        l10n.communityInvitesWithdrawn,
-                                        owner: owner, session: session,
-                                      ),
-                                      child: Text(l10n.communityInvitesWithdraw),
-                                    ),
+                                  l10n.communityListMemberCount(
+                                    invite.communityMemberCount,
+                                    compactCount(invite.communityMemberCount),
                                   ),
-                              ],
+                                  switch (invite.communityVisibility) {
+                                    'PRIVATE' =>
+                                      l10n.communitySettingsVisibilityPrivate,
+                                    'RESTRICTED' =>
+                                      l10n.communitySettingsVisibilityRestricted,
+                                    _ => l10n.communitySettingsVisibilityPublic,
+                                  },
+                                  relativeTime(invite.createdAt),
+                                ].where((part) => part.isNotEmpty).join(' · '),
+                                style: TextStyle(
+                                  color: colors.textMuted,
+                                  fontSize: 12,
+                                ),
+                              ),
+                              trailing: _busy.contains(invite.inviteId)
+                                  ? const SizedBox(
+                                      width: 18,
+                                      height: 18,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        FilledButton(
+                                          onPressed: () => _act(
+                                            invite.inviteId,
+                                            () => services.communities
+                                                .acceptInvite(invite.inviteId),
+                                            l10n.communityInvitesJoined,
+                                            owner: owner,
+                                            session: session,
+                                            invitationDecision: true,
+                                          ),
+                                          style: FilledButton.styleFrom(
+                                            minimumSize: const Size(0, 32),
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: Space.x12,
+                                            ),
+                                            textStyle: const TextStyle(
+                                              fontSize: 13,
+                                            ),
+                                          ),
+                                          child: Text(l10n.actionJoin),
+                                        ),
+                                        IconButton(
+                                          onPressed: () async {
+                                            final ok = await confirmDestructive(
+                                              context,
+                                              title: l10n
+                                                  .communityInvitesDeclineTitle,
+                                              message: l10n
+                                                  .communityInvitesDeclineBody,
+                                              confirmLabel:
+                                                  l10n.requestsDecline,
+                                              cancelLabel: l10n.actionCancel,
+                                            );
+                                            if (!ok ||
+                                                !_ownsRow(owner, session)) {
+                                              return;
+                                            }
+                                            await _act(
+                                              invite.inviteId,
+                                              () => services.communities
+                                                  .declineInvite(
+                                                    invite.inviteId,
+                                                  ),
+                                              l10n.communityInvitesDeclined,
+                                              owner: owner,
+                                              session: session,
+                                              invitationDecision: true,
+                                            );
+                                          },
+                                          icon: const Icon(Icons.close),
+                                          iconSize: 18,
+                                          tooltip: l10n.requestsDecline,
+                                        ),
+                                      ],
+                                    ),
                             ),
-                          const SizedBox(height: Space.x32),
-                        ],
-                      ),
+                          ),
+                      ],
                     ),
+                  if (_requestsError != null)
+                    SettingsSection(
+                      title: l10n.communityInvitesYourRequests,
+                      children: [
+                        NoticeBanner(
+                          message: describeError(_requestsError!),
+                          onAction: _load,
+                          actionLabel: l10n.actionRetry,
+                        ),
+                      ],
+                    ),
+                  if (_requests.isNotEmpty)
+                    SettingsSection(
+                      title: l10n.communityInvitesYourRequests,
+                      children: [
+                        for (final request in _requests)
+                          ListTile(
+                            title: Text(
+                              request.communityName ??
+                                  l10n.communityInvitesUnnamed,
+                              style: const TextStyle(fontSize: 14),
+                            ),
+                            subtitle: Text(
+                              l10n.communityInvitesWaiting(
+                                relativeTime(request.createdAt),
+                              ),
+                              style: TextStyle(
+                                color: colors.textMuted,
+                                fontSize: 12,
+                              ),
+                            ),
+                            trailing: TextButton(
+                              onPressed: () => _act(
+                                request.requestId,
+                                () => services.communities.withdrawJoinRequest(
+                                  request.requestId,
+                                ),
+                                l10n.communityInvitesWithdrawn,
+                                owner: owner,
+                                session: session,
+                              ),
+                              child: Text(l10n.communityInvitesWithdraw),
+                            ),
+                          ),
+                      ],
+                    ),
+                  const SizedBox(height: Space.x32),
+                ],
+              ),
+            ),
     );
   }
 }
