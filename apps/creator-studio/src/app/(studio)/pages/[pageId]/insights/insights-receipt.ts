@@ -2,6 +2,12 @@ import type { PageInsights } from '@/lib/types';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DAY = 86_400_000;
 export const PAGE_INSIGHTS_DAYS = 30;
+export const PAGE_INSIGHTS_WINDOWS = [7, 30, 90] as const;
+type PageInsightsWindow = (typeof PAGE_INSIGHTS_WINDOWS)[number];
+export function selectedPageInsightsWindow(raw: unknown): PageInsightsWindow | null {
+  if (raw === undefined) return PAGE_INSIGHTS_DAYS;
+  return PAGE_INSIGHTS_WINDOWS.find((window) => String(window) === raw) ?? null;
+}
 function object(raw: unknown): Record<string, unknown> | null {
   return raw && typeof raw === 'object' && !Array.isArray(raw)
     ? (raw as Record<string, unknown>)
@@ -19,7 +25,11 @@ function midnight(raw: unknown): raw is string {
 export function validPageIdentity(raw: unknown): raw is string {
   return typeof raw === 'string' && UUID.test(raw);
 }
-export function checkedPageInsights(raw: unknown, pageId: string): PageInsights | null {
+export function checkedPageInsights(
+  raw: unknown,
+  pageId: string,
+  window: PageInsightsWindow = PAGE_INSIGHTS_DAYS,
+): PageInsights | null {
   const p = object(raw);
   // The current API has no unfollow history: only gross additions are measurable.
   if (
@@ -31,11 +41,11 @@ export function checkedPageInsights(raw: unknown, pageId: string): PageInsights 
     !count(p.followerCount) ||
     !count(p.followersGained) ||
     !Array.isArray(p.series) ||
-    p.series.length !== PAGE_INSIGHTS_DAYS
+    p.series.length !== window
   )
     return null;
   const start = Date.parse(p.from);
-  if (Date.parse(p.to) - start !== PAGE_INSIGHTS_DAYS * DAY) return null;
+  if (Date.parse(p.to) - start !== window * DAY) return null;
   const series: PageInsights['series'] = [];
   for (const [i, raw] of (p.series as unknown[]).entries()) {
     const point = object(raw);

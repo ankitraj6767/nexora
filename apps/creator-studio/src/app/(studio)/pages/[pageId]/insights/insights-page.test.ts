@@ -6,7 +6,12 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 import { ApiError } from '@/lib/api';
-import { checkedPageInsights, validPageIdentity, PAGE_INSIGHTS_DAYS } from './insights-receipt';
+import {
+  checkedPageInsights,
+  validPageIdentity,
+  PAGE_INSIGHTS_WINDOWS,
+  selectedPageInsightsWindow,
+} from './insights-receipt';
 type Page = typeof import('./page').default;
 const pageId = '00000000-0000-4000-8000-000000000001';
 const other = '00000000-0000-4000-8000-000000000002';
@@ -38,7 +43,7 @@ const load = compileFunction(source, ['exports', 'require']) as (
   out: { default: Page },
   dep: (n: string) => unknown,
 ) => void;
-async function render(raw: unknown) {
+async function render(raw: unknown, days?: string | string[]) {
   const api =
     raw instanceof Error ? vi.fn().mockRejectedValue(raw) : vi.fn().mockResolvedValue(raw);
   const deps: Record<string, unknown> = {
@@ -59,7 +64,12 @@ async function render(raw: unknown) {
         throw Error('AUTH');
       },
     },
-    './insights-receipt': { checkedPageInsights, validPageIdentity, PAGE_INSIGHTS_DAYS },
+    './insights-receipt': {
+      checkedPageInsights,
+      validPageIdentity,
+      PAGE_INSIGHTS_WINDOWS,
+      selectedPageInsightsWindow,
+    },
     '@/components/DailyBars': {
       DailyBars: ({ label }: { label: string }) => createElement('p', null, label),
     },
@@ -80,7 +90,12 @@ async function render(raw: unknown) {
   });
   return {
     api,
-    html: renderToStaticMarkup(await out.default({ params: Promise.resolve({ pageId }) })),
+    html: renderToStaticMarkup(
+      await out.default({
+        params: Promise.resolve({ pageId }),
+        searchParams: Promise.resolve({ days }),
+      }),
+    ),
   };
 }
 it('actual UTC30-day gross series and exact page id produce verified counts and no net claim', async () => {
@@ -136,3 +151,38 @@ it('native permission refusal distinct, native404 remains not-found', async () =
     render(new ApiError(404, { error: { code: 'PAGE_NOT_FOUND', message: 'Missing' } }, '')),
   ).rejects.toThrow('NOT_FOUND');
 });
+
+it.each([7, 90] as const)(
+  'requests and validates selected native %i-day period, preserving page identity and UTC gross counts',
+  async (days) => {
+    const points = Array.from({ length: days }, (_, i) => ({
+      date: new Date(Date.parse(to) - (days - i) * day).toISOString().slice(0, 10),
+      gained: i === 0 ? 3 : 0,
+    }));
+    const native = { ...valid, from: `${points[0]?.date}T00:00:00Z`, series: points };
+    const result = await render(native, String(days));
+    expect(result.api).toHaveBeenCalledExactlyOnceWith(
+      `/api/v1/pages/${pageId}/insights?days=${days}`,
+      { expectedStatus: 200, cache: 'no-store' },
+    );
+    expect(result.html).toContain(`value="${days}" selected=""`);
+    expect(result.html).toContain(`New followers per day, last ${days} days (gross additions)`);
+    expect(result.html).toContain(`action="/pages/${pageId}/insights"`);
+    expect(result.html).toContain('New followers: 3');
+    const stale = await render(valid, String(days));
+    expect(stale.html).toContain('follower insights could not be confirmed');
+    expect(stale.html).toContain(`/pages/${pageId}/insights?days=${days}`);
+    expect(stale.html).not.toContain('Total followers:');
+  },
+);
+it.each(['0', '31', '', ['7', '90']])(
+  'invalid period does not query different native range: %j',
+  async (days) => {
+    const result = await render(valid, days);
+    expect(result.api).not.toHaveBeenCalled();
+    expect(result.html).toContain('Choose a supported follower growth period.');
+    expect(result.html).toContain('Return to last 30 days');
+    expect(result.html).toContain(`/pages/${pageId}/insights`);
+    expect(result.html).not.toContain('Total followers:');
+  },
+);

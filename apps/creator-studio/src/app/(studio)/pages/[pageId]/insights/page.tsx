@@ -3,7 +3,12 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { api, ApiError, redirectUnauthenticated } from '@/lib/api';
 import { PageHeader, StatTile, AccessNotice, ErrorNote } from '@/components/ui';
-import { checkedPageInsights, validPageIdentity, PAGE_INSIGHTS_DAYS } from './insights-receipt';
+import {
+  checkedPageInsights,
+  validPageIdentity,
+  PAGE_INSIGHTS_WINDOWS,
+  selectedPageInsightsWindow,
+} from './insights-receipt';
 import { DailyBars } from '@/components/DailyBars';
 import type { PageInsights } from '@/lib/types';
 
@@ -21,24 +26,42 @@ export const metadata: Metadata = { title: 'Page insights' };
  */
 export default async function PageInsightsPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ pageId: string }>;
+  searchParams: Promise<{ days?: string | string[] }>;
 }) {
   const { pageId } = await params;
 
   if (!validPageIdentity(pageId)) notFound();
+  const href = `/pages/${encodeURIComponent(pageId)}/insights`;
+  const days = selectedPageInsightsWindow((await searchParams).days);
+  if (days === null) {
+    return (
+      <>
+        <PageHeader title="Page insights" />
+        <ErrorNote message="Choose a supported follower growth period." />
+        <div className="mt-12 flex flex-wrap gap-8">
+          <Link href={href} className="nx-btn-primary">
+            Return to last 30 days
+          </Link>
+          <Link href={`/pages/${pageId}`} className="nx-btn-secondary">
+            Back to page
+          </Link>
+        </div>
+      </>
+    );
+  }
   let insights: PageInsights | null = null;
   let denied = false;
   try {
     insights = checkedPageInsights(
-      await api<unknown>(
-        `/api/v1/pages/${encodeURIComponent(pageId)}/insights?days=${PAGE_INSIGHTS_DAYS}`,
-        {
-          expectedStatus: 200,
-          cache: 'no-store',
-        },
-      ),
+      await api<unknown>(`/api/v1/pages/${encodeURIComponent(pageId)}/insights?days=${days}`, {
+        expectedStatus: 200,
+        cache: 'no-store',
+      }),
       pageId,
+      days,
     );
   } catch (error) {
     if (error instanceof ApiError) {
@@ -56,7 +79,12 @@ export default async function PageInsightsPage({
         {denied ? (
           <AccessNotice what="this page's insights" />
         ) : (
-          <ErrorNote message="This page's follower insights could not be confirmed." />
+          <div className="space-y-8">
+            <ErrorNote message="This page's follower insights could not be confirmed." />
+            <Link href={`${href}?days=${days}`} className="nx-btn-secondary">
+              Try again
+            </Link>
+          </div>
         )}
       </>
     );
@@ -69,7 +97,7 @@ export default async function PageInsightsPage({
     <>
       <PageHeader
         title="Page insights"
-        description="Follower growth over the last 30 days."
+        description={`Follower growth over the last ${days} days.`}
         action={
           <Link href={`/pages/${pageId}`} className="nx-btn-secondary">
             Back to page
@@ -77,12 +105,27 @@ export default async function PageInsightsPage({
         }
       />
 
+      <form action={href} method="get" className="mb-12 flex flex-wrap items-end gap-8">
+        <label className="flex flex-col gap-4 text-sm">
+          Page follower growth period (UTC)
+          <select name="days" defaultValue={String(days)} className="nx-input">
+            {PAGE_INSIGHTS_WINDOWS.map((window) => (
+              <option key={window} value={window}>
+                Last {window} days
+              </option>
+            ))}
+          </select>
+        </label>
+        <button type="submit" className="nx-btn-secondary">
+          Apply period
+        </button>
+      </form>
       <div className="mb-24 grid grid-cols-2 gap-12 sm:grid-cols-3">
         <StatTile value={insights.followerCount} label="Total followers" />
         <StatTile
           value={insights.followersGained}
           label="New followers"
-          hint="in the last 30 days"
+          hint={`in the last ${days} days`}
         />
         <StatTile value="Gross" label="Measurement" hint="unfollows are not counted" />
       </div>
@@ -101,7 +144,7 @@ export default async function PageInsightsPage({
          * the same visually-hidden table a screen reader reads instead of the bars.
          */
         <DailyBars
-          label="New followers per day, last 30 days (gross additions)"
+          label={`New followers per day, last ${days} days (gross additions)`}
           points={series.map((point) => ({ date: point.date, value: point.gained }))}
         />
       )}
