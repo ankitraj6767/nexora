@@ -2540,5 +2540,7 @@
   "messagesDocumentConfirmed": "تم تأكيد المستند في المحادثة.",
   "messagesDocumentRejected": "تعذر قبول المستند.",
   "messagesDocumentSessionOnly": "يظل هذا الاختيار والمراجعة في المحادثة المفتوحة فقط. بعد مغادرتها أو إعادة فتح التطبيق، راجع محادثتك أولًا.",
-  "messagesDocumentTicketUnknown": "لم يتأكد تصريح الرفع؛ لا تتوفر حالة الملف. لا ترفعه مرة أخرى."
+  "messagesDocumentTicketUnknown": "لم يتأكد تصريح الرفع؛ لا تتوفر حالة الملف. لا ترفعه مرة أخرى.",
+  "notificationsContinuationExpired": "رابط صفحة النشاط هذه لم يعد صالحًا. قد تظهر نتائج سابقة. أعد التحميل للتحقق من البداية.",
+  "notificationsReloadFromStart": "إعادة تحميل تبويب النشاط هذا"
 }

@@ -53,6 +53,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   StreamSubscription<void>? _scopeChanges;
   int _loadGeneration = 0;
   String? _nextCursor;
+  bool _continuationRetired = false;
   bool _loadingMore = false;
   bool _markingAll = false;
   final _markingRead = <String>{};
@@ -65,7 +66,9 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     _scopeSession = _services.api.sessionGeneration;
     _scopeViewer = _services.session.profileCacheOwner;
     _services.session.addListener(_onScopeChanged);
-    _scopeChanges = _services.api.credentialEpochChanges.listen((_) => _onScopeChanged());
+    _scopeChanges = _services.api.credentialEpochChanges.listen(
+      (_) => _onScopeChanged(),
+    );
     _load();
   }
 
@@ -76,7 +79,8 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     super.dispose();
   }
 
-  bool get _ownsScope => _scopeViewer != null &&
+  bool get _ownsScope =>
+      _scopeViewer != null &&
       _scopeViewer == _services.session.profileCacheOwner &&
       _scopeSession == _services.api.sessionGeneration;
 
@@ -97,6 +101,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       _error = null;
       _loading = true;
       _nextCursor = null;
+      _continuationRetired = false;
       _loadingMore = false;
       _markingAll = false;
       _markingRead.clear();
@@ -106,19 +111,28 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   }
 
   Future<void> _load() async {
-    if (!mounted || !_ownsScope) return;
+    if (!mounted || !_ownsScope || (_continuationRetired && _loadingMore)) {
+      return;
+    }
+    final recovering = _continuationRetired;
     final generation = ++_loadGeneration;
     final tab = _tab;
-    bool current() => mounted && _ownsScope && generation == _loadGeneration && tab == _tab;
+    bool current() =>
+        mounted && _ownsScope && generation == _loadGeneration && tab == _tab;
     setState(() {
-      _loading = true;
+      _loading = !recovering;
       _error = null;
       _nextCursor = null;
-      _loadingMore = false;
+      _loadingMore = recovering;
     });
     final services = _services;
     try {
-      final page = await services.notifications.readPage(limit: 40, tab: tab, cursorPaging: true);
+      final page = await services.notifications.readPage(
+        limit: 40,
+        tab: tab,
+        cursorPaging: true,
+        allowLegacyFirstPage: !recovering,
+      );
       if (!current()) return;
       final items = page.items;
       final actorIds = items.map((n) => n.actorId).whereType<String>();
@@ -133,13 +147,32 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       setState(() {
         _items = items.map(_confirmedReadItem).toList();
         _nextCursor = page.nextCursor;
+        _continuationRetired = false;
+        _loadingMore = false;
         _actors = actors;
         _discussions = discussions;
         _loading = false;
         _offlineCopy = false;
       });
     } catch (error) {
-      if (!current()) return;
+      if (!mounted || !current()) return;
+      if (recovering) {
+        // A failed restart is neither a new page nor exhaustion. Keep the
+        // last visible rows and the same explicit restart action, except
+        // a definitive read denial retires those rows as well.
+        setState(() {
+          _loadingMore = false;
+          if (error is ApiException &&
+              const [401, 403, 404].contains(error.status)) {
+            _items = const [];
+            _actors = const {};
+            _discussions = EventDiscussionLabels.empty;
+            _error = error;
+          }
+        });
+        showMessage(context, describeError(error), isError: true);
+        return;
+      }
       if (error is ApiException && error.isNetwork && tab == 'ALL') {
         final cached = await services.notifications.cached();
         if (!current()) return;
@@ -163,32 +196,71 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
 
   Future<void> _loadMore() async {
     final cursor = _nextCursor;
-    if (!_ownsScope || _loadingMore || cursor == null || _offlineCopy) return;
+    if (!mounted ||
+        !_ownsScope ||
+        _loadingMore ||
+        cursor == null ||
+        _offlineCopy) {
+      return;
+    }
     final generation = _loadGeneration;
     final tab = _tab;
-    bool current() => mounted && _ownsScope && generation == _loadGeneration && tab == _tab;
+    bool current() =>
+        mounted && _ownsScope && generation == _loadGeneration && tab == _tab;
     setState(() => _loadingMore = true);
+    var pageReceived = false;
     try {
-      final page = await _services.notifications.readPage(limit: 40, tab: tab, cursorPaging: true, cursor: cursor);
+      final page = await _services.notifications.readPage(
+        limit: 40,
+        tab: tab,
+        cursorPaging: true,
+        cursor: cursor,
+      );
+      pageReceived = true;
       if (!current()) return;
-      if (page.nextCursor == cursor) throw const FormatException('Activity cursor did not advance.');
+      if (page.nextCursor == cursor) {
+        throw const FormatException('Activity cursor did not advance.');
+      }
       final (actors, discussions) = await (
-        _services.profiles.summaries(page.items.map((n) => n.actorId).whereType<String>()),
+        _services.profiles.summaries(
+          page.items.map((n) => n.actorId).whereType<String>(),
+        ),
         EventDiscussionLabels.load(page.items, _services),
       ).wait;
       if (!current()) return;
       setState(() {
         final known = _items.map((item) => item.id).toSet();
-        _items = [..._items, ...page.items.where((item) => known.add(item.id)).map(_confirmedReadItem)];
+        _items = [
+          ..._items,
+          ...page.items
+              .where((item) => known.add(item.id))
+              .map(_confirmedReadItem),
+        ];
         _actors = {..._actors, ...actors};
         _discussions = EventDiscussionLabels(
           titles: {..._discussions.titles, ...discussions.titles},
-          actorCounts: {..._discussions.actorCounts, ...discussions.actorCounts},
+          actorCounts: {
+            ..._discussions.actorCounts,
+            ...discussions.actorCounts,
+          },
         );
         _nextCursor = page.nextCursor;
       });
     } catch (error) {
-      if (mounted && current()) showMessage(context, describeError(error), isError: true);
+      if (!mounted || !current()) return;
+      if (!pageReceived &&
+          error is ApiException &&
+          error.status == 400 &&
+          error.code == 'INVALID_CURSOR') {
+        // This exact signed position is permanently retired. Do not retry
+        // it, clear the earlier rows, or treat rejection as the list's end.
+        setState(() {
+          _nextCursor = null;
+          _continuationRetired = true;
+        });
+      } else {
+        showMessage(context, describeError(error), isError: true);
+      }
     } finally {
       if (current()) setState(() => _loadingMore = false);
     }
@@ -198,7 +270,11 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     if (!_ownsScope || _markingAll) return;
     final session = _scopeSession;
     final viewer = _scopeViewer;
-    bool current() => mounted && _ownsScope && session == _scopeSession && viewer == _scopeViewer;
+    bool current() =>
+        mounted &&
+        _ownsScope &&
+        session == _scopeSession &&
+        viewer == _scopeViewer;
     setState(() => _markingAll = true);
     try {
       final services = _services;
@@ -210,7 +286,9 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       services.badges.refresh().ignore();
       await _load();
     } catch (error) {
-      if (mounted && current()) showMessage(context, describeError(error), isError: true);
+      if (mounted && current()) {
+        showMessage(context, describeError(error), isError: true);
+      }
     } finally {
       if (current()) setState(() => _markingAll = false);
     }
@@ -218,16 +296,27 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
 
   AppNotification _confirmedReadItem(AppNotification item) =>
       !item.read && _confirmedRead.contains(item.id)
-          ? AppNotification(id: item.id, category: item.category, actorId: item.actorId,
-              groupId: item.groupId, targetType: item.targetType, targetId: item.targetId,
-              read: true, createdAt: item.createdAt)
-          : item;
+      ? AppNotification(
+          id: item.id,
+          category: item.category,
+          actorId: item.actorId,
+          groupId: item.groupId,
+          targetType: item.targetType,
+          targetId: item.targetId,
+          read: true,
+          createdAt: item.createdAt,
+        )
+      : item;
 
   Future<void> _markReadConfirmed(AppNotification notification) async {
     if (!_ownsScope || !_markingRead.add(notification.id)) return;
     final session = _scopeSession;
     final viewer = _scopeViewer;
-    bool current() => mounted && _ownsScope && session == _scopeSession && viewer == _scopeViewer;
+    bool current() =>
+        mounted &&
+        _ownsScope &&
+        session == _scopeSession &&
+        viewer == _scopeViewer;
     try {
       await _services.notifications.markRead(notification.id);
       if (!current()) return;
@@ -247,11 +336,14 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     if (!_ownsScope) return;
     final services = _services;
     if (!notification.read) _markReadConfirmed(notification).ignore();
-    services.analytics.record('notification_opened', properties: {
-      'notificationId': notification.id,
-      'category': notification.category,
-      'channel': 'in_app',
-    });
+    services.analytics.record(
+      'notification_opened',
+      properties: {
+        'notificationId': notification.id,
+        'category': notification.category,
+        'channel': 'in_app',
+      },
+    );
 
     final route = _routeFor(notification);
     if (route != null && mounted) context.push(route);
@@ -265,7 +357,8 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     final targetId = notification.targetId;
     // A pending friend or follow decision belongs to the current recipient's
     // own requests tray, regardless of its USER target.
-    if (notification.category == 'FRIEND_REQUEST' || notification.category == 'FOLLOW_REQUEST') {
+    if (notification.category == 'FRIEND_REQUEST' ||
+        notification.category == 'FOLLOW_REQUEST') {
       return '/requests';
     }
     // An invitation is the recipient's decision, not permission to inspect a
@@ -274,7 +367,9 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       return '/communities/invites';
     }
     if (notification.category == 'MESSAGE_REQUEST_ACCEPTED') {
-      return notification.targetType == 'CONVERSATION' && targetId != null && targetId.isNotEmpty
+      return notification.targetType == 'CONVERSATION' &&
+              targetId != null &&
+              targetId.isNotEmpty
           ? '/messages/${Uri.encodeComponent(targetId)}'
           : '/messages';
     }
@@ -309,7 +404,9 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         switch (notification.category) {
           case 'FOLLOW':
           case 'FRIEND_ACCEPTED':
-            return notification.actorId == null ? null : '/u/${notification.actorId}';
+            return notification.actorId == null
+                ? null
+                : '/u/${notification.actorId}';
           case 'SECURITY_ALERT':
             return '/settings/security';
           case 'DATA_REQUEST_READY':
@@ -327,6 +424,8 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     final l10n = L10n.of(context);
     final colors = context.colors;
     final unread = _ownsScope && _items.any((item) => !item.read);
+    final generation = _loadGeneration;
+    final tab = _tab;
 
     return Scaffold(
       appBar: AppBar(
@@ -342,7 +441,10 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
           preferredSize: const Size.fromHeight(44),
           child: Container(
             alignment: AlignmentDirectional.centerStart,
-            padding: const EdgeInsets.symmetric(horizontal: Space.x12, vertical: Space.x6),
+            padding: const EdgeInsets.symmetric(
+              horizontal: Space.x12,
+              vertical: Space.x6,
+            ),
             child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               child: Row(
@@ -356,7 +458,10 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                     Padding(
                       padding: const EdgeInsetsDirectional.only(end: Space.x6),
                       child: ChoiceChip(
-                        label: Text(tab.$2, style: const TextStyle(fontSize: 12)),
+                        label: Text(
+                          tab.$2,
+                          style: const TextStyle(fontSize: 12),
+                        ),
                         selected: _tab == tab.$1,
                         onSelected: (_) {
                           if (_tab == tab.$1) return;
@@ -366,6 +471,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                             _actors = const {};
                             _discussions = EventDiscussionLabels.empty;
                             _offlineCopy = false;
+                            _continuationRetired = false;
                           });
                           _load();
                         },
@@ -382,54 +488,94 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       body: !_ownsScope || _loading
           ? const SkeletonFeed(rows: 6)
           : _error != null
-              ? ErrorStateView(error: _error!, onRetry: _load)
-              : _items.isEmpty && _nextCursor == null
-                  ? EmptyStateView(
-                      title: l10n.emptyNotificationsTitle,
-                      message: l10n.emptyNotificationsBody,
-                      icon: Icons.notifications_none,
-                    )
-                  : RefreshIndicator(
-                      onRefresh: _load,
-                      child: ListView.builder(
-                        itemCount: _items.length + (_offlineCopy ? 1 : 0) + (_nextCursor != null ? 1 : 0),
-                        itemBuilder: (context, index) {
-                          if (_offlineCopy) {
-                            if (index == 0) {
-                              return NoticeBanner(
-                                key: const Key('activity-offline-copy'),
-                                message: l10n.notificationsOfflineCopy,
-                                icon: Icons.cloud_off_outlined,
-                                onAction: _load,
-                                actionLabel: l10n.actionRetry,
-                              );
-                            }
-                            index -= 1;
-                          }
-                          if (index == _items.length) {
-                            return Center(
-                              child: _loadingMore
-                                  ? const CircularProgressIndicator()
-                                  : OutlinedButton(
-                                      key: const Key('activity-load-more'),
-                                      onPressed: _loadMore,
-                                      child: Text(l10n.ownListLoadMore),
-                                    ),
-                            );
-                          }
-                          final notification = _items[index];
-                          return _NotificationRow(
-                            notification: notification,
-                            actor: notification.actorId == null
-                                ? null
-                                : _actors[notification.actorId!],
-                            hasRoute: _routeFor(notification) != null,
-                            discussions: _discussions,
-                            onTap: () => _open(notification),
-                          );
-                        },
-                      ),
-                    ),
+          ? ErrorStateView(error: _error!, onRetry: _load)
+          : _items.isEmpty && _nextCursor == null && !_continuationRetired
+          ? EmptyStateView(
+              title: l10n.emptyNotificationsTitle,
+              message: l10n.emptyNotificationsBody,
+              icon: Icons.notifications_none,
+            )
+          : RefreshIndicator(
+              onRefresh: _load,
+              child: ListView.builder(
+                itemCount:
+                    _items.length +
+                    (_offlineCopy ? 1 : 0) +
+                    (_nextCursor != null || _continuationRetired ? 1 : 0),
+                itemBuilder: (context, index) {
+                  if (_offlineCopy) {
+                    if (index == 0) {
+                      return NoticeBanner(
+                        key: const Key('activity-offline-copy'),
+                        message: l10n.notificationsOfflineCopy,
+                        icon: Icons.cloud_off_outlined,
+                        onAction: _load,
+                        actionLabel: l10n.actionRetry,
+                      );
+                    }
+                    index -= 1;
+                  }
+                  if (index == _items.length) {
+                    if (_continuationRetired) {
+                      return Padding(
+                        padding: const EdgeInsets.all(Space.x12),
+                        child: Column(
+                          children: [
+                            Text(
+                              l10n.notificationsContinuationExpired,
+                              textAlign: TextAlign.center,
+                            ),
+                            const SizedBox(height: Space.x8),
+                            if (_loadingMore)
+                              const CircularProgressIndicator()
+                            else
+                              OutlinedButton(
+                                key: const Key('activity-reload-first'),
+                                onPressed: () {
+                                  if (mounted &&
+                                      _ownsScope &&
+                                      _continuationRetired &&
+                                      generation == _loadGeneration &&
+                                      tab == _tab) {
+                                    _load();
+                                  }
+                                },
+                                child: Text(l10n.notificationsReloadFromStart),
+                              ),
+                          ],
+                        ),
+                      );
+                    }
+                    return Center(
+                      child: _loadingMore
+                          ? const CircularProgressIndicator()
+                          : OutlinedButton(
+                              key: const Key('activity-load-more'),
+                              onPressed: () {
+                                if (mounted &&
+                                    _ownsScope &&
+                                    generation == _loadGeneration &&
+                                    tab == _tab) {
+                                  _loadMore();
+                                }
+                              },
+                              child: Text(l10n.ownListLoadMore),
+                            ),
+                    );
+                  }
+                  final notification = _items[index];
+                  return _NotificationRow(
+                    notification: notification,
+                    actor: notification.actorId == null
+                        ? null
+                        : _actors[notification.actorId!],
+                    hasRoute: _routeFor(notification) != null,
+                    discussions: _discussions,
+                    onTap: () => _open(notification),
+                  );
+                },
+              ),
+            ),
     );
   }
 }
@@ -459,7 +605,10 @@ class _NotificationRow extends StatelessWidget {
     return InkWell(
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: Space.x16, vertical: Space.x12),
+        padding: const EdgeInsets.symmetric(
+          horizontal: Space.x16,
+          vertical: Space.x12,
+        ),
         decoration: BoxDecoration(
           // An unread row is tinted rather than dotted: the tint survives at any text size and does not
           // need a separate legend.
@@ -475,7 +624,10 @@ class _NotificationRow extends StatelessWidget {
                 width: 36,
                 height: 36,
                 alignment: Alignment.center,
-                decoration: BoxDecoration(color: colors.surfaceSunken, shape: BoxShape.circle),
+                decoration: BoxDecoration(
+                  color: colors.surfaceSunken,
+                  shape: BoxShape.circle,
+                ),
                 child: Icon(icon, size: 17, color: colors.textMuted),
               ),
             const SizedBox(width: Space.x12),
@@ -483,7 +635,10 @@ class _NotificationRow extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(text, style: const TextStyle(fontSize: 14, height: 1.35)),
+                  Text(
+                    text,
+                    style: const TextStyle(fontSize: 14, height: 1.35),
+                  ),
                   const SizedBox(height: 2),
                   Text(
                     relativeTimeOf(context, notification.createdAt),
@@ -492,7 +647,8 @@ class _NotificationRow extends StatelessWidget {
                 ],
               ),
             ),
-            if (hasRoute) Icon(Icons.chevron_right, size: 18, color: colors.textSubtle),
+            if (hasRoute)
+              Icon(Icons.chevron_right, size: 18, color: colors.textSubtle),
           ],
         ),
       ),
@@ -512,7 +668,10 @@ class _NotificationRow extends StatelessWidget {
       case 'FRIEND_REQUEST':
         return (Icons.person_add_alt_1, l10n.notificationFriendRequest(name));
       case 'FRIEND_ACCEPTED':
-        return (Icons.people_alt_outlined, l10n.notificationFriendAccepted(name));
+        return (
+          Icons.people_alt_outlined,
+          l10n.notificationFriendAccepted(name),
+        );
       case 'REACTION':
         return (Icons.thumb_up_alt_outlined, l10n.notificationReaction(name));
       case 'COMMENT':
@@ -528,14 +687,20 @@ class _NotificationRow extends StatelessWidget {
       case 'MESSAGE':
         return (Icons.forum_outlined, l10n.notificationMessage(name));
       case 'MESSAGE_REQUEST_ACCEPTED':
-        return (Icons.forum_outlined, l10n.notificationMessageRequestAccepted(name));
+        return (
+          Icons.forum_outlined,
+          l10n.notificationMessageRequestAccepted(name),
+        );
       case 'GROUP_INVITE':
       case 'COMMUNITY_INVITE':
         return (Icons.groups_outlined, l10n.notificationCommunityInvite(name));
       case 'EVENT_REMINDER':
         return (Icons.event_outlined, l10n.notificationEventReminder);
       case 'EVENT_INVITE':
-        return (Icons.event_available_outlined, l10n.notificationEventInvite(name));
+        return (
+          Icons.event_available_outlined,
+          l10n.notificationEventInvite(name),
+        );
       case 'PAGE_ACTIVITY':
         return (Icons.flag_outlined, l10n.notificationPageActivity);
       case 'CREATOR_UPDATE':
@@ -547,9 +712,15 @@ class _NotificationRow extends StatelessWidget {
       case 'DATA_REQUEST_READY':
         return (Icons.download_outlined, l10n.notificationDataRequestReady);
       case 'INVITE_ACCEPTED':
-        return (Icons.celebration_outlined, l10n.notificationInviteAccepted(name));
+        return (
+          Icons.celebration_outlined,
+          l10n.notificationInviteAccepted(name),
+        );
       case 'EVENT_DISCUSSION':
-        return (Icons.forum_outlined, discussions.describe(l10n, notification, name));
+        return (
+          Icons.forum_outlined,
+          discussions.describe(l10n, notification, name),
+        );
       case 'COMMUNITY_POST_REMOVED':
         // No actor by design: the community's moderators as a group, never one of them (V1078).
         return (Icons.gavel_outlined, l10n.notificationCommunityPostRemoved);
@@ -569,38 +740,58 @@ class _NotificationRow extends StatelessWidget {
 /// once per distinct event and group; every failure is absorbed, because this decorates rows and must never
 /// cost the list.
 class EventDiscussionLabels {
-  const EventDiscussionLabels({this.titles = const {}, this.actorCounts = const {}});
+  const EventDiscussionLabels({
+    this.titles = const {},
+    this.actorCounts = const {},
+  });
 
   static const empty = EventDiscussionLabels();
 
   final Map<String, String> titles;
   final Map<String, int> actorCounts;
 
-  static Future<EventDiscussionLabels> load(List<AppNotification> items, Services services) async {
-    final rows = items.where((n) => n.category == 'EVENT_DISCUSSION' && n.targetType == 'EVENT');
+  static Future<EventDiscussionLabels> load(
+    List<AppNotification> items,
+    Services services,
+  ) async {
+    final rows = items.where(
+      (n) => n.category == 'EVENT_DISCUSSION' && n.targetType == 'EVENT',
+    );
     final eventIds = rows.map((n) => n.targetId).whereType<String>().toSet();
     final groupIds = rows.map((n) => n.groupId).whereType<String>().toSet();
     if (eventIds.isEmpty && groupIds.isEmpty) return empty;
     final (events, counts) = await (
-      Future.wait(eventIds.map((id) => services.events.byId(id).then<Object?>((e) => e, onError: (_) => null))),
-      Future.wait(groupIds.map((id) async => (id, await services.notifications.groupActorCount(id)))),
+      Future.wait(
+        eventIds.map(
+          (id) => services.events
+              .byId(id)
+              .then<Object?>((e) => e, onError: (_) => null),
+        ),
+      ),
+      Future.wait(
+        groupIds.map(
+          (id) async => (id, await services.notifications.groupActorCount(id)),
+        ),
+      ),
     ).wait;
     return EventDiscussionLabels(
       titles: {
         for (final event in events.whereType<Event>())
           if (event.title.trim().isNotEmpty) event.id: event.title.trim(),
       },
-      actorCounts: {
-        for (final (id, count) in counts) id: ?count,
-      },
+      actorCounts: {for (final (id, count) in counts) id: ?count},
     );
   }
 
   /// The row's sentence. Pure, so it is tested without a widget tree.
   String describe(L10n l10n, AppNotification notification, String name) {
-    final title = notification.targetId == null ? null : titles[notification.targetId];
+    final title = notification.targetId == null
+        ? null
+        : titles[notification.targetId];
     if (title == null) return l10n.notificationEventDiscussion(name);
-    final count = notification.groupId == null ? null : actorCounts[notification.groupId];
+    final count = notification.groupId == null
+        ? null
+        : actorCounts[notification.groupId];
     final others = count == null ? 0 : count - 1;
     return others > 0
         ? l10n.notificationEventDiscussionGrouped(others, name, title)

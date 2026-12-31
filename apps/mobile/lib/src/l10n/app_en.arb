@@ -4644,5 +4644,7 @@
   "messagesDocumentConfirmed": "Document confirmed in the conversation.",
   "messagesDocumentRejected": "Document could not be accepted.",
   "messagesDocumentSessionOnly": "Only this open conversation keeps this selection and review. After leaving or restarting, review your conversation first.",
-  "messagesDocumentTicketUnknown": "Upload ticket unconfirmed; no asset status is available. Do not upload it again."
+  "messagesDocumentTicketUnknown": "Upload ticket unconfirmed; no asset status is available. Do not upload it again.",
+  "notificationsContinuationExpired": "This Activity page link is no longer valid. Earlier results may be shown. Reload to check from the start.",
+  "notificationsReloadFromStart": "Reload this Activity tab"
 }
