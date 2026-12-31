@@ -15,9 +15,26 @@ import {
 } from '../../comments/actions';
 
 const PAGE_SIZE = 20;
+const SORTS = [
+  ['NEWEST', 'Newest'],
+  ['RELEVANT', 'Relevant'],
+  ['OLDEST', 'Oldest'],
+  ['MOST_LIKED', 'Most liked'],
+] as const;
+type CommentSort = (typeof SORTS)[number][0];
+function selectedSort(raw: unknown): CommentSort | null {
+  return raw === undefined ? 'NEWEST' : (SORTS.find(([key]) => raw === key)?.[0] ?? null);
+}
+function threadHref(postId: string, sort: CommentSort, cursor?: string) {
+  const query = new URLSearchParams();
+  if (cursor) query.set('comments', cursor);
+  if (sort !== 'NEWEST') query.set('commentSort', sort);
+  const suffix = query.toString();
+  return `/content/${postId}${suffix ? '?' + suffix : ''}`;
+}
 
 /**
- * Comment management for one post: its held queue, then its published comments newest first with hide, pin,
+ * Comment management for one post: its held queue, then its published comments in the selected native order with hide, pin,
  * delete and restrict.
  *
  * Every control is gated on the server's own `canModerate` (true when the viewer wrote the post) rather than on
@@ -28,9 +45,18 @@ const PAGE_SIZE = 20;
  * The thread's next-page cursor travels in `X-Next-Cursor` (the body is a bare array), carried in
  * `?comments=` so the post's other panels are untouched by paging.
  */
-export async function PostComments({ postId, cursor }: { postId: string; cursor?: string }) {
+export async function PostComments({
+  postId,
+  cursor,
+  sort: rawSort,
+}: {
+  postId: string;
+  cursor?: string | string[];
+  sort?: string | string[];
+}) {
   if (!postIdentity(postId)) return <ErrorNote message="The post could not be confirmed." />;
   const encoded = encodeURIComponent(postId);
+  const sort = selectedSort(rawSort);
   const read = { expectedStatus: 200, cache: 'no-store' as const };
   let held: CommentView[] | null = null;
   let heldDenied = false;
@@ -44,12 +70,12 @@ export async function PostComments({ postId, cursor }: { postId: string; cursor?
     if (error instanceof ApiError && (error.status === 404 || error.isForbidden)) heldDenied = true;
     else if (error instanceof ApiError && error.isUnauthenticated) await redirectUnauthenticated();
   }
-  const query = new URLSearchParams({ sort: 'NEWEST', limit: String(PAGE_SIZE) });
-  if (cursor && validCommentCursor(cursor)) query.set('cursor', cursor);
+  const query = new URLSearchParams({ sort: sort ?? 'NEWEST', limit: String(PAGE_SIZE) });
+  if (validCommentCursor(cursor)) query.set('cursor', cursor);
   let thread: CommentView[] | null = null;
-  let cursorInvalid = Boolean(cursor && !validCommentCursor(cursor));
+  let cursorInvalid = cursor !== undefined && !validCommentCursor(cursor);
   const paging: { next: string | null } = { next: null };
-  if (!cursorInvalid) {
+  if (sort !== null && !cursorInvalid) {
     try {
       thread = checkedComments(
         await api<unknown>(`/api/v1/posts/${encoded}/comments?${query.toString()}`, {
@@ -67,7 +93,7 @@ export async function PostComments({ postId, cursor }: { postId: string; cursor?
     }
   }
   const nextCursor = validCommentCursor(paging.next) ? paging.next : null;
-  const invalidNext = paging.next !== null && nextCursor === null;
+  const invalidNext = paging.next !== null && (nextCursor === null || nextCursor === cursor);
   if (invalidNext) thread = null;
   const rows = thread?.flatMap((root) => [root, ...root.replies]) ?? null;
   // A true comment flag is not enough when the independent scoped author queue is unconfirmed.
@@ -113,17 +139,44 @@ export async function PostComments({ postId, cursor }: { postId: string; cursor?
         </div>
       ) : null}
 
+      <form
+        action={`/content/${encoded}`}
+        method="get"
+        className="mb-12 flex flex-wrap items-end gap-8"
+      >
+        <label className="flex flex-col gap-4 text-sm">
+          Published comment order
+          <select name="commentSort" defaultValue={sort ?? 'NEWEST'} className="nx-input">
+            {SORTS.map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button type="submit" className="nx-btn-secondary">
+          Apply order
+        </button>
+      </form>
       {rows === null ? (
         <ErrorNote
           message={
-            cursorInvalid
-              ? 'This comment page is no longer available. Return to the newest comments.'
-              : 'The current comment list could not be confirmed.'
+            sort === null
+              ? 'Choose a supported comment order.'
+              : cursorInvalid
+                ? sort === 'NEWEST'
+                  ? 'This comment page is no longer available. Return to the newest comments.'
+                  : 'This comment page is no longer available. Return to the first comments in this order.'
+                : 'The current comment list could not be confirmed.'
           }
         />
       ) : rows.length === 0 ? (
         <p className="text-sm text-text-muted">
-          {cursor ? 'No more comments.' : 'No published comments on this post yet.'}
+          {nextCursor
+            ? 'No published comments on this page. More comments may be available.'
+            : cursor
+              ? 'No more comments.'
+              : 'No published comments on this post yet.'}
         </p>
       ) : (
         <ul className="space-y-8">
@@ -197,17 +250,20 @@ export async function PostComments({ postId, cursor }: { postId: string; cursor?
       )}
 
       <nav aria-label="Comment pages" className="mt-12 flex gap-12">
-        {cursor ? (
-          <Link href={`/content/${encoded}`} className="nx-btn-secondary">
-            Newest comments
+        {cursor !== undefined || sort === null ? (
+          <Link
+            href={threadHref(encoded, sort ?? 'NEWEST')}
+            className="nx-btn-secondary"
+            prefetch={false}
+          >
+            {sort === null || sort === 'NEWEST'
+              ? 'Newest comments'
+              : 'First comments in this order'}
           </Link>
         ) : null}
-        {rows !== null && nextCursor ? (
-          <Link
-            href={`/content/${encoded}?comments=${encodeURIComponent(nextCursor)}`}
-            className="nx-btn-secondary"
-          >
-            Older comments
+        {rows !== null && nextCursor && sort !== null ? (
+          <Link href={threadHref(encoded, sort, nextCursor)} className="nx-btn-secondary">
+            {sort === 'NEWEST' ? 'Older comments' : 'More comments'}
           </Link>
         ) : null}
       </nav>

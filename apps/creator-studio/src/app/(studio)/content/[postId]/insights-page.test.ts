@@ -103,7 +103,10 @@ function base(api: unknown) {
     '../PollCard': { PollCard },
   };
 }
-async function renderPost(values: unknown[]) {
+async function renderPost(
+  values: unknown[],
+  query: { comments?: string | string[]; commentSort?: string | string[] } = {},
+) {
   const api = vi.fn<(path: string, options: unknown) => Promise<unknown>>();
   for (const v of values) {
     if (v instanceof Error) api.mockRejectedValueOnce(v);
@@ -120,7 +123,14 @@ async function renderPost(values: unknown[]) {
   );
   const Page = load<Page>('./page.tsx', 'default', {
     ...base(api),
-    './PostComments': { PostComments: () => createElement('p', null, 'Synthetic comments panel') },
+    './PostComments': {
+      PostComments: ({ sort, cursor }: { sort?: unknown; cursor?: unknown }) =>
+        createElement(
+          'p',
+          { 'data-sort': JSON.stringify(sort), 'data-cursor': JSON.stringify(cursor) },
+          'Synthetic comments panel',
+        ),
+    },
     './published-caption-read': { captionForPost },
     './PublishedCaptionEditor': {
       PublishedCaptionEditor: ({ initial }: { initial: captionReceipt.PublishedCaption }) =>
@@ -139,7 +149,7 @@ async function renderPost(values: unknown[]) {
   });
   const node = await Page({
     params: Promise.resolve({ postId }),
-    searchParams: Promise.resolve({}),
+    searchParams: Promise.resolve(query),
   });
   return { api, html: renderToStaticMarkup(node) };
 }
@@ -188,7 +198,8 @@ async function renderComments(
   held: unknown,
   thread: unknown,
   next: string | null = null,
-  cursor?: string,
+  cursor?: string | string[],
+  sort?: string | string[],
 ) {
   const api = vi.fn((path: string, opts: { onHeaders?: (headers: Headers) => void }) => {
     if (path.endsWith('/held')) {
@@ -226,7 +237,7 @@ async function renderComments(
       setCommentPinned: vi.fn(),
     },
   });
-  return { api, html: renderToStaticMarkup(await Comments({ postId, cursor })) };
+  return { api, html: renderToStaticMarkup(await Comments({ postId, cursor, sort })) };
 }
 it('exact own thread shows correct target moderation and opaque cursor, malformed next header withholds list', async () => {
   const valid = await renderComments([], [comment], 'abc_123-xyz');
@@ -347,4 +358,62 @@ it('selected native post read renders stored privacy with exact page-legacy and 
   const malformed = await renderPost([post, insights, { total: 0, breakdown: {} }]);
   expect(malformed.html).toContain('Reply and reshare settings unavailable.');
   expect(malformed.api).toHaveBeenCalledTimes(3);
+});
+
+it.each(['NEWEST', 'RELEVANT', 'OLDEST', 'MOST_LIKED'])(
+  'passes exact selected sort and native cursor, with same-order recovery: %s',
+  async (sort) => {
+    const result = await renderComments([], [comment], 'successor_opaque', 'current_opaque', sort);
+    expect(result.api).toHaveBeenNthCalledWith(
+      2,
+      `/api/v1/posts/${postId}/comments?sort=${sort}&limit=20&cursor=current_opaque`,
+      expect.objectContaining({ expectedStatus: 200 }),
+    );
+    expect(result.html).toContain(`value="${sort}" selected=""`);
+    expect(result.html).toContain(
+      'comments=successor_opaque' + (sort === 'NEWEST' ? '' : '&amp;commentSort=' + sort),
+    );
+    expect(result.html).toContain(`action="/content/${postId}"`);
+    expect(result.html).not.toContain('name="comments"');
+    expect(result.html).toContain('Synthetic comment');
+  },
+);
+it.each(['bad', '', ['NEWEST', 'OLDEST']])(
+  'invalid or duplicate sort does not query the published thread: %j',
+  async (sort) => {
+    const result = await renderComments([], [comment], null, 'valid_cursor', sort);
+    expect(result.api).toHaveBeenCalledTimes(1);
+    expect(result.html).toContain('Choose a supported comment order.');
+    expect(result.html).toContain('Newest comments');
+    expect(result.html).not.toContain('Synthetic comment');
+  },
+);
+it('empty nonterminal page retains opaque continuation, repeated/duplicate cursors never claim the thread ended', async () => {
+  const empty = await renderComments([], [], 'next_opaque', 'current_opaque', 'MOST_LIKED');
+  expect(empty.html).toContain(
+    'No published comments on this page. More comments may be available.',
+  );
+  expect(empty.html).toContain('comments=next_opaque&amp;commentSort=MOST_LIKED');
+  expect(empty.html).not.toContain('No more comments.');
+  const repeated = await renderComments(
+    [],
+    [comment],
+    'current_opaque',
+    'current_opaque',
+    'MOST_LIKED',
+  );
+  expect(repeated.html).toContain('The current comment list could not be confirmed.');
+  expect(repeated.html).not.toContain('Synthetic comment');
+  const duplicate = await renderComments([], [], null, ['a', 'b'], 'OLDEST');
+  expect(duplicate.api).toHaveBeenCalledTimes(1);
+  expect(duplicate.html).toContain('Return to the first comments in this order.');
+  expect(duplicate.html).not.toContain('No more comments.');
+});
+it('selected post route forwards the exact query including duplicate values to the comments panel', async () => {
+  const result = await renderPost([post, insights, { total: 0, breakdown: {} }], {
+    comments: ['a', 'b'],
+    commentSort: 'OLDEST',
+  });
+  expect(result.html).toContain('data-sort="&quot;OLDEST&quot;"');
+  expect(result.html).toContain('data-cursor="[&quot;a&quot;,&quot;b&quot;]"');
 });

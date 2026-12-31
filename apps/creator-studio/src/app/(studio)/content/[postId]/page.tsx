@@ -40,10 +40,10 @@ export default async function PostInsightsPage({
   searchParams,
 }: {
   params: Promise<{ postId: string }>;
-  searchParams: Promise<{ comments?: string }>;
+  searchParams: Promise<{ comments?: string | string[]; commentSort?: string | string[] }>;
 }) {
   const { postId } = await params;
-  const { comments: commentsCursor } = await searchParams;
+  const { comments: commentsCursor, commentSort } = await searchParams;
   if (!postIdentity(postId)) notFound();
   const encoded = encodeURIComponent(postId);
   const read = { expectedStatus: 200, cache: 'no-store' as const };
@@ -215,7 +215,7 @@ export default async function PostInsightsPage({
         </p>
       ) : null}
 
-      <PostComments postId={postId} cursor={commentsCursor} />
+      <PostComments postId={postId} cursor={commentsCursor} sort={commentSort} />
     </>
   );
 }
