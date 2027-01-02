@@ -5748,6 +5748,22 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/api/v1/posts/{postId}/standalone-audience": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch: operations["changeStandaloneAudience"];
+        readonly trace?: never;
+    };
     readonly "/api/v1/presence": {
         readonly parameters: {
             readonly query?: never;
@@ -9598,6 +9614,7 @@ export interface components {
             readonly shareCount?: number;
             readonly state?: string;
             readonly viewerBookmarked?: boolean;
+            readonly viewerCanChangeStandaloneAudience: boolean;
             readonly viewerReaction?: string;
         };
         readonly PreferenceView: {
@@ -10438,6 +10455,12 @@ export interface components {
             readonly description?: string;
             readonly fullyRolledOutAt?: string;
             readonly key?: string;
+        };
+        readonly StandaloneAudienceRequest: {
+            /** @enum {string} */
+            readonly audience: "PUBLIC" | "FOLLOWERS" | "FRIENDS" | "CLOSE_FRIENDS" | "PRIVATE";
+            /** @enum {string} */
+            readonly expectedAudience: "PUBLIC" | "FOLLOWERS" | "FRIENDS" | "CLOSE_FRIENDS" | "PRIVATE";
         };
         readonly StateRequest: {
             /** @enum {string} */
@@ -11317,6 +11340,7 @@ export type SchemaStaffMember = components['schemas']['StaffMember'];
 export type SchemaStaffSummary = components['schemas']['StaffSummary'];
 export type SchemaStaffView = components['schemas']['StaffView'];
 export type SchemaStaleFlag = components['schemas']['StaleFlag'];
+export type SchemaStandaloneAudienceRequest = components['schemas']['StandaloneAudienceRequest'];
 export type SchemaStateRequest = components['schemas']['StateRequest'];
 export type SchemaStatus = components['schemas']['Status'];
 export type SchemaStatusResponse = components['schemas']['StatusResponse'];
@@ -21229,6 +21253,32 @@ export interface operations {
                     readonly [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    readonly changeStandaloneAudience: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly postId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["StandaloneAudienceRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["PostView"];
+                };
             };
         };
     };

@@ -9,6 +9,7 @@ import com.nexora.platform.id.Uuid7;
 import com.nexora.platform.ratelimit.RateLimitPolicy;
 import com.nexora.platform.ratelimit.RateLimiter;
 import com.nexora.platform.security.NexoraPrincipal;
+import com.nexora.platform.security.Permission;
 import com.nexora.posts.api.PollView;
 import com.nexora.posts.api.PostCreated;
 import com.nexora.posts.api.PostView;
@@ -2067,7 +2068,47 @@ public class PostService implements com.nexora.posts.api.PostComposition,
     public PostView changeAudience(NexoraPrincipal author, UUID postId, Audience audience,
                                   List<UUID> customUserIds) {
         PostEntity post = lockedOwnedLive(author, postId);
+        return changeLockedAudience(author, post, audience, customUserIds);
+    }
 
+    /** Conditional ordinary personal published post audience edit, narrower than the legacy route. */
+    @Transactional
+    public PostView changeStandaloneAudience(NexoraPrincipal author, UUID postId,
+                                              Audience expectedAudience, Audience audience) {
+        if (expectedAudience == null || !expectedAudience.isComparable()
+                || audience == null || !audience.isComparable()) {
+            throw NexoraException.validation("audience", "NOT_PERMITTED",
+                    "Choose an ordinary post audience.");
+        }
+        PostEntity post = lockedOwnedLive(author, postId);
+        if (!canChangeStandaloneAudience(author, post)) {
+            throw new NexoraException(ErrorCode.UNPROCESSABLE,
+                    "This post is not eligible for a standalone audience change.");
+        }
+        if (post.getAudience() != expectedAudience) {
+            throw NexoraException.conflict(ErrorCode.CONFLICT);
+        }
+        return changeLockedAudience(author, post, audience, List.of());
+    }
+
+    private static boolean canChangeStandaloneAudience(NexoraPrincipal viewer, PostEntity post) {
+        if (viewer == null || viewer.isAnonymous() || !viewer.userId().equals(post.getAuthorId())
+                || !viewer.accountState().canWrite() || !viewer.hasPermission(Permission.POSTS_POST_AUDIENCE_WRITE_OWN)
+                || post.isDeleted() || !post.isPublished() || post.isArchived() || post.isRemovedByCommunity()
+                || post.getAuthorPageId() != null || post.isInCommunity() || post.isInEvent()
+                || post.getOriginalPostId() != null || post.getScheduledFor() != null
+                || !post.getAudience().isComparable()) {
+            return false;
+        }
+        return switch (post.getKind()) {
+            case TEXT, IMAGE, GALLERY, VIDEO, GIF, POLL, LINK -> true;
+            default -> false;
+        };
+    }
+
+    private PostView changeLockedAudience(NexoraPrincipal author, PostEntity post, Audience audience,
+                                          List<UUID> customUserIds) {
+        UUID postId = post.getId();
         PrivacyLevel ceiling = privacy.settingsOf(author.userId())
                 .level(PrivacySetting.POST_VISIBILITY_CEILING);
         Audience effective = evaluator.effectiveAudience(audience, ceiling);
@@ -2831,7 +2872,8 @@ public class PostService implements com.nexora.posts.api.PostComposition,
                 own && post.isRemovedByCommunity()
                         ? new PostView.CommunityRemoval(post.getCommunityRemovalReason().name(),
                                 post.getCommunityRemovedAt())
-                        : null);
+                        : null,
+                canChangeStandaloneAudience(viewer, post));
     }
 
     /**

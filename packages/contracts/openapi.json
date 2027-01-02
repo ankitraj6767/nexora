@@ -7691,10 +7691,16 @@
           "viewerBookmarked": {
             "type": "boolean"
           },
+          "viewerCanChangeStandaloneAudience": {
+            "type": "boolean"
+          },
           "viewerReaction": {
             "type": "string"
           }
         },
+        "required": [
+          "viewerCanChangeStandaloneAudience"
+        ],
         "type": "object"
       },
       "PreferenceView": {
@@ -10164,6 +10170,35 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "StandaloneAudienceRequest": {
+        "properties": {
+          "audience": {
+            "enum": [
+              "PUBLIC",
+              "FOLLOWERS",
+              "FRIENDS",
+              "CLOSE_FRIENDS",
+              "PRIVATE"
+            ],
+            "type": "string"
+          },
+          "expectedAudience": {
+            "enum": [
+              "PUBLIC",
+              "FOLLOWERS",
+              "FRIENDS",
+              "CLOSE_FRIENDS",
+              "PRIVATE"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "audience",
+          "expectedAudience"
+        ],
         "type": "object"
       },
       "StateRequest": {
@@ -26916,6 +26951,47 @@
               }
             },
             "description": "Created"
+          }
+        },
+        "tags": [
+          "post-controller"
+        ]
+      }
+    },
+    "/api/v1/posts/{postId}/standalone-audience": {
+      "patch": {
+        "operationId": "changeStandaloneAudience",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "postId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StandaloneAudienceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostView"
+                }
+              }
+            },
+            "description": "OK"
           }
         },
         "tags": [

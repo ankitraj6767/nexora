@@ -138,7 +138,11 @@ public record PostView(
          * "Removed by community moderators" with the reason. Only ever non-null for the post's own author; which
          * moderator removed it is never included. Additive; null everywhere else.
          */
-        CommunityRemoval communityRemoval
+        CommunityRemoval communityRemoval,
+        /** Affordance for the narrower standalone own-audience route; false is not an explanation of why. */
+        @io.swagger.v3.oas.annotations.media.Schema(
+                requiredMode = io.swagger.v3.oas.annotations.media.Schema.RequiredMode.REQUIRED)
+        boolean viewerCanChangeStandaloneAudience
 ) {
 
     /**

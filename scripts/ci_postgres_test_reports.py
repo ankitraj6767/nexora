@@ -138,6 +138,7 @@ REQUIRED = {
     "com.nexora.posts.domain.PollCreationPrecisionDbTest": 3,
     "com.nexora.posts.domain.PollLifecycleDbTest": 8,
     "com.nexora.posts.domain.PostReceiptPrecisionDbTest": 9,
+    "com.nexora.posts.domain.StandaloneAudienceDbTest": 7,
     "com.nexora.posts.domain.RepostOwnerDeleteDbTest": 4,
     "com.nexora.posts.domain.ScheduledCaptionReceiptDbTest": 1,
     "com.nexora.posts.domain.ScheduledTimingDbTest": 6,

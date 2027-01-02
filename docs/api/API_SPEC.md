@@ -591,6 +591,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | PATCH  | `/api/v1/posts/{postId}/scheduled-caption`                              | `posts:post:update:own`                                              |
 | DELETE | `/api/v1/posts/{postId}/share`                                          | `posts:share:write`                                                  |
 | POST   | `/api/v1/posts/{postId}/share`                                          | `posts:share:write`                                                  |
+| PATCH  | `/api/v1/posts/{postId}/standalone-audience`                            | `posts:post:audience:write:own`                                      |
 | GET    | `/api/v1/users/me/hashtags`                                             | `posts:hashtag:follow:own`                                           |
 |        | **`privacy`**                                                           |                                                                      |
 | GET    | `/api/v1/privacy/settings`                                              | `users:privacy:read:own`                                             |
@@ -743,7 +744,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/users/me/preferences`                                          | `users:account:read:own`                                             |
 | PATCH  | `/api/v1/users/me/preferences`                                          | `users:profile:write:own`                                            |
 
-**516 routes.** Regenerate with `scripts/list-routes.sh`.
+**517 routes.** Regenerate with `scripts/list-routes.sh`.
 
 <!-- END GENERATED ROUTES -->
 
@@ -1138,6 +1139,26 @@ last returned visible post. A short page can continue; if the bound is reached w
 anchor or established exhaustion, return `503 DEPENDENCY_UNAVAILABLE`, not a false empty end.
 A null cursor denotes exhaustion of the current visible timeline, not an exact count or immutable
 snapshot. The existing legacy author/own arrays, author media, pending and archive routes are unchanged.
+
+#### Own standalone published post audience
+
+`PATCH /posts/{postId}/standalone-audience` uses the existing `posts:post:audience:write:own`
+permission and returns native `PostView` with status 200. Both `expectedAudience` (the reviewed
+current audience) and `audience` (the new choice) are required, and both accept only
+`PUBLIC`, `FOLLOWERS`, `FRIENDS`, `CLOSE_FRIENDS` or `PRIVATE`. Send no custom allow-list.
+
+The new required boolean `PostView.viewerCanChangeStandaloneAudience` is an affordance, not a
+reason for ineligibility. Only explicit true permits showing this control; still recheck on write.
+The server locks the current own post and requires a live, nonarchived, published, ordinary
+personal post, excluding Page, community, event discussion, repost, quote, short video and
+custom-audience rows. An absent or nonowned row is not found, an ineligible owned row is
+unprocessable, and an audience changed since review returns conflict. The comparison covers
+the reviewed audience, not every property of the post.
+
+The successful response reports the effective audience after applying the existing account
+visibility ceiling; it can be narrower than the requested choice. The existing audience-change
+event semantics and legacy `PATCH /posts/{postId}/audience` remain unchanged. Clients should
+confirm the actual effective receipt and never infer success from the requested choice.
 
 #### Post insights — `GET /posts/{postId}/insights`
 

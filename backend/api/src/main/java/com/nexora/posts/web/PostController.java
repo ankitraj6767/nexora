@@ -435,6 +435,15 @@ public class PostController {
                 request.audience(), request.customAudienceUserIds());
     }
 
+    /** Conditional own standalone published post audience change; no custom or container edit. */
+    @PatchMapping("/{postId}/standalone-audience")
+    @RequiresPermission(Permission.POSTS_POST_AUDIENCE_WRITE_OWN)
+    public PostView changeStandaloneAudience(@PathVariable UUID postId,
+                                              @Valid @RequestBody StandaloneAudienceRequest request) {
+        return posts.changeStandaloneAudience(CurrentPrincipal.require(), postId,
+                Audience.valueOf(request.expectedAudience().name()), Audience.valueOf(request.audience().name()));
+    }
+
     @DeleteMapping("/{postId}")
     @RequiresPermission(value = Permission.POSTS_POST_DELETE_OWN, audited = true)
     @ResponseStatus(HttpStatus.NO_CONTENT)
@@ -641,6 +650,16 @@ public class PostController {
             @jakarta.validation.constraints.NotNull Instant expectedScheduledFor
     ) {
         @Override public String toString() { return "ScheduledCaptionRequest[body withheld]"; }
+    }
+
+    public enum StandaloneAudience {
+        PUBLIC, FOLLOWERS, FRIENDS, CLOSE_FRIENDS, PRIVATE
+    }
+
+    public record StandaloneAudienceRequest(
+            @jakarta.validation.constraints.NotNull StandaloneAudience expectedAudience,
+            @jakarta.validation.constraints.NotNull StandaloneAudience audience
+    ) {
     }
 
     public record ChangeAudienceRequest(
