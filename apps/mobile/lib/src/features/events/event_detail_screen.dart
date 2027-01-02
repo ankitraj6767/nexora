@@ -5,14 +5,18 @@ import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 
+import '../../core/api_exception.dart';
+import '../../core/system_share.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/event.dart';
 import '../../services/services.dart';
 import '../../services/community_service.dart';
 import '../../services/session_controller.dart';
+import '../../theme/brand.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../util/format.dart';
+import '../../util/event_calendar.dart';
 import '../../widgets/avatar.dart';
 import '../../widgets/states.dart';
 import '../../widgets/user_picker.dart';
@@ -46,6 +50,7 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
   Object? _error;
   bool _loading = true, _busy = false, _review = false, _copying = false;
   bool _linkReady = false, _rosterFailed = false, _inviteUnknown = false;
+  bool _calendarBusy = false, _calendarReview = false;
   final _scroll = ScrollController();
   var _discussionKey = GlobalKey();
   bool _discussionRevealed = false;
@@ -132,6 +137,8 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
       _review = false;
       _inviteUnknown = false;
       _copying = false;
+      _calendarBusy = false;
+      _calendarReview = false;
       _linkReady = false;
       _rosterFailed = false;
       _discussionRevealed = false;
@@ -183,6 +190,8 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
   }
 
   void _retireSensitive() {
+    _calendarBusy = false;
+    _calendarReview = false;
     _linkReady = false;
     _copying = false;
     _attendees = const [];
@@ -227,6 +236,8 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
       _error = null;
       _linkReady = true;
       _copying = false;
+      _calendarBusy = false;
+      _calendarReview = false;
       _attendees = const [];
       _rosterFailed = false;
     });
@@ -501,6 +512,83 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
     }
   }
 
+  Future<void> _shareCalendar(
+    Event selected,
+    int generation,
+    BuildContext anchor,
+  ) async {
+    bool current() =>
+        mounted &&
+        _selected(selected, generation) &&
+        !_busy &&
+        (ModalRoute.isCurrentOf(context) ?? false);
+    DateTime now() => DateTime.now().toUtc();
+    if (!current() ||
+        _calendarBusy ||
+        _calendarReview ||
+        !PublicEventCalendarSnapshot.canOffer(selected, now())) {
+      return;
+    }
+    setState(() => _calendarBusy = true);
+    try {
+      final snapshot = await _services.events.publicCalendarExact(
+        selected.id,
+        productName: Brand.name,
+        now: now,
+      );
+      if (!current()) return;
+      if (snapshot == null || !snapshot.matches(selected, now())) {
+        setState(() => _calendarReview = true);
+        if (mounted) {
+          showMessage(
+            context,
+            L10n.of(context).eventCalendarChanged,
+            isError: true,
+          );
+        }
+        return;
+      }
+      // The tap and current visible route are the only handoff authority.
+      // A dismissed/offstage button or retired selection cannot launch it.
+      if (!anchor.mounted) return;
+      final origin = SystemShare.originOf(anchor);
+      if (origin == null || !current() || !snapshot.startsAt.isAfter(now())) {
+        return;
+      }
+      final outcome = await SystemShare.shareCalendarFile(
+        snapshot.bytes,
+        origin: origin,
+      );
+      if (mounted && current() && outcome == SystemShareOutcome.unavailable) {
+        showMessage(
+          context,
+          L10n.of(context).eventCalendarShareUnavailable,
+          isError: true,
+        );
+      }
+      // A platform handoff is not evidence of a calendar import. Dismissal
+      // and success do not produce a fabricated calendar receipt.
+    } catch (error) {
+      if (!current()) return;
+      if (error is ApiException && (error.isForbidden || error.isNotFound)) {
+        _retireProjection();
+        _unconfirmed(_generation, selected.id);
+        return;
+      }
+      if (mounted) {
+        showMessage(
+          context,
+          L10n.of(context).eventCalendarShareUnavailable,
+          isError: true,
+        );
+      }
+    } finally {
+      if (_selected(selected, generation)) {
+        setState(() => _calendarBusy = false);
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
@@ -623,6 +711,30 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
                         ? l10n.eventDetailLocalTime
                         : l10n.eventDetailLocalTimeWithHost(event.timezone!),
                   ),
+                  if (PublicEventCalendarSnapshot.canOffer(
+                    event,
+                    DateTime.now().toUtc(),
+                  )) ...[
+                    const SizedBox(height: Space.x8),
+                    if (_calendarReview)
+                      Text(l10n.eventCalendarChanged)
+                    else
+                      Builder(
+                        builder: (anchor) => OutlinedButton.icon(
+                          key: const Key('event-calendar-share'),
+                          onPressed: _busy || _calendarBusy
+                              ? null
+                              : () => _shareCalendar(event, generation, anchor),
+                          icon: const Icon(Icons.event_available_outlined),
+                          label: Text(l10n.eventCalendarShare),
+                        ),
+                      ),
+                    Text(
+                      l10n.eventCalendarSnapshot,
+                      style: TextStyle(color: colors.textMuted, fontSize: 12),
+                    ),
+                    const SizedBox(height: Space.x8),
+                  ],
                   if (event.online)
                     _InfoRow(
                       icon: Icons.videocam_outlined,

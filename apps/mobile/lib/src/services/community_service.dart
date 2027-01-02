@@ -3,6 +3,7 @@ import '../core/api_exception.dart';
 import '../models/community.dart';
 import '../models/cursor_page.dart';
 import '../models/event.dart';
+import '../util/event_calendar.dart';
 
 /// Communities — which are also groups; there is no second concept.
 class CommunityService {
@@ -1775,6 +1776,44 @@ class EventService {
     );
     if (!whole) throw const FormatException('Unconfirmed event response');
     return _eventReceipt(raw, expectedId: eventId);
+  }
+
+  /// A fresh exact same-event receipt for the public local calendar snapshot.
+  /// Keep the original UTC wire strings: Event.fromJson alone normalizes
+  /// some malformed calendar dates and cannot prove their exact form.
+  Future<PublicEventCalendarSnapshot?> publicCalendarExact(
+    String eventId, {
+    required String productName,
+    required DateTime Function() now,
+  }) async {
+    final epoch = _api.credentialEpoch, session = _api.sessionGeneration;
+    if (!_api.hasSession) {
+      throw const FormatException('Event scope unavailable');
+    }
+    var whole = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/events/${Uri.encodeComponent(eventId)}',
+      fresh: true,
+      onHeaders: (headers) => whole = _wholeEventJson(headers),
+    );
+    if (!whole ||
+        !_api.hasSession ||
+        epoch != _api.credentialEpoch ||
+        session != _api.sessionGeneration) {
+      throw const FormatException('Unconfirmed event calendar response');
+    }
+    _eventReceipt(raw, expectedId: eventId);
+    final fields = raw as Map<String, dynamic>;
+    return PublicEventCalendarSnapshot.checked(
+      id: fields['id'],
+      title: fields['title'],
+      visibility: fields['visibility'],
+      state: fields['state'],
+      startsAt: fields['startsAt'],
+      endsAt: fields['endsAt'],
+      productName: productName,
+      now: now(),
+    );
   }
 
   /// Current community context for the event form; route extras are display

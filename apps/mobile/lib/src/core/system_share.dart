@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter/widgets.dart';
 import 'package:share_plus/share_plus.dart';
 
@@ -27,6 +29,29 @@ class SystemShare {
   }) async {
     final result = await SharePlus.instance.share(
       ShareParams(uri: uri, subject: subject, sharePositionOrigin: origin),
+    );
+    return switch (result.status) {
+      ShareResultStatus.success => SystemShareOutcome.shared,
+      ShareResultStatus.dismissed => SystemShareOutcome.dismissed,
+      ShareResultStatus.unavailable => SystemShareOutcome.unavailable,
+    };
+  }
+
+  /// Public event calendar bytes, behind the same explicit platform seam.
+  /// No app-managed path or persistent file is retained by this client.
+  static Future<SystemShareOutcome> Function(Uint8List bytes, {Rect? origin})
+  shareCalendarFile = _platformCalendar;
+
+  static Future<SystemShareOutcome> _platformCalendar(
+    Uint8List bytes, {
+    Rect? origin,
+  }) async {
+    final result = await SharePlus.instance.share(
+      ShareParams(
+        files: [XFile.fromData(bytes, mimeType: 'text/calendar')],
+        fileNameOverrides: const ['event.ics'],
+        sharePositionOrigin: origin,
+      ),
     );
     return switch (result.status) {
       ShareResultStatus.success => SystemShareOutcome.shared,

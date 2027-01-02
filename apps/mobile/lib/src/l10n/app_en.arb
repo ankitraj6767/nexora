@@ -4740,5 +4740,9 @@
         "type": "int"
       }
     }
-  }
+  },
+  "eventCalendarShare": "Share calendar file",
+  "eventCalendarSnapshot": "This is a snapshot of the public event title and time, not a subscription or invitation. It does not update automatically; another app may keep the file.",
+  "eventCalendarChanged": "The event or its calendar details changed. Refresh and review before sharing.",
+  "eventCalendarShareUnavailable": "The calendar file could not be shared. You can try again."
 }
