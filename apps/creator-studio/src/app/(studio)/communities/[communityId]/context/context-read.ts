@@ -4,6 +4,8 @@ import { instantKey } from '../../../content/scheduled/scheduled-receipt';
 import { readOwnScope } from '../../../pages/managed-pages-read';
 import { checkedCommunity } from '../community-read';
 import { communityDisplayName, isNativeCommunityName } from '../presentation-receipt';
+import { checkedRules, validRuleScope, type RuleRow, type RuleScope } from './rule-receipt';
+export { checkedRules } from './rule-receipt';
 
 const LIMIT = 20;
 const read = { expectedStatus: 200, cache: 'no-store' } as const;
@@ -12,51 +14,11 @@ function object(raw: unknown): Record<string, unknown> | null {
     ? (raw as Record<string, unknown>)
     : null;
 }
-export interface RuleRow {
-  id: string;
-  number: number;
-  title: string;
-  description: string;
-}
 export interface AnnouncementRow {
   id: string;
   body: string;
   createdAt: string;
   pinnedUntil: string | null;
-}
-export function checkedRules(raw: unknown): RuleRow[] | null {
-  if (!Array.isArray(raw) || raw.length > LIMIT) return null;
-  const result: RuleRow[] = [];
-  const ids = new Set<string>();
-  let previous = -1;
-  for (const value of raw as unknown[]) {
-    const row = object(value);
-    if (
-      !row ||
-      !isUuid(row.id) ||
-      ids.has(row.id.toLowerCase()) ||
-      typeof row.sortOrder !== 'number' ||
-      !Number.isInteger(row.sortOrder) ||
-      row.sortOrder < 0 ||
-      row.sortOrder > 32767 ||
-      row.sortOrder < previous ||
-      !isNativeCommunityName(row.title) ||
-      row.title.length > 160 ||
-      (row.description != null &&
-        (typeof row.description !== 'string' || row.description.length > 1000))
-    )
-      return null;
-    ids.add(row.id.toLowerCase());
-    previous = row.sortOrder;
-    // Native legacy order can include gaps or ties; never renumber or resort them.
-    result.push({
-      id: row.id,
-      number: row.sortOrder,
-      title: row.title,
-      description: row.description ?? '',
-    });
-  }
-  return result;
 }
 export function checkedAnnouncements(raw: unknown, communityId: string): AnnouncementRow[] | null {
   if (!isUuid(communityId) || !Array.isArray(raw) || raw.length > LIMIT) return null;
@@ -108,6 +70,7 @@ export type ContextRead =
       status: 'ready';
       communityId: string;
       name: string;
+      manager: RuleScope;
       rules: Read<RuleRow[]>;
       announcements: Read<AnnouncementRow[]>;
     }
@@ -161,8 +124,10 @@ export async function readContext(communityId: unknown): Promise<ContextRead> {
   if (confirmedOwner.value.actor !== actor) return { status: 'unavailable' };
   const confirmed = await header(path, communityId, actor);
   if (confirmed.status !== 'ready') return { status: confirmed.status };
+  const role = confirmed.community.viewerRole;
   if (
-    confirmed.community.viewerRole !== initial.community.viewerRole ||
+    (role !== 'OWNER' && role !== 'MODERATOR') ||
+    role !== initial.community.viewerRole ||
     confirmed.community.slug !== initial.community.slug
   )
     return { status: 'unavailable' };
@@ -170,7 +135,38 @@ export async function readContext(communityId: unknown): Promise<ContextRead> {
     status: 'ready',
     communityId: confirmed.community.id,
     name: communityDisplayName(confirmed.community.name, confirmed.community.slug),
+    manager: { actor, communityId: confirmed.community.id, role, slug: confirmed.community.slug },
     rules,
     announcements,
   };
+}
+
+/** A rule-only fresh read for the existing current management action. No announcement fanout. */
+export async function readRuleSnapshot(scope: RuleScope): Promise<Read<RuleRow[]>> {
+  if (!validRuleScope(scope)) return { status: 'unavailable' };
+  const own = await readOwnScope();
+  if (own.status !== 'ready') return { status: own.status };
+  if (own.value.actor !== scope.actor) return { status: 'unavailable' };
+  const path = `/api/v1/communities/${encodeURIComponent(scope.communityId)}`;
+  const current = await header(path, scope.communityId, scope.actor);
+  if (current.status === 'denied') return { status: 'denied' };
+  if (
+    current.status !== 'ready' ||
+    current.community.viewerRole !== scope.role ||
+    current.community.slug !== scope.slug
+  )
+    return { status: 'unavailable' };
+  const rules = await section(path + '/rules', checkedRules);
+  const finalActor = await readOwnScope();
+  if (finalActor.status !== 'ready') return { status: finalActor.status };
+  if (finalActor.value.actor !== scope.actor) return { status: 'unavailable' };
+  const finalHeader = await header(path, scope.communityId, scope.actor);
+  if (finalHeader.status === 'denied') return { status: 'denied' };
+  if (
+    finalHeader.status !== 'ready' ||
+    finalHeader.community.viewerRole !== scope.role ||
+    finalHeader.community.slug !== scope.slug
+  )
+    return { status: 'unavailable' };
+  return rules;
 }

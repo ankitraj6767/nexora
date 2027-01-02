@@ -110,6 +110,7 @@ it('exact owner read and post-read current actor/role, native bounded paths and 
     status: 'ready',
     communityId: id,
     name: community.name,
+    manager: { actor: owner, communityId: id, role: 'OWNER', slug: community.slug },
     rules: { status: 'ready', value: checkedRules(rules) },
     announcements: { status: 'ready', value: checkedAnnouncements(announcements, id) },
   });

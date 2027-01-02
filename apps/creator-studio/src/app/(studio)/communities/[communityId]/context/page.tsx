@@ -4,6 +4,7 @@ import { notFound } from 'next/navigation';
 import { AccessNotice, ErrorNote, PageHeader } from '@/components/ui';
 import { shortDateTime } from '@/lib/format';
 import { readContext } from './context-read';
+import { RuleEditor } from './RuleEditor';
 
 export const metadata: Metadata = {
   title: 'Community rules and announcements',
@@ -54,8 +55,8 @@ export default async function CommunityContextPage({
         }
       />
       <p className="mb-24 text-sm text-text-muted">
-        Read the current rules and announcements while reviewing community activity. Rule and
-        announcement changes are managed in the main app.
+        Read the current rules and announcements while reviewing community activity. Add or edit
+        rules here; rule removal and announcement changes remain in the main app.
       </p>
       <section className="mb-24" aria-labelledby="rules-heading">
         <h2 id="rules-heading" className="mb-12 text-sm font-semibold uppercase tracking-wide">
@@ -70,22 +71,12 @@ export default async function CommunityContextPage({
               Retry rules
             </Link>
           </div>
-        ) : result.rules.value.length === 0 ? (
-          <p className="nx-card p-16 text-sm text-text-muted">No community rules were returned.</p>
         ) : (
-          <ul className="nx-card divide-y divide-border">
-            {result.rules.value.map((rule) => (
-              <li key={rule.id} className="space-y-8 p-16">
-                <p className="text-xs font-semibold text-text-muted">Rule {rule.number}</p>
-                <h3 className="whitespace-pre-wrap break-words font-medium">{rule.title}</h3>
-                {rule.description ? (
-                  <p className="whitespace-pre-wrap break-words text-sm text-text-muted">
-                    {rule.description}
-                  </p>
-                ) : null}
-              </li>
-            ))}
-          </ul>
+          <RuleEditor
+            key={`${result.manager.actor}:${result.communityId}:${result.manager.role}`}
+            scope={result.manager}
+            initialRules={result.rules.value}
+          />
         )}
       </section>
       <section className="mb-24" aria-labelledby="announcements-heading">
