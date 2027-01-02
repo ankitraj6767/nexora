@@ -82,6 +82,15 @@ export default async function HostedEventsPage({
                   <p className="text-sm text-text-muted">
                     {exactCount(e.goingCount)} going · {exactCount(e.interestedCount)} interested
                   </p>
+                  {e.canEditText ? (
+                    <Link
+                      href={'/events/' + e.id + '/edit'}
+                      prefetch={false}
+                      className="nx-btn-secondary"
+                    >
+                      Edit event text
+                    </Link>
+                  ) : null}
                 </li>
               ))}
             </ul>

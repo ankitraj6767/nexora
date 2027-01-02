@@ -1,6 +1,7 @@
 import { api, ApiError, redirectUnauthenticated } from '@/lib/api';
 import { isUuid, ownAuthorId } from '../content/post-receipt';
 import { instantKey } from '../content/scheduled/scheduled-receipt';
+import { checkedEvent } from './[eventId]/edit/receipt';
 export const EVENT_LIMIT = 20;
 const CURSOR = /^[A-Za-z0-9_-]{1,2048}$/;
 const VISIBILITIES = [
@@ -46,6 +47,7 @@ export interface HostedEvent {
   visibility: Visibility;
   goingCount: number;
   interestedCount: number;
+  canEditText: boolean;
 }
 export interface HostedPage {
   items: HostedEvent[];
@@ -114,6 +116,7 @@ export function checkedHostedPage(raw: unknown, owner: string, cursor?: string):
       visibility: e.visibility,
       goingCount: e.goingCount,
       interestedCount: e.interestedCount,
+      canEditText: checkedEvent(e, e.id, owner) !== null,
     });
   }
   return { items, nextCursor: p.nextCursor, filtered };

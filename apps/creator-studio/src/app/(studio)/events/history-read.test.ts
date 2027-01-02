@@ -52,6 +52,7 @@ it('native current hosted + RSVP mixed rows only exact personal host projection,
         visibility: 'PRIVATE',
         goingCount: 1,
         interestedCount: 0,
+        canEditText: false,
       },
     ],
     nextCursor: 'opaque_next',
@@ -123,5 +124,22 @@ it('exact native invalid cursor vs unavailable/denied; no fallback or other read
       .mockRejectedValueOnce(new ApiError(status, { error: { code, message: 'Fixture' } }, ''));
     expect(await readHostedEvents('opaque_current')).toEqual({ status: expected });
     expect(api).toHaveBeenCalledTimes(2);
+  }
+});
+
+it('only exact supported scheduled offline hosted row enables text editing', () => {
+  const editable = { ...host, online: false, onlineUrl: null, createdAt: '2027-01-01T00:00:00Z' };
+  expect(checkedHostedPage({ ...envelope, items: [editable] }, owner)?.items[0]?.canEditText).toBe(
+    true,
+  );
+  for (const row of [
+    { ...editable, state: 'CANCELLED' },
+    { ...editable, state: 'COMPLETED' },
+    { ...editable, online: true },
+    { ...editable, locationLat: 1 },
+  ]) {
+    expect(checkedHostedPage({ ...envelope, items: [row] }, owner)?.items[0]?.canEditText).toBe(
+      false,
+    );
   }
 });

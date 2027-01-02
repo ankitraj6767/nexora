@@ -103,6 +103,7 @@ it('actual SSR exact UTC native visible title/state/count, no host hydration or 
           visibility: 'PRIVATE',
           goingCount: 1,
           interestedCount: 0,
+          canEditText: false,
         },
       ],
     },
@@ -129,4 +130,30 @@ it('unavailable exact retry and invalid restart distinct, denied with no event c
   const denied = await render({ status: 'denied' });
   expect(denied.html).toContain('Denied: your hosted events');
   expect(denied.links).toEqual([]);
+});
+
+it('scheduled personal hosted event has explicit non-prefetched text editing entry', async () => {
+  const v = await render({
+    status: 'ready',
+    owner,
+    page: {
+      nextCursor: null,
+      filtered: 0,
+      items: [
+        {
+          id,
+          title: 'Future event',
+          startsAt: '2027-01-03T00:30:00Z',
+          endsAt: null,
+          state: 'SCHEDULED',
+          visibility: 'PRIVATE',
+          goingCount: 1,
+          interestedCount: 0,
+          canEditText: true,
+        },
+      ],
+    },
+  });
+  expect(v.links).toContainEqual({ href: '/events/' + id + '/edit', prefetch: false });
+  expect(v.html).toContain('Edit event text');
 });
