@@ -4,6 +4,7 @@ import { instantKey } from '../../../content/scheduled/scheduled-receipt';
 import { validScheduledCursor } from '../../../content/scheduled/scheduled-list';
 import { readOwnScope } from '../../../pages/managed-pages-read';
 import { checkedCommunity } from '../community-read';
+import { communityDisplayName } from '../presentation-receipt';
 const LIMIT = 20;
 const ACTION_TARGET = {
   MEMBER_REMOVED: 'MEMBER',
@@ -251,7 +252,13 @@ export async function readActivity(
             : null;
         }),
   ]);
-  return { status: 'ready', communityId: community.id, name: community.name, log, roster };
+  return {
+    status: 'ready',
+    communityId: community.id,
+    name: communityDisplayName(community.name, community.slug),
+    log,
+    roster,
+  };
 }
 export function activityHref(
   communityId: string,

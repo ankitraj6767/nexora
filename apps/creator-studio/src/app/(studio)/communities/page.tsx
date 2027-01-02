@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { exactCount } from '@/lib/format';
 import { AccessNotice, EmptyState, ErrorNote, PageHeader, StatTile } from '@/components/ui';
 import { readCommunityList, type QueueCount } from './community-list-read';
+import { communityDisplayName } from './[communityId]/presentation-receipt';
 
 export const metadata: Metadata = { title: 'Communities' };
 
@@ -98,7 +99,7 @@ export default async function CommunitiesPage({
                         href={`/communities/${community.id}`}
                         className="nx-focusable rounded-sm font-medium text-accent-text underline"
                       >
-                        {community.name}
+                        {communityDisplayName(community.name, community.slug)}
                       </Link>
                       <span className="block text-xs text-text-muted">
                         c/{community.slug} · {community.visibility.toLowerCase()}

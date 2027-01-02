@@ -71,7 +71,16 @@ it('native current role and exact targeted oldest queue, no invented actor/autho
     .mockResolvedValueOnce([held]);
   expect(await readCommunity(id)).toMatchObject({
     status: 'ready',
-    community: { id, viewerRole: 'OWNER' },
+    community: {
+      id,
+      viewerRole: 'OWNER',
+      presentation: {
+        id,
+        ownerId: owner,
+        slug: community.slug,
+        values: { name: community.name, description: '', category: '' },
+      },
+    },
     requests: {
       status: 'ready',
       value: {
@@ -258,4 +267,29 @@ it('native signed join cursor scoped to exact route, repeated/invalid/stale neve
     requests: { status: 'unavailable' },
     pending: { status: 'ready' },
   });
+});
+
+it('malformed optional presentation never enables owner editor but preserves existing moderation queues', async () => {
+  vi.mocked(api)
+    .mockResolvedValueOnce(me)
+    .mockResolvedValueOnce({ ...community, description: 42 })
+    .mockResolvedValueOnce({ items: [] })
+    .mockResolvedValueOnce([]);
+  const result = await readCommunity(id);
+  expect(result.status).toBe('ready');
+  if (result.status === 'ready') {
+    expect(result.community.presentation).toBeUndefined();
+    expect(result.requests.status).toBe('ready');
+    expect(result.pending.status).toBe('ready');
+  }
+  expect(api).toHaveBeenCalledTimes(4);
+});
+
+it('native nonbreaking-only name remains exact in owner and header receipt; Java blank fails', () => {
+  const name = '\u00A0';
+  expect(checkedCommunity({ ...community, name }, id, owner)).toMatchObject({
+    name,
+    presentation: { values: { name } },
+  });
+  expect(checkedCommunity({ ...community, name: '\u2003\u3000' }, id, owner)).toBeNull();
 });

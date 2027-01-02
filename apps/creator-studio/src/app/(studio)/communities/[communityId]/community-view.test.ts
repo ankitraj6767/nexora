@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 import type { CommunityRead } from './community-read';
+import { communityDisplayName } from './presentation-receipt';
 import type { PostMediaRead } from '@/lib/post-media-preview';
 type Page = typeof import('./page').default;
 const source = ts.transpileModule(readFileSync(new URL('./page.tsx', import.meta.url), 'utf8'), {
@@ -29,6 +30,11 @@ async function render(result: CommunityRead, joinCursor?: string) {
         createElement('a', { href }, children),
     },
     './community-read': { readCommunity: read },
+    './presentation-receipt': { communityDisplayName },
+    './CommunityPresentationForm': {
+      CommunityPresentationForm: ({ community }: { community: { values: { name: string } } }) =>
+        createElement('p', null, `Owner edit: ${community.values.name}`),
+    },
     '@/components/ui': {
       PageHeader: ({ title, action }: { title: string; action?: ReactNode }) =>
         createElement(Fragment, null, createElement('h1', null, title), action),
@@ -226,4 +232,50 @@ it('held media-only post carries exact attachment into preview without changing 
   expect(result.html).toContain(request);
   expect(result.html).toContain('(no caption)');
   expect(result.html).toContain('Held ' + id + ' ' + post);
+});
+
+it('only the exact owner presentation receipt enables the new editor; queues remain separate', async () => {
+  const ready = {
+    status: 'ready' as const,
+    community,
+    requests: { status: 'ready' as const, value: { items: [], nextCursor: null } },
+    pending: { status: 'ready' as const, value: [] },
+  };
+  const presentation = {
+    id,
+    ownerId: owner,
+    slug: community.slug,
+    values: { name: community.name, description: '', category: '' },
+  };
+  const owned = await render({ ...ready, community: { ...community, presentation } });
+  expect(owned.html).toContain('Owner edit: Synthetic community');
+  expect(owned.html).toContain('No join requests are available to review.');
+  const invalid = await render(ready);
+  expect(invalid.html).toContain(
+    'The current community details could not be confirmed for editing.',
+  );
+  expect(invalid.html).not.toContain('Owner edit:');
+  const moderator = await render({
+    ...ready,
+    community: { ...community, viewerRole: 'MODERATOR', presentation },
+  });
+  expect(moderator.html).not.toContain('Owner edit:');
+});
+
+it('visually blank native community name has a display-only slug heading', async () => {
+  const name = '\u00A0';
+  const presentation = {
+    id,
+    ownerId: owner,
+    slug: community.slug,
+    values: { name, description: '', category: '' },
+  };
+  const result = await render({
+    status: 'ready',
+    community: { ...community, name, presentation },
+    requests: { status: 'ready', value: { items: [], nextCursor: null } },
+    pending: { status: 'ready', value: [] },
+  });
+  expect(result.html).toContain(`<h1>c/${community.slug}</h1>`);
+  expect(result.html).toContain('Owner edit: ' + name);
 });

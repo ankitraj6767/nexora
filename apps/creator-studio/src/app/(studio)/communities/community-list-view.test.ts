@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 import type { CommunityListRead } from './community-list-read';
+import { communityDisplayName } from './[communityId]/presentation-receipt';
 type Page = typeof import('./page').default;
 const source = ts.transpileModule(readFileSync(new URL('./page.tsx', import.meta.url), 'utf8'), {
   fileName: 'page.tsx',
@@ -28,6 +29,7 @@ async function render(result: CommunityListRead, cursor?: string | string[]) {
         createElement('a', { href }, children),
     },
     './community-list-read': { readCommunityList: read },
+    './[communityId]/presentation-receipt': { communityDisplayName },
     '@/components/ui': {
       PageHeader: ({ title, action }: { title: string; action?: ReactNode }) =>
         createElement(Fragment, null, createElement('h1', null, title), action),
@@ -131,4 +133,22 @@ it('member-only current page retains more communities and explicit first-page re
   expect(invalid.html).toContain('This communities list page is no longer available.');
   expect(invalid.html).toContain('Back to the first page');
   expect(invalid.html).not.toContain('No moderated communities');
+});
+
+it('visually blank valid native community name keeps a usable exact slug management link', async () => {
+  const result = await render({
+    status: 'ready',
+    rows: [
+      {
+        community: { ...community, name: '\u00A0' },
+        requests: { status: 'ready', visible: 0, more: false },
+        pending: { status: 'ready', visible: 0, more: false },
+      },
+    ],
+    listed: 1,
+    memberOnly: 0,
+    memberSum: 1,
+    nextCursor: null,
+  });
+  expect(result.html).toContain(`href="/communities/${id}">c/${community.slug}</a>`);
 });

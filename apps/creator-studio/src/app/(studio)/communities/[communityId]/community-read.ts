@@ -1,4 +1,9 @@
 import { api, ApiError, redirectUnauthenticated } from '@/lib/api';
+import {
+  checkedPresentation,
+  isNativeCommunityName,
+  type CommunityPresentation,
+} from './presentation-receipt';
 import { checkedPostMedia, type PostMediaRead } from '@/lib/post-media-preview';
 import { isUuid, ownAuthorId } from '../../content/post-receipt';
 import { instantKey } from '../../content/scheduled/scheduled-receipt';
@@ -29,6 +34,7 @@ interface CommunityDetails {
   postCount: number;
   approvalRequired: boolean;
   postApprovalRequired: boolean;
+  presentation?: CommunityPresentation;
 }
 export function checkedCommunity(
   raw: unknown,
@@ -43,8 +49,7 @@ export function checkedCommunity(
     !isUuid(c.id) ||
     c.id.toLowerCase() !== communityId.toLowerCase() ||
     !isUuid(c.ownerId) ||
-    typeof c.name !== 'string' ||
-    !c.name.trim() ||
+    !isNativeCommunityName(c.name) ||
     typeof c.slug !== 'string' ||
     !c.slug.trim() ||
     (c.visibility !== 'PUBLIC' && c.visibility !== 'PRIVATE' && c.visibility !== 'RESTRICTED') ||
@@ -63,6 +68,7 @@ export function checkedCommunity(
     (c.viewerRole != null && (c.viewerBanned || c.viewerRequestPending))
   )
     return null;
+  const presentation = checkedPresentation(c, communityId, actor);
   return {
     id: c.id,
     name: c.name,
@@ -73,6 +79,7 @@ export function checkedCommunity(
     postCount: c.postCount,
     approvalRequired: c.approvalRequired,
     postApprovalRequired: c.postApprovalRequired,
+    ...(presentation ? { presentation } : {}),
   };
 }
 interface JoinRow {

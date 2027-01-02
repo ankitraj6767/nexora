@@ -6,6 +6,8 @@ import { AccessNotice, ErrorNote, PageHeader, StatTile } from '@/components/ui';
 import { JoinRequestControls, PendingPostControls } from './ModerationControls';
 import { readCommunity, QUEUE_LIMIT } from './community-read';
 import { PostMediaPreview } from '@/components/PostMediaPreview';
+import { CommunityPresentationForm } from './CommunityPresentationForm';
+import { communityDisplayName } from './presentation-receipt';
 
 export const metadata: Metadata = { title: 'Community' };
 
@@ -21,7 +23,7 @@ export const metadata: Metadata = { title: 'Community' };
  * demoted since the list loaded gets a per-panel notice rather than a broken page.
  *
  * <h2>What is not here</h2>
- * Role changes, bans and rules are managed in the main app. This screen shows decision queues and links
+ * Role changes, bans and rules are managed in the main app. This screen shows owner presentation, decision queues and links
  * to the separate read-only roster and community moderation activity.
  */
 export default async function CommunityModerationPage({
@@ -58,7 +60,7 @@ export default async function CommunityModerationPage({
   return (
     <>
       <PageHeader
-        title={community.name}
+        title={communityDisplayName(community.name, community.slug)}
         description={`c/${community.slug} · ${community.visibility.toLowerCase()} · you are ${community.viewerRole?.toLowerCase() ?? 'not a member'}`}
         action={
           <div className="flex flex-wrap gap-8">
@@ -90,6 +92,21 @@ export default async function CommunityModerationPage({
         />
       </div>
 
+      {community.viewerRole === 'OWNER' ? (
+        <section className="mb-24">
+          <h2 className="mb-12 text-sm font-semibold uppercase tracking-wide text-text-muted">
+            Community details
+          </h2>
+          {community.presentation ? (
+            <CommunityPresentationForm
+              key={`${community.presentation.ownerId}:${community.id}`}
+              community={community.presentation}
+            />
+          ) : (
+            <ErrorNote message="The current community details could not be confirmed for editing." />
+          )}
+        </section>
+      ) : null}
       <h2 className="mb-12 text-sm font-semibold uppercase tracking-wide text-text-muted">
         Join requests
         {requests && requests.items.length > 0 ? (

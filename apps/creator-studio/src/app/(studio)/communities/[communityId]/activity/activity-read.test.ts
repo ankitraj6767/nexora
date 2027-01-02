@@ -206,3 +206,16 @@ it('full actual bare log page offers older boundary, short page no invented cont
   expect(olderLog(rows)).toEqual({ id: rows.at(-1)?.id, createdAt: date });
   expect(olderLog(rows.slice(0, 19))).toBeNull();
 });
+
+it('activity heading receives a display-only slug fallback for valid visually blank name', async () => {
+  vi.mocked(api)
+    .mockResolvedValueOnce(me)
+    .mockResolvedValueOnce({ ...community, name: '\u00A0' })
+    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce({ items: [] });
+  expect(await readActivity(id, undefined, undefined, undefined)).toMatchObject({
+    status: 'ready',
+    name: `c/${community.slug}`,
+  });
+  expect(api).toHaveBeenCalledTimes(4);
+});
