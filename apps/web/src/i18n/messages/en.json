@@ -4108,6 +4108,9 @@
     "unavailableBody": "This account is private, blocked, or no longer here."
   },
   "requests": {
+    "incomingPageEmpty": "No incoming friend requests on this page.",
+    "incomingFirstPage": "Review latest incoming requests",
+    "incomingCursorInvalid": "This incoming request page is no longer available. Review the latest requests to continue.",
     "unconfirmed": "We could not confirm this request decision. Reload your requests before trying again.",
     "reload": "Reload requests",
     "title": "Requests",
