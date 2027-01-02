@@ -301,6 +301,8 @@ it('current management page exposes explicit no-prefetch rules/announcements con
   });
   expect(result.html).toContain('Rules and announcements');
   expect(result.links).toContainEqual({ href: `/communities/${id}/context`, prefetch: false });
+  expect(result.links).toContainEqual({ href: `/communities/${id}/events`, prefetch: false });
+  expect(result.html).toContain('Upcoming events');
   expect(result.read).toHaveBeenCalledExactlyOnceWith(id, undefined);
   const denied = await render({ status: 'denied' });
   expect(denied.html).not.toContain('Rules and announcements');

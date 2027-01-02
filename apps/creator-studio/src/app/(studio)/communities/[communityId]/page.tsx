@@ -77,6 +77,13 @@ export default async function CommunityModerationPage({
             >
               Rules and announcements
             </Link>
+            <Link
+              href={`/communities/${encodeURIComponent(community.id)}/events`}
+              prefetch={false}
+              className="nx-btn-secondary"
+            >
+              Upcoming events
+            </Link>
             <Link href="/communities" className="nx-btn-secondary">
               All communities
             </Link>
