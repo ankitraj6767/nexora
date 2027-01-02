@@ -241,6 +241,18 @@ public class PostController {
         return posts.communityTimeline(CurrentPrincipal.get(), communityId, before, limit);
     }
 
+    /** Signed, visible-row continuation for the existing community content timeline. */
+    @GetMapping("/community/{communityId}/page")
+    @PermitAnonymous(reason = "A PUBLIC community's timeline opens from shared links without an account. "
+            + "The same current container and per-post gates as the legacy timeline apply.",
+            enrichedWhenAuthenticated = true)
+    public com.nexora.platform.pagination.Page<PostView> communityTimelinePage(
+            @PathVariable UUID communityId,
+            @RequestParam(name = "cursor", required = false) String cursor,
+            @RequestParam(name = "limit", defaultValue = "20") int limit) {
+        return posts.communityTimelinePage(CurrentPrincipal.get(), communityId, cursor, limit);
+    }
+
     /**
      * Posts awaiting approval in one community, oldest first. Moderators and owners only.
      *

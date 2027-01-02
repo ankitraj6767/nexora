@@ -771,6 +771,65 @@ public class PostService implements com.nexora.posts.api.PostComposition,
         return project(viewer, posts.findCommunityTimeline(communityId, before, Limit.of(size)));
     }
 
+    static final String COMMUNITY_TIMELINE_ENDPOINT = "posts.community.timeline.v1";
+    static final int COMMUNITY_TIMELINE_SCAN_MAX = 500;
+    private static final int COMMUNITY_TIMELINE_SCAN_BATCH = 50;
+
+    /** Same container and per-post projection as the legacy timeline, with precise visible-row continuation. */
+    @Transactional(readOnly = true)
+    public com.nexora.platform.pagination.Page<PostView> communityTimelinePage(
+            NexoraPrincipal viewer, UUID communityId, String cursor, int limit) {
+        UUID viewerId = viewerIdOf(viewer);
+        if (!communities.canReadContent(communityId, viewerId)) {
+            throw NexoraException.notFound(ErrorCode.COMMUNITY_NOT_FOUND);
+        }
+        consumeListBudget(viewer);
+        int size = Math.min(Math.max(limit, 1), limits().pageSizeMax());
+        String filter = com.nexora.platform.pagination.SignedCursor.filterHash(communityId);
+        var after = cursors.decode(cursor, viewerId, COMMUNITY_TIMELINE_ENDPOINT, filter);
+        Instant scanAt = after.map(value -> com.nexora.platform.pagination.CursorKeys.instant(value.sortKey())).orElse(null);
+        UUID scanId = after.map(com.nexora.platform.pagination.Cursor::lastId).orElse(null);
+        List<PostView> visible = new ArrayList<>(size + 1);
+        int scanned = 0;
+        List<UUID> scope = List.of(communityId);
+        while (scanned < COMMUNITY_TIMELINE_SCAN_MAX) {
+            int take = Math.min(COMMUNITY_TIMELINE_SCAN_BATCH, COMMUNITY_TIMELINE_SCAN_MAX - scanned);
+            List<PostEntity> fetched = scanId == null
+                    ? posts.findCommunitiesFirstPage(scope, Limit.of(take + 1))
+                    : posts.findCommunitiesKeysetBefore(scope, scanAt, scanId, take + 1);
+            boolean more = fetched.size() > take;
+            List<PostEntity> window = more ? fetched.subList(0, take) : fetched;
+            if (window.isEmpty()) {
+                return com.nexora.platform.pagination.Page.last(visible);
+            }
+            visible.addAll(project(viewer, window));
+            if (visible.size() > size) {
+                return communityTimelineContinuation(visible.subList(0, size), viewerId, filter);
+            }
+            if (!more) {
+                return com.nexora.platform.pagination.Page.last(visible);
+            }
+            // Scan an internal raw tuple only; a client continuation always anchors a returned PostView.
+            PostEntity last = window.getLast();
+            scanAt = last.getCreatedAt();
+            scanId = last.getId();
+            scanned += window.size();
+        }
+        if (visible.isEmpty()) {
+            // More candidates might exist, but there is no returned row to anchor a continuation.
+            throw new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+        }
+        return communityTimelineContinuation(visible, viewerId, filter);
+    }
+
+    private com.nexora.platform.pagination.Page<PostView> communityTimelineContinuation(
+            List<PostView> items, UUID viewerId, String filter) {
+        PostView last = items.getLast();
+        return com.nexora.platform.pagination.Page.of(items, cursors.encode(
+                new com.nexora.platform.pagination.Cursor(last.createdAt().toString(), last.id(),
+                        viewerId, COMMUNITY_TIMELINE_ENDPOINT, filter, clock.instant())));
+    }
+
     /**
      * Posts awaiting a moderator's decision in one community, oldest first.
      *

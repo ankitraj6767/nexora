@@ -560,6 +560,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/posts/by/{authorId}`                                           | _anonymous_                                                          |
 | GET    | `/api/v1/posts/by/{authorId}/media`                                     | _anonymous_                                                          |
 | GET    | `/api/v1/posts/community/{communityId}`                                 | _anonymous_                                                          |
+| GET    | `/api/v1/posts/community/{communityId}/page`                            | _anonymous_                                                          |
 | GET    | `/api/v1/posts/community/{communityId}/pending`                         | `posts:post:read`                                                    |
 | POST   | `/api/v1/posts/community/{communityId}/pending/{postId}/approve`        | `posts:post:read`                                                    |
 | POST   | `/api/v1/posts/community/{communityId}/pending/{postId}/reject`         | `posts:post:read`                                                    |
@@ -740,7 +741,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/users/me/preferences`                                          | `users:account:read:own`                                             |
 | PATCH  | `/api/v1/users/me/preferences`                                          | `users:profile:write:own`                                            |
 
-**513 routes.** Regenerate with `scripts/list-routes.sh`.
+**514 routes.** Regenerate with `scripts/list-routes.sh`.
 
 <!-- END GENERATED ROUTES -->
 
@@ -1345,6 +1346,24 @@ with no visible result and cannot establish exhaustion, it returns `503 DEPENDEN
 rather than a false terminal page. A null cursor denotes exhausted current bounded timeline
 results, not all possible communities or an immutable historical snapshot. Do not infer exhaustion
 from item count, substitute a timestamp or silently mix legacy and signed positions.
+
+#### Signed community detail timeline — `GET /posts/community/{communityId}/page`
+
+The signed page is additive to the legacy timestamp-only community timeline. It uses the existing
+community-content and per-post visibility gates for the current caller, including eligible anonymous
+reads; an inaccessible community returns not found without a timeline. Its optional `limit` (default
+20 within the configured bound) and opaque `cursor` return the ordinary `Page<PostView>` envelope:
+`items`, `nextCursor: string|null`, and `totalCount: null`. The existing `empty` flag describes the
+returned items. Ordering is newest first by the full persisted timestamp and post UUID. Continuations
+bind the viewer (including anonymous), community and endpoint, and anchor only the last visible
+returned post. Invalid, expired or incompatible cursors return `400 INVALID_CURSOR`; explicitly
+restart rather than substituting a legacy timestamp.
+
+The server scans at most 500 candidates per request. A short visible page can have a continuation;
+if the scan bound is reached without a visible anchor or established exhaustion, return
+`503 DEPENDENCY_UNAVAILABLE`, not a fabricated empty end. A null cursor denotes exhaustion of the
+current visible timeline, not a count or immutable snapshot. The existing legacy timeline and
+moderation/approval endpoints remain unchanged.
 
 #### Recommended posts — `GET /feed/discover` and `GET /recommendations/posts?before=&limit=`
 
