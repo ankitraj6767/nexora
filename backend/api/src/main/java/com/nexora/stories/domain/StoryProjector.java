@@ -120,7 +120,7 @@ public class StoryProjector {
                 ? Set.of()
                 : new HashSet<>(views.findWatchedAmong(viewerId, storyIds));
 
-        // One query for the whole set, for the same reason the three above are batched. Skipped entirely for an
+        // One query for the whole set, for the same reason the two above are batched. Skipped entirely for an
         // anonymous reader, who has no reactions by definition — and `ownReactionsAmong` would return an empty
         // map for a null actor anyway, so this is a saved round trip rather than a correctness guard.
         Map<UUID, String> ownReactions = viewerId == null
@@ -263,8 +263,8 @@ public class StoryProjector {
     // ------------------------------------------------------------------ helpers
 
     /**
-     * Stickers for a set of stories, with poll tallies, in at most three queries whatever the set size: the
-     * stickers, the tallies for every poll among them, and the viewer's own votes.
+     * Stickers for a set of stories, with poll tallies, in at most two queries whatever the set size:
+     * the stickers and a single tally snapshot including the viewer's own votes.
      */
     private Map<UUID, List<StoryStickerView>> stickersFor(UUID viewerId, List<StoryEntity> stories) {
         Map<UUID, StoryEntity> storiesById = new LinkedHashMap<>();
@@ -278,13 +278,14 @@ public class StoryProjector {
         Map<UUID, Map<Integer, Long>> tallies = new LinkedHashMap<>();
         Map<UUID, Integer> ownVotes = new LinkedHashMap<>();
         if (!pollIds.isEmpty()) {
-            for (Object[] row : pollVotes.tally(pollIds)) {
-                tallies.computeIfAbsent((UUID) row[0], key -> new LinkedHashMap<>())
-                        .put(((Number) row[1]).intValue(), ((Number) row[2]).longValue());
-            }
-            if (viewerId != null) {
-                pollVotes.findOwnAmong(viewerId, pollIds)
-                        .forEach(vote -> ownVotes.put(vote.getStickerId(), vote.getOptionIndex()));
+            for (Object[] row : pollVotes.tally(pollIds, viewerId)) {
+                UUID stickerId = (UUID) row[0];
+                int optionIndex = ((Number) row[1]).intValue();
+                tallies.computeIfAbsent(stickerId, key -> new LinkedHashMap<>())
+                        .put(optionIndex, ((Number) row[2]).longValue());
+                if (((Number) row[3]).longValue() > 0) {
+                    ownVotes.put(stickerId, optionIndex);
+                }
             }
         }
 

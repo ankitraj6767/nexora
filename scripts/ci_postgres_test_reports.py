@@ -160,6 +160,7 @@ REQUIRED = {
     "com.nexora.stories.domain.StoryExpiryConsistencyDbTest": 10,
     "com.nexora.stories.domain.StoryHighlightConcurrencyDbTest": 12,
     "com.nexora.stories.domain.StoryInteractionConsistencyDbTest": 9,
+    "com.nexora.stories.domain.StoryPollSnapshotDbTest": 4,
     "com.nexora.stories.domain.StoryViewerContinuationDbTest": 8,
     "com.nexora.testing.MigrateOnlyTaskDbTest": 2,
     "com.nexora.users.domain.AccountPreferencesAtomicDbTest": 4,

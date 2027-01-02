@@ -141,10 +141,14 @@ public class StoryPollService {
     private StoryPollResults results(UUID viewerId, StoryEntity story, StoryStickerEntity sticker,
                                      Map<String, Object> payload, Instant now) {
         Map<Integer, Long> tally = new LinkedHashMap<>();
-        for (Object[] row : votes.tally(List.of(sticker.getId()))) {
-            tally.put(((Number) row[1]).intValue(), ((Number) row[2]).longValue());
+        Integer own = null;
+        for (Object[] row : votes.tally(List.of(sticker.getId()), viewerId)) {
+            int optionIndex = ((Number) row[1]).intValue();
+            tally.put(optionIndex, ((Number) row[2]).longValue());
+            if (((Number) row[3]).longValue() > 0) {
+                own = optionIndex;
+            }
         }
-        Integer own = votes.find(sticker.getId(), viewerId).map(StoryPollVoteEntity::getOptionIndex).orElse(null);
         return StoryProjector.pollResults(viewerId, story, payload, tally, own, now);
     }
 

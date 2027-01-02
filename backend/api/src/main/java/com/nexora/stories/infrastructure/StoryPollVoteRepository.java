@@ -26,20 +26,21 @@ public interface StoryPollVoteRepository
     @Query("SELECT v FROM StoryPollVoteEntity v WHERE v.stickerId = :stickerId AND v.voterId = :voterId")
     Optional<StoryPollVoteEntity> find(@Param("stickerId") UUID stickerId, @Param("voterId") UUID voterId);
 
-    /** The viewer's own votes among a set of polls. One query for a whole story set. */
-    @Query("SELECT v FROM StoryPollVoteEntity v WHERE v.voterId = :voterId AND v.stickerId IN :stickerIds")
-    List<StoryPollVoteEntity> findOwnAmong(@Param("voterId") UUID voterId,
-                                           @Param("stickerIds") Collection<UUID> stickerIds);
-
     /**
-     * Tallies for a set of polls, as {@code [stickerId, optionIndex, count]} rows.
+     * One current snapshot for a set of polls: [stickerId, optionIndex, count, viewerCount].
      *
-     * <p>A projection rather than entities so a popular poll is one row per option, not one per voter.
+     * <p>The own-vote flag must use the same statement as the tally. Reading those separately can show a
+     * vote committed by another session against a tally captured before that vote. A null viewer never matches.
+     * The result remains one row per populated option, never one row per voter.
      */
     @Query("""
-            SELECT v.stickerId, v.optionIndex, COUNT(v) FROM StoryPollVoteEntity v
+            SELECT v.stickerId, v.optionIndex, COUNT(v),
+                   SUM(CASE WHEN v.voterId = :viewerId THEN 1 ELSE 0 END)
+              FROM StoryPollVoteEntity v
              WHERE v.stickerId IN :stickerIds
              GROUP BY v.stickerId, v.optionIndex
             """)
-    List<Object[]> tally(@Param("stickerIds") Collection<UUID> stickerIds);
+    List<Object[]> tally(@Param("stickerIds") Collection<UUID> stickerIds,
+                         @Param("viewerId") UUID viewerId);
+
 }
