@@ -77,6 +77,118 @@ export async function generateMetadata({
 
 /** Posts per page of the community timeline. */
 const COMMUNITY_PAGE_SIZE = 20;
+type TimelinePosition =
+  | { kind: 'latest' }
+  | { kind: 'legacy' | 'cursor'; value: string }
+  | { kind: 'invalid' };
+type TimelineReceipt =
+  | { kind: 'ready'; items: PostView[]; next: { kind: 'legacy' | 'cursor'; value: string } | null }
+  | { kind: 'invalid' | 'unavailable' };
+function timelineInstant(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?Z$/.exec(value);
+  if (!match?.[1]) return null;
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 19) !== match[1]) return null;
+  return `${match[1]}.${(match[2] ?? '').padEnd(9, '0')}`;
+}
+function timelinePosition(before: unknown, cursor: unknown): TimelinePosition {
+  if (before !== undefined && cursor !== undefined) return { kind: 'invalid' };
+  if (before !== undefined)
+    return typeof before === 'string' && timelineInstant(before)
+      ? { kind: 'legacy', value: before }
+      : { kind: 'invalid' };
+  if (cursor !== undefined)
+    return typeof cursor === 'string' && cursor.trim() !== ''
+      ? { kind: 'cursor', value: cursor }
+      : { kind: 'invalid' };
+  return { kind: 'latest' };
+}
+function timelineHref(slug: string, next?: { kind: 'legacy' | 'cursor'; value: string }) {
+  return `/c/${encodeURIComponent(slug)}${next ? `?${next.kind === 'legacy' ? 'before' : 'communityCursor'}=${encodeURIComponent(next.value)}` : ''}#posts-heading`;
+}
+async function loadCommunityTimeline(
+  communityId: string,
+  anonymous: boolean,
+  position: TimelinePosition,
+): Promise<TimelineReceipt> {
+  if (position.kind === 'invalid') return { kind: 'invalid' };
+  try {
+    if (position.kind === 'legacy') {
+      const rows = await api<PostView[]>(
+        `/api/v1/posts/community/${communityId}?limit=${COMMUNITY_PAGE_SIZE}&before=${encodeURIComponent(position.value)}`,
+        { anonymous },
+      );
+      if (!Array.isArray(rows)) return { kind: 'unavailable' };
+      const items = anonymous ? rows.filter((post) => post.audience === 'PUBLIC') : rows;
+      const tail = items.length >= COMMUNITY_PAGE_SIZE ? items.at(-1)?.createdAt : undefined;
+      return {
+        kind: 'ready',
+        items,
+        next:
+          tail && timelineInstant(tail) && tail !== position.value
+            ? { kind: 'legacy', value: tail }
+            : null,
+      };
+    }
+    const query = new URLSearchParams({ limit: String(COMMUNITY_PAGE_SIZE) });
+    if (position.kind === 'cursor') query.set('cursor', position.value);
+    const result = await api<Page<PostView> & { empty?: boolean }>(
+      `/api/v1/posts/community/${communityId}/page?${query}`,
+      { anonymous, expectedStatus: 200, noRetry: true, rejectRedirect: true },
+    );
+    if (
+      !result ||
+      !Array.isArray(result.items) ||
+      result.items.length > COMMUNITY_PAGE_SIZE ||
+      result.totalCount !== null ||
+      result.empty !== (result.items.length === 0) ||
+      !(
+        result.nextCursor === null ||
+        (typeof result.nextCursor === 'string' &&
+          result.nextCursor.trim() !== '' &&
+          result.items.length > 0 &&
+          (position.kind !== 'cursor' || result.nextCursor !== position.value))
+      )
+    )
+      return { kind: 'unavailable' };
+    const ids = new Set<string>();
+    let previous: { when: string; id: string } | undefined;
+    for (const item of result.items) {
+      if (
+        !exactLiveCommunityPost(item, communityId) ||
+        !['PUBLIC', 'FOLLOWERS', 'FRIENDS', 'CLOSE_FRIENDS', 'PRIVATE', 'CUSTOM'].includes(
+          item.audience,
+        ) ||
+        (anonymous && item.audience !== 'PUBLIC')
+      )
+        return { kind: 'unavailable' };
+      const when = timelineInstant(item.createdAt),
+        id = item.id.toLowerCase();
+      if (
+        !when ||
+        /[1-9]/.test(when.slice(-3)) ||
+        ids.has(id) ||
+        (previous && (when > previous.when || (when === previous.when && id >= previous.id)))
+      )
+        return { kind: 'unavailable' };
+      ids.add(id);
+      previous = { when, id };
+    }
+    return {
+      kind: 'ready',
+      items: result.items,
+      next: result.nextCursor === null ? null : { kind: 'cursor', value: result.nextCursor },
+    };
+  } catch (error) {
+    return position.kind !== 'legacy' &&
+      error instanceof ApiError &&
+      error.status === 400 &&
+      error.code === 'INVALID_CURSOR'
+      ? { kind: 'invalid' }
+      : { kind: 'unavailable' };
+  }
+}
 
 /**
  * One community.
@@ -104,10 +216,12 @@ export default async function CommunityPage({
   searchParams,
 }: {
   params: Promise<{ slug: string }>;
-  searchParams: Promise<{ before?: string }>;
+  searchParams: Promise<{ before?: string | string[]; communityCursor?: string | string[] }>;
 }) {
   const { slug } = await params;
-  const { before } = await searchParams;
+  const { before, communityCursor } = await searchParams;
+  const position = timelinePosition(before, communityCursor);
+  const newest = position.kind === 'latest';
   const [viewer, t] = await Promise.all([getViewer(), getT()]);
   const anonymous = viewer.kind !== 'signed-in';
 
@@ -140,7 +254,7 @@ export default async function CommunityPage({
    * Announcements and the roster are only requested when the server has already said they will succeed, so a
    * failure there is genuinely unexpected and still must not take the page down.
    */
-  const [rules, announcements, roster, posts, meta, events, pins] = await Promise.all([
+  const [rules, announcements, roster, postsReceipt, meta, events, pins] = await Promise.all([
     api<CommunityRuleView[]>(`/api/v1/communities/${community.id}/rules`, { anonymous }).catch(
       () => null,
     ),
@@ -160,14 +274,7 @@ export default async function CommunityPage({
     // The community's posts. Gated on `canRead` like the other contents rather than requested and allowed to
     // 403, so a restricted community does not issue a guaranteed-failing request on every render.
     community.canRead
-      ? api<PostView[]>(
-          `/api/v1/posts/community/${community.id}?limit=${COMMUNITY_PAGE_SIZE}${
-            before ? `&before=${encodeURIComponent(before)}` : ''
-          }`,
-          { anonymous },
-        )
-          .then((items) => (anonymous ? items.filter((post) => post.audience === 'PUBLIC') : items))
-          .catch(() => null)
+      ? loadCommunityTimeline(community.id, anonymous, position)
       : Promise.resolve(null),
     // The composer needs the server's real body limit, so its counter and `maxLength` agree with what the
     // server will actually accept rather than with a number copied into the client.
@@ -192,17 +299,23 @@ export default async function CommunityPage({
    * Pinned posts render first, on the newest page only, and are removed from the timeline below so the same
    * post never appears twice. The "older" cursor still comes from the unfiltered page, so paging is unaffected.
    */
+  const posts = postsReceipt?.kind === 'ready' ? postsReceipt.items : null;
+  const next = postsReceipt?.kind === 'ready' ? postsReceipt.next : null;
   const pinnedIds = new Set((pins ?? []).map((post) => post.id));
   const exactPinIds = visiblePinIds(pins, community.id);
   const timeline = posts ? posts.filter((post) => !pinnedIds.has(post.id)) : null;
-  const showPins = !before && pins !== null && pins.length > 0;
+  const showPins = newest && pins !== null && pins.length > 0;
   const composerAuthor =
     viewer.kind === 'signed-in' && standing === 'member' ? viewer.me.userId : undefined;
   const emptyPosts =
     timeline?.length === 0 && !showPins ? (
       <p className="nx-card p-24 text-center text-sm text-text-muted">
-        {t('communities.page.noPosts')}
-        {standing === 'member' ? ` ${t('communities.page.beFirst')}` : ''}
+        {newest && posts?.length === 0 && !next && pins?.length === 0
+          ? t('communities.page.noPosts')
+          : t('communities.page.timelinePageEmpty')}
+        {newest && posts?.length === 0 && !next && pins?.length === 0 && standing === 'member'
+          ? ` ${t('communities.page.beFirst')}`
+          : ''}
       </p>
     ) : null;
   const role = roleLabel(community.viewerRole);
@@ -403,13 +516,13 @@ export default async function CommunityPage({
             */}
             {composerAuthor ? (
               <CommunityComposer
-                key={`${composerAuthor}:${community.id}:${before ?? ''}`}
+                key={`${composerAuthor}:${community.id}:${position.kind === 'legacy' ? position.value : position.kind === 'cursor' ? `cursor:${position.value}` : position.kind === 'invalid' ? 'invalid' : ''}`}
                 communityId={community.id}
                 authorId={composerAuthor}
                 slug={community.slug}
                 reviewsPosts={community.postApprovalRequired}
                 bodyMaxChars={meta?.postBodyMaxChars ?? 5000}
-                newestPageAvailable={!before && timeline !== null}
+                newestPageAvailable={newest && timeline !== null}
                 canonicalPostIds={[...(posts ?? []).map((post) => post.id), ...pinnedIds]}
                 emptyPosts={emptyPosts}
               />
@@ -428,7 +541,7 @@ export default async function CommunityPage({
               pinIds={exactPinIds}
               key={`${community.id}:${announcementScope?.viewerId ?? 'reader'}:${announcementScope?.viewerRole ?? 'reader'}`}
             >
-              {!before && pins === null ? (
+              {newest && pins === null ? (
                 <p role="alert" className="nx-card p-16 text-xs text-danger">
                   {t('communities.page.pinsError')}
                 </p>
@@ -474,8 +587,24 @@ export default async function CommunityPage({
               ) : null}
               {posts === null || timeline === null ? (
                 <div role="alert" className="nx-card p-16">
-                  <p className="text-xs text-danger">{t('communities.page.postsError')}</p>
-                  <RetryFeedButton label={t('common.retry')} />
+                  <p className="text-xs text-danger">
+                    {t(
+                      postsReceipt?.kind === 'invalid'
+                        ? 'communities.page.timelineCursorInvalid'
+                        : 'communities.page.postsError',
+                    )}
+                  </p>
+                  {postsReceipt?.kind === 'invalid' ? (
+                    <Link
+                      href={timelineHref(community.slug)}
+                      prefetch={false}
+                      className="nx-btn-secondary mt-16"
+                    >
+                      {t('communities.page.timelineLatest')}
+                    </Link>
+                  ) : (
+                    <RetryFeedButton label={t('common.retry')} />
+                  )}
                 </div>
               ) : timeline.length === 0 ? (
                 composerAuthor ? null : (
@@ -527,24 +656,33 @@ export default async function CommunityPage({
               )}
             </CommunityPinScope>
 
-            {/*
-              The community timeline is a bare array paged by `before` (the oldest post's timestamp). A full page
-              is the only "there may be more" signal it gives; a short one can still stop a page early, because
-              the gate drops posts during hydration — never a duplicate or a wrong post.
-            */}
-            {posts && posts.length >= COMMUNITY_PAGE_SIZE && posts[posts.length - 1] ? (
-              <div className="flex justify-center">
-                <Link
-                  href={`/c/${community.slug}?before=${encodeURIComponent(
-                    posts[posts.length - 1]?.createdAt ?? '',
-                  )}#posts-heading`}
-                  className="nx-btn-secondary"
-                >
-                  {t('common.showOlder')}
-                </Link>
-              </div>
-            ) : before && posts ? (
-              <p className="text-center text-xs text-text-subtle">{t('common.endOfList')}</p>
+            {/* The native cursor anchors a returned wire row even when that row is shown in pins. */}
+            {postsReceipt?.kind === 'ready' && (!newest || next) ? (
+              <nav
+                aria-label={t('communities.page.posts')}
+                className="flex flex-wrap justify-center gap-8"
+              >
+                {!newest ? (
+                  <Link
+                    href={timelineHref(community.slug)}
+                    prefetch={false}
+                    className="nx-btn-secondary"
+                  >
+                    {t('communities.page.timelineLatest')}
+                  </Link>
+                ) : null}
+                {next ? (
+                  <Link
+                    href={timelineHref(community.slug, next)}
+                    prefetch={false}
+                    className="nx-btn-secondary"
+                  >
+                    {t('common.showOlder')}
+                  </Link>
+                ) : !newest ? (
+                  <p className="text-center text-xs text-text-subtle">{t('common.endOfList')}</p>
+                ) : null}
+              </nav>
             ) : null}
           </section>
 
