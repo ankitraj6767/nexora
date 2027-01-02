@@ -2052,6 +2052,8 @@
       "unrestricted": "{name} प्रतिबंधित नहीं हैं।"
     },
     "publicPage": {
+      "postsCursorInvalid": "पुरानी पोस्ट की यह लिंक अब उपलब्ध नहीं है। प्रोफ़ाइल की नवीनतम पोस्ट देखें।",
+      "postsLatest": "नवीनतम पोस्ट देखें",
       "metaDescription": "{brand} पर {name}",
       "pronouns": "सर्वनाम",
       "location": "जगह",

@@ -26,7 +26,7 @@ export function ProfileTimelineRows({
 }) {
   return (
     <>
-      {available && posts.length === 0 && !olderHref ? (
+      {available && posts.length === 0 && !olderHref && !(tab === 'posts' && paged) ? (
         <div className="nx-card p-32 text-center">
           {tab === 'posts' ? (
             <>
@@ -57,7 +57,7 @@ export function ProfileTimelineRows({
         </div>
       ) : null}
 
-      {available && posts.length === 0 && olderHref ? (
+      {available && posts.length === 0 && (olderHref || (tab === 'posts' && paged)) ? (
         <p className="nx-card p-32 text-center text-sm text-text-muted">{t('feed.emptyPage')}</p>
       ) : null}
 
@@ -73,11 +73,17 @@ export function ProfileTimelineRows({
 
       {olderHref ? (
         <div className="flex justify-center py-24">
-          <Link href={olderHref} className="nx-btn-secondary">
-            {t('common.showOlder')}
-          </Link>
+          {tab === 'posts' ? (
+            <a href={olderHref} className="nx-btn-secondary">
+              {t('common.showOlder')}
+            </a>
+          ) : (
+            <Link href={olderHref} className="nx-btn-secondary">
+              {t('common.showOlder')}
+            </Link>
+          )}
         </div>
-      ) : posts.length > 0 && paged ? (
+      ) : available && paged && (posts.length > 0 || tab === 'posts') ? (
         <p className="py-24 text-center text-sm text-text-muted">{t('common.endOfList')}</p>
       ) : null}
     </>

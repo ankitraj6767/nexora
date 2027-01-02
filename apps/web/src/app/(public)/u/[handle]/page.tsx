@@ -52,9 +52,157 @@ import type { StoryHighlightView } from '@/lib/types';
  */
 
 const PAGE_SIZE = 20;
+const timelineUuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+type PostsPosition =
+  | { kind: 'latest' }
+  | { kind: 'legacy' | 'cursor'; value: string }
+  | { kind: 'invalid' };
+type TimelineResult = { page: Page<PostView> | null; nextHref?: string; invalid?: boolean };
+function timelineInstant(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?Z$/.exec(value);
+  if (!match?.[1]) return null;
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 19) !== match[1]) return null;
+  return `${match[1]}.${(match[2] ?? '').padEnd(9, '0')}`;
+}
+function postsPosition(before: unknown, cursor: unknown, genericCursor: unknown): PostsPosition {
+  if (cursor !== undefined && (before !== undefined || genericCursor !== undefined))
+    return { kind: 'invalid' };
+  if (before !== undefined)
+    return typeof before === 'string' && timelineInstant(before)
+      ? { kind: 'legacy', value: before }
+      : { kind: 'invalid' };
+  if (cursor !== undefined)
+    return typeof cursor === 'string' && cursor.trim() !== ''
+      ? { kind: 'cursor', value: cursor }
+      : { kind: 'invalid' };
+  return { kind: 'latest' };
+}
+function postsHref(handle: string, pos?: PostsPosition): string {
+  return `/u/${encodeURIComponent(handle)}${pos?.kind === 'legacy' || pos?.kind === 'cursor' ? `?${pos.kind === 'legacy' ? 'before' : 'postsCursor'}=${encodeURIComponent(pos.value)}` : ''}`;
+}
+function exactAuthorByline(post: PostView, userId: string): boolean {
+  if (post.authorId != null)
+    return (
+      post.authorId === userId &&
+      post.authorPage == null &&
+      (post.authorHandle == null || typeof post.authorHandle === 'string') &&
+      (post.authorDisplayName == null || typeof post.authorDisplayName === 'string')
+    );
+  // The native operator is withheld even when the Page projection itself is absent. Never infer
+  // author identity from the requested profile or inject an account byline for either shape.
+  if (post.authorHandle != null || post.authorDisplayName != null) return false;
+  if (post.authorPage == null) return true;
+  const page = post.authorPage;
+  return (
+    typeof page.pageId === 'string' &&
+    timelineUuid.test(page.pageId) &&
+    typeof page.slug === 'string' &&
+    /^[a-z0-9][a-z0-9_-]{1,58}[a-z0-9]$/.test(page.slug) &&
+    typeof page.name === 'string' &&
+    typeof page.verified === 'boolean' &&
+    (page.avatarMediaId == null ||
+      (typeof page.avatarMediaId === 'string' && timelineUuid.test(page.avatarMediaId)))
+  );
+}
+async function loadPosts(
+  userId: string,
+  handle: string,
+  position: PostsPosition,
+  anonymous: boolean,
+  expectedOwn: boolean | undefined,
+): Promise<TimelineResult> {
+  if (position.kind === 'invalid') return { page: null, invalid: true };
+  try {
+    if (position.kind === 'legacy') {
+      const rows = await api<PostView[]>(
+        `/api/v1/posts/by/${userId}?limit=${PAGE_SIZE}&before=${encodeURIComponent(position.value)}`,
+        { anonymous },
+      );
+      if (!Array.isArray(rows)) return { page: null };
+      const items = anonymous ? rows.filter((post) => post.audience === 'PUBLIC') : rows;
+      const tail = items.length === PAGE_SIZE ? items.at(-1)?.createdAt : undefined;
+      return {
+        page: { items },
+        nextHref:
+          tail && timelineInstant(tail) && tail !== position.value
+            ? postsHref(handle, { kind: 'legacy', value: tail })
+            : undefined,
+      };
+    }
+    if (!timelineUuid.test(userId) || expectedOwn === undefined) return { page: null };
+    const query = new URLSearchParams({ limit: String(PAGE_SIZE) });
+    if (position.kind === 'cursor') query.set('cursor', position.value);
+    const page = await api<Page<PostView> & { empty?: boolean }>(
+      `/api/v1/posts/by/${userId}/page?${query}`,
+      { anonymous, expectedStatus: 200, noRetry: true, rejectRedirect: true },
+    );
+    if (
+      !page ||
+      !Array.isArray(page.items) ||
+      page.items.length > PAGE_SIZE ||
+      page.totalCount !== null ||
+      page.empty !== (page.items.length === 0) ||
+      !(
+        page.nextCursor === null ||
+        (typeof page.nextCursor === 'string' &&
+          page.nextCursor.trim() !== '' &&
+          page.items.length > 0 &&
+          (position.kind !== 'cursor' || page.nextCursor !== position.value))
+      )
+    )
+      return { page: null };
+    const ids = new Set<string>();
+    let previous: { when: string; id: string } | undefined;
+    for (const post of page.items) {
+      if (
+        !post ||
+        typeof post.id !== 'string' ||
+        !timelineUuid.test(post.id) ||
+        ids.has(post.id) ||
+        post.isOwn !== expectedOwn ||
+        post.state !== 'PUBLISHED' ||
+        post.pendingApproval !== false ||
+        post.archivedAt != null ||
+        !['PUBLIC', 'FOLLOWERS', 'FRIENDS', 'CLOSE_FRIENDS', 'PRIVATE', 'CUSTOM'].includes(
+          post.audience,
+        ) ||
+        (anonymous && post.audience !== 'PUBLIC') ||
+        !exactAuthorByline(post, userId)
+      )
+        return { page: null };
+      const when = timelineInstant(post.createdAt);
+      if (
+        !when ||
+        /[1-9]/.test(when.slice(-3)) ||
+        (previous && (when > previous.when || (when === previous.when && post.id >= previous.id)))
+      )
+        return { page: null };
+      ids.add(post.id);
+      previous = { when, id: post.id };
+    }
+    return {
+      page,
+      nextHref:
+        page.nextCursor === null
+          ? undefined
+          : postsHref(handle, { kind: 'cursor', value: page.nextCursor }),
+    };
+  } catch (error) {
+    return {
+      page: null,
+      invalid:
+        position.kind !== 'legacy' &&
+        error instanceof ApiError &&
+        error.status === 400 &&
+        error.code === 'INVALID_CURSOR',
+    };
+  }
+}
 
 /**
- * The profile's tabs. Posts is the author timeline (a bare array, paged by `before`); Media and Tagged are
+ * The profile's tabs. Posts uses the author's signed timeline (legacy explicit `before` bookmarks remain). Media and Tagged are
  * `GET /posts/by/{id}/media` and `GET /posts/tagged/{id}`, which return a cursor `Page` — so each tab pages by
  * its own envelope rather than one pretending to be the other.
  */
@@ -77,20 +225,14 @@ type ProfileTab = (typeof PROFILE_TABS)[number]['key'];
 async function loadTab(
   tab: ProfileTab,
   userId: string,
-  { before, cursor, anonymous }: { before?: string; cursor?: string; anonymous: boolean },
+  { cursor, anonymous }: { cursor?: string; anonymous: boolean },
 ): Promise<Page<PostView> | null> {
   try {
-    let page: Page<PostView>;
-    if (tab === 'posts') {
-      const query = `limit=${PAGE_SIZE}${before ? `&before=${encodeURIComponent(before)}` : ''}`;
-      page = { items: await api<PostView[]>(`/api/v1/posts/by/${userId}?${query}`, { anonymous }) };
-    } else {
-      const query = `limit=${PAGE_SIZE}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
-      page =
-        tab === 'media'
-          ? await api<Page<PostView>>(`/api/v1/posts/by/${userId}/media?${query}`, { anonymous })
-          : await api<Page<PostView>>(`/api/v1/posts/tagged/${userId}?${query}`, { anonymous });
-    }
+    const query = `limit=${PAGE_SIZE}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
+    const page =
+      tab === 'media'
+        ? await api<Page<PostView>>(`/api/v1/posts/by/${userId}/media?${query}`, { anonymous })
+        : await api<Page<PostView>>(`/api/v1/posts/tagged/${userId}?${query}`, { anonymous });
     return anonymous
       ? { ...page, items: page.items.filter((post) => post.audience === 'PUBLIC') }
       : page;
@@ -142,10 +284,16 @@ export default async function ProfilePage({
   searchParams,
 }: {
   params: Promise<{ handle: string }>;
-  searchParams: Promise<{ before?: string; tab?: string; cursor?: string }>;
+  searchParams: Promise<{
+    before?: string | string[];
+    tab?: string;
+    cursor?: string;
+    postsCursor?: string | string[];
+  }>;
 }) {
   const { handle } = await params;
-  const { before, tab: requestedTab, cursor } = await searchParams;
+  const { before, tab: requestedTab, cursor, postsCursor } = await searchParams;
+  const position = postsPosition(before, postsCursor, cursor);
   const tab: ProfileTab =
     PROFILE_TABS.find((candidate) => candidate.key === requestedTab)?.key ?? 'posts';
   const [viewer, t, formatLocale] = await Promise.all([getViewer(), getT(), getFormatLocale()]);
@@ -186,14 +334,28 @@ export default async function ProfilePage({
    *   The friend-request lists are only readable for one's own account.
    *   The timeline is gated per post and can legitimately come back empty.
    */
-  const [relationship, timeline, reasons, highlights] = await Promise.all([
+  const [relationship, timelineResult, reasons, highlights] = await Promise.all([
     isSelf || anonymous
       ? Promise.resolve(null)
       : api<RelationshipResponse>(`/api/v1/graph/relationship/${userId}`).catch(() => null),
     // The Communities and Reels tabs are not post lists; ProfileCommunities / ProfileReels read them below.
     tab === 'communities' || tab === 'reels'
       ? Promise.resolve(null)
-      : loadTab(tab, userId, { before, cursor, anonymous }),
+      : tab === 'posts'
+        ? loadPosts(
+            userId,
+            handle,
+            position,
+            anonymous,
+            anonymous
+              ? false
+              : viewer.kind === 'signed-in' &&
+                  typeof viewer.me.userId === 'string' &&
+                  timelineUuid.test(viewer.me.userId)
+                ? viewer.me.userId === userId
+                : undefined,
+          )
+        : loadTab(tab, userId, { cursor, anonymous }).then((page): TimelineResult => ({ page })),
     isSelf || anonymous ? Promise.resolve([]) : reportReasons(),
     /*
      * Highlights are story content, and stories are never anonymous — so a stranger's render skips the read
@@ -210,26 +372,15 @@ export default async function ProfilePage({
   // request still requires its own profile receipt and cannot be inferred from outgoing state.
   const friendRequests = friendRequestProjection(relationship, profile);
 
-  /*
-   * The author timeline returns a bare array with no `nextCursor`, unlike the feed. So "there may be
-   * more" is inferred from a full page, and the cursor is the oldest item's timestamp.
-   *
-   * This is weaker than the feed's explicit cursor and the difference is worth stating: because the
-   * privacy gate drops individual posts during hydration, a *short* page does not prove the end of the
-   * timeline. Inferring from `length === PAGE_SIZE` can therefore stop one page early. It cannot
-   * produce a duplicate or a wrong post, which is the failure mode that would matter.
-   */
+  const timeline = timelineResult?.page ?? null;
   const posts = timeline?.items ?? [];
   const olderHref =
     tab === 'posts'
-      ? posts.length === PAGE_SIZE && posts[posts.length - 1]
-        ? `/u/${handle}?before=${encodeURIComponent(posts[posts.length - 1]?.createdAt ?? '')}`
-        : undefined
+      ? timelineResult?.nextHref
       : timeline?.nextCursor
         ? `/u/${handle}?tab=${tab}&cursor=${encodeURIComponent(timeline.nextCursor)}`
         : undefined;
-  const paged = tab === 'posts' ? Boolean(before) : Boolean(cursor);
-
+  const paged = tab === 'posts' ? position.kind !== 'latest' : Boolean(cursor);
   // V1074: the links list; a server that predates it still sends the single website.
   const profileLinks =
     profile.links && profile.links.length > 0
@@ -534,16 +685,33 @@ export default async function ProfilePage({
 
           {timeline === null ? (
             <div role="alert" className="nx-card p-24 text-center">
-              <p className="text-base text-text">{t('profile.loadError')}</p>
-              <Link
-                href={tab === 'posts' ? `/u/${handle}` : `/u/${handle}?tab=${tab}`}
-                className="nx-btn-secondary mt-16"
-              >
-                {t('common.retry')}
-              </Link>
+              <p className="text-base text-text">
+                {t(
+                  tab === 'posts' && timelineResult?.invalid
+                    ? 'profile.publicPage.postsCursorInvalid'
+                    : 'profile.loadError',
+                )}
+              </p>
+              {tab === 'posts' ? (
+                <a
+                  href={postsHref(handle, timelineResult?.invalid ? undefined : position)}
+                  className="nx-btn-secondary mt-16"
+                >
+                  {t(timelineResult?.invalid ? 'profile.publicPage.postsLatest' : 'common.retry')}
+                </a>
+              ) : (
+                <Link href={`/u/${handle}?tab=${tab}`} className="nx-btn-secondary mt-16">
+                  {t('common.retry')}
+                </Link>
+              )}
             </div>
           ) : null}
 
+          {tab === 'posts' && timeline !== null && paged ? (
+            <a href={postsHref(handle)} className="nx-btn-secondary mb-16">
+              {t('profile.publicPage.postsLatest')}
+            </a>
+          ) : null}
           <ProfileTimelineRows
             posts={posts}
             available={timeline !== null}

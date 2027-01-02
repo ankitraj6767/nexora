@@ -2052,6 +2052,8 @@
       "unrestricted": "{name} is not restricted."
     },
     "publicPage": {
+      "postsCursorInvalid": "This older-post link is no longer available. Review the latest profile posts.",
+      "postsLatest": "Review latest posts",
       "metaDescription": "{name} on {brand}",
       "pronouns": "Pronouns",
       "location": "Location",
