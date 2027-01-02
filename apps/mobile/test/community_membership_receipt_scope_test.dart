@@ -7,7 +7,17 @@ import 'package:http/http.dart' as http;
 import 'package:nexora_mobile/src/features/communities/community_detail_screen.dart';
 import 'package:nexora_mobile/src/models/community.dart';
 import 'community_shell_report_receipt_test.dart'
-    show id, otherId, path, posts, shell, post, fixture, switchOwner;
+    show
+        id,
+        otherId,
+        path,
+        posts,
+        timeline,
+        timelinePage,
+        shell,
+        post,
+        fixture,
+        switchOwner;
 import 'support/harness.dart';
 
 final join = '$path/join', leave = '$path/leave';
@@ -24,6 +34,26 @@ Map<String, Object?> requested() => {
 };
 Future<void> open(WidgetTester t, TestHarness h) async {
   await pumpScreen(t, h, const CommunityDetailScreen(communityId: id));
+  await t.pumpAndSettle();
+}
+
+/// Prove the prior projected row really rendered, then return to the header
+/// before dispatching the existing explicit membership action.
+Future<void> showCurrentPost(WidgetTester t) async {
+  final row = find.text('Private synthetic post');
+  final list = find
+      .descendant(
+        of: find.byType(CommunityDetailScreen),
+        matching: find.byType(Scrollable),
+      )
+      .first;
+  if (row.evaluate().isEmpty) {
+    await t.scrollUntilVisible(row, 180, scrollable: list);
+  }
+  await t.ensureVisible(row);
+  await t.pumpAndSettle();
+  expect(row.hitTestable(), findsOneWidget);
+  t.state<ScrollableState>(list).position.jumpTo(0);
   await t.pumpAndSettle();
 }
 
@@ -151,9 +181,12 @@ void main() {
     (t) async {
       final h = await fixture();
       final l = await english(), delayed = Completer<http.Response>();
-      h.backend.on('GET', posts, (_) => [post()]);
+      h.backend.on('GET', timeline, (_) => timelinePage([post()]));
       h.backend.on('POST', join, (_) => delayed.future);
       await open(t, h);
+      await showCurrentPost(t);
+      expect(h.backend.calls('GET', timeline), hasLength(1));
+      expect(h.backend.calls('GET', posts), isEmpty);
       await tapJoin(t, settle: false);
       expect(h.backend.calls('POST', join), hasLength(1));
       expect(find.text('Synthetic community'), findsNothing);
@@ -167,6 +200,8 @@ void main() {
         findsOneWidget,
       );
       expect(h.backend.calls('GET', path), hasLength(3));
+      expect(h.backend.calls('GET', timeline), hasLength(2));
+      expect(h.backend.calls('GET', posts), isEmpty);
     },
   );
   testWidgets(
@@ -195,6 +230,7 @@ void main() {
         find.widgetWithText(OutlinedButton, l.communitiesRequestPending),
       );
       expect(pending.onPressed, isNull);
+      expect(h.backend.calls('GET', timeline), isEmpty);
       expect(h.backend.calls('GET', posts), isEmpty);
       expect(h.backend.calls('POST', join), hasLength(1));
     },
@@ -304,9 +340,12 @@ void main() {
       );
       final l = await english();
       final delayed = Completer<http.Response>();
-      h.backend.on('GET', posts, (_) => [post()]);
+      h.backend.on('GET', timeline, (_) => timelinePage([post()]));
       h.backend.on('POST', leave, (_) => delayed.future);
       await open(t, h);
+      await showCurrentPost(t);
+      expect(h.backend.calls('GET', timeline), hasLength(1));
+      expect(h.backend.calls('GET', posts), isEmpty);
       await leaveDialog(t);
       await confirmLeave(t, settle: false);
       expect(h.backend.calls('POST', leave), hasLength(1));
@@ -318,7 +357,8 @@ void main() {
       expect(find.text(l.communityMembershipPrivateLeft), findsOneWidget);
       expect(find.text(l.communityDetailLeft), findsWidgets);
       expect(h.backend.calls('GET', path), hasLength(2));
-      expect(h.backend.calls('GET', posts), hasLength(1));
+      expect(h.backend.calls('GET', timeline), hasLength(1));
+      expect(h.backend.calls('GET', posts), isEmpty);
       expect(find.text(l.actionRetry), findsNothing);
     },
   );
