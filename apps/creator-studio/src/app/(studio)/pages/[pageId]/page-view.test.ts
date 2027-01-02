@@ -97,6 +97,8 @@ const page = {
       contactEmail: '',
       contactPhone: '',
       websiteUrl: '',
+      ctaType: '',
+      ctaUrl: '',
     },
   },
 };

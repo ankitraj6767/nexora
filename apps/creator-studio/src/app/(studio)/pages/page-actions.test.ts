@@ -135,3 +135,107 @@ it('verification ambiguous/no exact request identity never reports submitted or 
   expect(result.requestId).toBeUndefined();
   expect(api).toHaveBeenCalledTimes(3);
 });
+
+it('changes the action link as an exact pair, and explicitly clears both fields', async () => {
+  const existing = { ...raw, ctaType: 'BOOK_NOW', ctaUrl: 'https://example.test/old' };
+  const page = managedPage(existing)!;
+  const revised = { ...existing, ctaUrl: 'https://example.test/new' };
+  vi.mocked(api).mockResolvedValueOnce(existing).mockResolvedValueOnce(revised);
+  expect(
+    (await updatePage(page, { ...page.values, ctaUrl: revised.ctaUrl })).saved?.values.ctaUrl,
+  ).toBe(revised.ctaUrl);
+  expect(api).toHaveBeenNthCalledWith(2, `/api/v1/pages/${id}`, {
+    method: 'PATCH',
+    body: { ctaType: 'BOOK_NOW', ctaUrl: revised.ctaUrl },
+    expectedStatus: 200,
+  });
+  vi.mocked(api)
+    .mockResolvedValueOnce(revised)
+    .mockResolvedValueOnce({ ...raw, ctaType: null, ctaUrl: null });
+  const current = managedPage(revised)!;
+  expect(
+    (await updatePage(current, { ...current.values, ctaType: '', ctaUrl: '' })).saved?.values
+      .ctaType,
+  ).toBe('');
+  expect(api).toHaveBeenNthCalledWith(4, `/api/v1/pages/${id}`, {
+    method: 'PATCH',
+    body: { ctaType: '', ctaUrl: '' },
+    expectedStatus: 200,
+  });
+});
+it('does not write an invalid action or overwrite a concurrent changed CTA pair', async () => {
+  for (const draft of [
+    { ...base.values, ctaType: 'SHOP_NOW', ctaUrl: 'http://example.test' },
+    { ...base.values, ctaType: 'CALL', contactPhone: '' },
+    { ...base.values, ctaType: 'EMAIL', ctaUrl: 'https://example.test' },
+    { ...base.values, ctaType: 'UNKNOWN' },
+  ])
+    expect((await updatePage(base, draft)).error).toBeTruthy();
+  expect(api).not.toHaveBeenCalled();
+  vi.mocked(api).mockResolvedValueOnce({ ...raw, ctaType: 'CALL' });
+  expect((await updatePage(base, { ...base.values, ctaType: 'EMAIL' })).check).toBe(true);
+  expect(api).toHaveBeenCalledOnce();
+});
+
+it('preserves an existing native CTA receipt when a browser cannot parse its native URI', async () => {
+  const native = { ...raw, ctaType: 'BOOK_NOW', ctaUrl: 'https://example.test:65536/book' };
+  const stored = managedPage(native);
+  expect(stored?.values.ctaUrl).toBe(native.ctaUrl);
+  if (!stored) throw Error('Native CTA was rejected');
+  vi.mocked(api)
+    .mockResolvedValueOnce(native)
+    .mockResolvedValueOnce({ ...native, name: 'Changed' });
+  expect(
+    (await updatePage(stored, { ...stored.values, name: 'Changed' })).saved?.values.ctaUrl,
+  ).toBe(native.ctaUrl);
+  expect(api).toHaveBeenNthCalledWith(2, `/api/v1/pages/${id}`, {
+    method: 'PATCH',
+    body: { name: 'Changed' },
+    expectedStatus: 200,
+  });
+  expect(managedPage({ ...raw, ctaType: 'CALL', ctaUrl: 'https://example.test' })).toBeNull();
+});
+
+it.each([
+  ['CALL', 'contactPhone', '+19876543210'],
+  ['EMAIL', 'contactEmail', 'other@example.test'],
+] as const)(
+  'refuses stale reviewed destination before activating %s',
+  async (type, destination, changed) => {
+    vi.mocked(api).mockResolvedValueOnce({ ...raw, [destination]: changed });
+    expect((await updatePage(base, { ...base.values, ctaType: type })).check).toBe(true);
+    expect(api).toHaveBeenCalledOnce();
+  },
+);
+it('refuses contact edit if fresh CTA changed to use that contact, but unrelated name remains sparse', async () => {
+  const fresh = { ...raw, ctaType: 'CALL' };
+  vi.mocked(api).mockResolvedValueOnce(fresh);
+  expect((await updatePage(base, { ...base.values, contactPhone: '+19876543210' })).check).toBe(
+    true,
+  );
+  expect(api).toHaveBeenCalledOnce();
+  vi.mocked(api)
+    .mockResolvedValueOnce(fresh)
+    .mockResolvedValueOnce({ ...fresh, name: 'Changed' });
+  expect((await updatePage(base, { ...base.values, name: 'Changed' })).saved?.values.ctaType).toBe(
+    'CALL',
+  );
+  expect(api).toHaveBeenNthCalledWith(3, `/api/v1/pages/${id}`, {
+    method: 'PATCH',
+    body: { name: 'Changed' },
+    expectedStatus: 200,
+  });
+});
+it('does not confirm activation if native receipt reports a different contact, or contact update changes the related CTA', async () => {
+  vi.mocked(api)
+    .mockResolvedValueOnce(raw)
+    .mockResolvedValueOnce({ ...raw, ctaType: 'CALL', contactPhone: '+19876543210' });
+  expect((await updatePage(base, { ...base.values, ctaType: 'CALL' })).check).toBe(true);
+  vi.mocked(api)
+    .mockResolvedValueOnce(raw)
+    .mockResolvedValueOnce({ ...raw, ctaType: 'CALL', contactPhone: '+19876543210' });
+  expect((await updatePage(base, { ...base.values, contactPhone: '+19876543210' })).check).toBe(
+    true,
+  );
+  expect(api).toHaveBeenCalledTimes(4);
+});

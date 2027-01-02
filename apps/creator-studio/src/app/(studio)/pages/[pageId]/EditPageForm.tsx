@@ -4,6 +4,8 @@ import Link from 'next/link';
 import { updatePage, readManagedPage, type PageFormState } from '../actions';
 import {
   pageChanges,
+  CTA_TYPES,
+  needsCtaUrl,
   matchesPageEdit,
   samePage,
   type ManagedPage,
@@ -129,6 +131,60 @@ export function EditPageForm({ page }: { page: ManagedPage }) {
           </div>
         );
       })}
+      <div>
+        <label htmlFor="ctaType" className="nx-label">
+          Page action button
+        </label>
+        <select
+          id="ctaType"
+          name="ctaType"
+          className="nx-input"
+          value={draft.ctaType}
+          disabled={pending || Boolean(state.check)}
+          onChange={(event) => {
+            const ctaType = event.target.value;
+            setDraft({ ...draft, ctaType, ctaUrl: needsCtaUrl(ctaType) ? draft.ctaUrl : '' });
+            setState({});
+          }}
+        >
+          <option value="">No action button</option>
+          {CTA_TYPES.map((type) => (
+            <option key={type} value={type}>
+              {type.toLowerCase().replaceAll('_', ' ')}
+            </option>
+          ))}
+        </select>
+        {state.fieldErrors?.ctaType && (
+          <p className="text-xs text-danger">{state.fieldErrors.ctaType}</p>
+        )}
+        {draft.ctaType === 'CALL' || draft.ctaType === 'EMAIL' ? (
+          <p className="text-sm text-text-muted">
+            Uses the contact {draft.ctaType === 'CALL' ? 'phone' : 'email'} above.
+          </p>
+        ) : null}
+      </div>
+      {needsCtaUrl(draft.ctaType) ? (
+        <div>
+          <label htmlFor="ctaUrl" className="nx-label">
+            Action button HTTPS link
+          </label>
+          <input
+            id="ctaUrl"
+            name="ctaUrl"
+            type="url"
+            className="nx-input"
+            value={draft.ctaUrl}
+            disabled={pending || Boolean(state.check)}
+            onChange={(event) => {
+              setDraft({ ...draft, ctaUrl: event.target.value });
+              setState({});
+            }}
+          />
+          {state.fieldErrors?.ctaUrl && (
+            <p className="text-xs text-danger">{state.fieldErrors.ctaUrl}</p>
+          )}
+        </div>
+      ) : null}
       <div className="flex justify-end gap-8">
         {state.check ? (
           <>

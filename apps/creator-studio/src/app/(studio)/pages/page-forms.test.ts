@@ -188,3 +188,35 @@ it('verification ambiguity retains references and offers history without retry',
   expect(view.render().hasButton('Request verification')).toBe(false);
   expect(view.render().status).toBeUndefined();
 });
+
+it('selects a native action, retains its link for review, and clears link for contact action', async () => {
+  const view = fixture('./[pageId]/EditPageForm.tsx', 'EditPageForm', { page: base });
+  view.render().set('ctaType', 'SHOP_NOW');
+  view.render().set('ctaUrl', 'https://example.test/shop');
+  edit.mockResolvedValue({ check: true, error: 'Unknown' });
+  view.render().submit();
+  await settle();
+  expect(edit).toHaveBeenCalledExactlyOnceWith(base, {
+    ...base.values,
+    ctaType: 'SHOP_NOW',
+    ctaUrl: 'https://example.test/shop',
+  });
+  read.mockResolvedValue({ saved: base });
+  view.render().click('Check page details');
+  await settle();
+  expect(view.render().value('ctaUrl')).toBe('https://example.test/shop');
+  view.render().set('ctaType', 'CALL');
+  expect(view.render().value('ctaUrl')).toBeUndefined();
+  view.render().set('contactPhone', '+1234567890');
+  edit.mockResolvedValue({
+    saved: { ...base, values: { ...base.values, ctaType: 'CALL', contactPhone: '+1234567890' } },
+  });
+  view.render().submit();
+  await settle();
+  expect(edit).toHaveBeenLastCalledWith(base, {
+    ...base.values,
+    ctaType: 'CALL',
+    ctaUrl: '',
+    contactPhone: '+1234567890',
+  });
+});

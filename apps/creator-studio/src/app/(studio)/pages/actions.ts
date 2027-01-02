@@ -8,8 +8,10 @@ import {
   normalizeCreation,
   pageChanges,
   matchesPageEdit,
+  matchesPageEditBase,
   samePage,
   validBase,
+  validCta,
   verificationReceipt,
   PAGE_FIELDS,
   type CreateInput,
@@ -114,16 +116,15 @@ export async function updatePage(base: ManagedPage, draft: PageFields): Promise<
   if (!draft.name.trim() || !draft.category.trim())
     return { error: 'Name and category cannot be empty.' };
   const changes = pageChanges(base, draft);
+  const ctaAffected =
+    changes.ctaType !== undefined ||
+    changes.ctaUrl !== undefined ||
+    (draft.ctaType === 'CALL' && changes.contactPhone !== undefined) ||
+    (draft.ctaType === 'EMAIL' && changes.contactEmail !== undefined);
+  if (ctaAffected && !validCta(draft))
+    return { error: 'Choose an available action, with its required HTTPS link or contact detail.' };
   const current = await readManagedPage(base.id);
-  if (
-    !current.saved ||
-    !samePage(base, current.saved) ||
-    current.saved.state !== base.state ||
-    PAGE_FIELDS.some(
-      (field) =>
-        changes[field] !== undefined && current.saved?.values[field] !== base.values[field],
-    )
-  ) {
+  if (!current.saved || !matchesPageEditBase(base, changes, current.saved)) {
     return {
       error:
         'This page or its management role changed. No edit was attempted. Check current details.',

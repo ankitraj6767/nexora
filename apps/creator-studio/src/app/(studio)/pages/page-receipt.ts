@@ -7,7 +7,52 @@ export const PAGE_FIELDS = [
   'contactEmail',
   'contactPhone',
   'websiteUrl',
+  'ctaType',
+  'ctaUrl',
 ] as const;
+export const CTA_TYPES = [
+  'LEARN_MORE',
+  'SHOP_NOW',
+  'SIGN_UP',
+  'CONTACT_US',
+  'BOOK_NOW',
+  'DOWNLOAD',
+  'WATCH_VIDEO',
+  'CALL',
+  'EMAIL',
+] as const;
+export function needsCtaUrl(type: string): boolean {
+  return type !== '' && type !== 'CALL' && type !== 'EMAIL';
+}
+// A stored native URI is authoritative: Java's URI parser is not identical to WHATWG URL.
+function validNativeCta(values: PageFields): boolean {
+  const { ctaType: type, ctaUrl: url } = values;
+  if (type === '') return url === '';
+  if (!CTA_TYPES.some((candidate) => candidate === type)) return false;
+  if (type === 'CALL') return url === '' && Boolean(values.contactPhone.trim());
+  if (type === 'EMAIL') return url === '' && Boolean(values.contactEmail.trim());
+  return Boolean(url.trim());
+}
+export function validCta(values: PageFields): boolean {
+  const type = values.ctaType.trim(),
+    url = values.ctaUrl.trim();
+  if (type === '') return url === '';
+  if (!CTA_TYPES.some((candidate) => candidate === type)) return false;
+  if (type === 'CALL') return url === '' && Boolean(values.contactPhone.trim());
+  if (type === 'EMAIL') return url === '' && Boolean(values.contactEmail.trim());
+  if (url.length > 500 || /\s/.test(url) || !/^https:\/\//i.test(url)) return false;
+  try {
+    const parsed = new URL(url);
+    return (
+      parsed.protocol === 'https:' &&
+      parsed.hostname.includes('.') &&
+      !parsed.username &&
+      !parsed.password
+    );
+  } catch {
+    return false;
+  }
+}
 export type PageField = (typeof PAGE_FIELDS)[number];
 export type PageFields = Record<PageField, string>;
 export type ManagedPage = {
@@ -37,7 +82,7 @@ export function managedPage(raw: unknown): ManagedPage | null {
     if (item != null && typeof item !== 'string') return null;
     values[field] = typeof item === 'string' ? item : '';
   }
-  if (!values.name || !values.category) return null;
+  if (!values.name || !values.category || !validNativeCta(values)) return null;
   return {
     id: value.id,
     ownerId: value.ownerUserId,
@@ -67,7 +112,48 @@ export function pageChanges(base: ManagedPage, draft: PageFields): Partial<PageF
     const value = draft[field].trim();
     if (value !== base.values[field]) changes[field] = value;
   }
+  // The native sparse PATCH applies a CTA only when ctaType is supplied. Send the pair
+  // together for a changed type, URL or explicit clear; omit both for unrelated edits.
+  if (changes.ctaType !== undefined || changes.ctaUrl !== undefined) {
+    changes.ctaType = draft.ctaType.trim();
+    changes.ctaUrl = draft.ctaUrl.trim();
+  }
   return changes;
+}
+/** The CTA pair and its selected contact destination are one reviewed intent. */
+function editFields(
+  base: ManagedPage,
+  changes: Partial<PageFields>,
+  observed: ManagedPage,
+): Set<PageField> {
+  const fields = new Set<PageField>(PAGE_FIELDS.filter((field) => changes[field] !== undefined));
+  const intended = changes.ctaType ?? base.values.ctaType;
+  if (fields.has('ctaType') || fields.has('ctaUrl')) {
+    if (intended === 'CALL') fields.add('contactPhone');
+    if (intended === 'EMAIL') fields.add('contactEmail');
+  }
+  const types = [base.values.ctaType, intended, observed.values.ctaType];
+  if (
+    (changes.contactPhone !== undefined && types.includes('CALL')) ||
+    (changes.contactEmail !== undefined && types.includes('EMAIL'))
+  ) {
+    fields.add('ctaType');
+    fields.add('ctaUrl');
+  }
+  return fields;
+}
+export function matchesPageEditBase(
+  base: ManagedPage,
+  changes: Partial<PageFields>,
+  current: ManagedPage,
+): boolean {
+  return (
+    samePage(base, current) &&
+    base.state === current.state &&
+    [...editFields(base, changes, current)].every(
+      (field) => current.values[field] === base.values[field],
+    )
+  );
 }
 export function matchesPageEdit(
   base: ManagedPage,
@@ -77,8 +163,8 @@ export function matchesPageEdit(
   return (
     samePage(base, actual) &&
     base.state === actual.state &&
-    PAGE_FIELDS.every(
-      (field) => changes[field] === undefined || actual.values[field] === changes[field],
+    [...editFields(base, changes, actual)].every(
+      (field) => actual.values[field] === (changes[field] ?? base.values[field]),
     )
   );
 }
