@@ -1,4 +1,5 @@
 import type { PageInsights } from '@/lib/types';
+import { pageEngagementRate } from '../../../overview-receipt';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DAY = 86_400_000;
 export const PAGE_INSIGHTS_DAYS = 30;
@@ -63,5 +64,52 @@ export function checkedPageInsights(
     followersGained: p.followersGained,
     netGrowthOnly: true,
     series,
+  };
+}
+
+export interface PagePerformance {
+  posts: number;
+  reactions: number;
+  comments: number;
+  shares: number;
+  impressions: number;
+  rate: string;
+}
+/** The native PageLine has no window echo. The caller must request exactly the selected days. */
+export function checkedPagePerformance(raw: unknown, pageId: string): PagePerformance | null {
+  const p = object(raw);
+  const metrics = object(p?.performance);
+  if (
+    !validPageIdentity(pageId) ||
+    p?.pageId !== pageId.toLowerCase() ||
+    (p.role !== 'ADMIN' && p.role !== 'EDITOR' && p.role !== 'ANALYST') ||
+    (p.state !== 'DRAFT' && p.state !== 'PUBLISHED' && p.state !== 'UNPUBLISHED') ||
+    typeof p.canPublish !== 'boolean' ||
+    p.canPublish !== (p.state === 'PUBLISHED' && p.role !== 'ANALYST') ||
+    !metrics ||
+    !count(metrics.posts) ||
+    !count(metrics.reactions) ||
+    !count(metrics.comments) ||
+    !count(metrics.shares) ||
+    !count(metrics.impressions)
+  )
+    return null;
+  const rate = pageEngagementRate(metrics);
+  if (
+    rate === 'Not available' ||
+    (metrics.posts === 0 &&
+      (metrics.reactions !== 0 ||
+        metrics.comments !== 0 ||
+        metrics.shares !== 0 ||
+        metrics.impressions !== 0))
+  )
+    return null;
+  return {
+    posts: metrics.posts,
+    reactions: metrics.reactions,
+    comments: metrics.comments,
+    shares: metrics.shares,
+    impressions: metrics.impressions,
+    rate,
   };
 }

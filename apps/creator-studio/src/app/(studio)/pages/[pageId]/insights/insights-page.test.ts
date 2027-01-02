@@ -8,6 +8,7 @@ import { expect, it, vi } from 'vitest';
 import { ApiError } from '@/lib/api';
 import {
   checkedPageInsights,
+  checkedPagePerformance,
   validPageIdentity,
   PAGE_INSIGHTS_WINDOWS,
   selectedPageInsightsWindow,
@@ -43,9 +44,11 @@ const load = compileFunction(source, ['exports', 'require']) as (
   out: { default: Page },
   dep: (n: string) => unknown,
 ) => void;
-async function render(raw: unknown, days?: string | string[]) {
-  const api =
-    raw instanceof Error ? vi.fn().mockRejectedValue(raw) : vi.fn().mockResolvedValue(raw);
+async function render(raw: unknown, days?: string | string[], performance: unknown = null) {
+  const api = vi.fn((path: string, _options: unknown) => {
+    const response = path.startsWith('/api/v1/creators/me/pages/') ? performance : raw;
+    return response instanceof Error ? Promise.reject(response) : Promise.resolve(response);
+  });
   const deps: Record<string, unknown> = {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
     'next/link': {
@@ -66,6 +69,7 @@ async function render(raw: unknown, days?: string | string[]) {
     },
     './insights-receipt': {
       checkedPageInsights,
+      checkedPagePerformance,
       validPageIdentity,
       PAGE_INSIGHTS_WINDOWS,
       selectedPageInsightsWindow,
@@ -101,10 +105,15 @@ async function render(raw: unknown, days?: string | string[]) {
 it('actual UTC30-day gross series and exact page id produce verified counts and no net claim', async () => {
   expect(checkedPageInsights(valid, pageId)).toEqual(valid);
   const { api, html } = await render(valid);
-  expect(api).toHaveBeenCalledExactlyOnceWith(`/api/v1/pages/${pageId}/insights?days=30`, {
+  expect(api).toHaveBeenNthCalledWith(1, `/api/v1/pages/${pageId}/insights?days=30`, {
     expectedStatus: 200,
     cache: 'no-store',
   });
+  expect(api).toHaveBeenNthCalledWith(2, `/api/v1/creators/me/pages/${pageId}?days=30`, {
+    expectedStatus: 200,
+    cache: 'no-store',
+  });
+  expect(api).toHaveBeenCalledTimes(2);
   expect(html).toContain('Total followers: 4');
   expect(html).toContain('New followers: 3');
   expect(html).toContain('Measurement: Gross');
@@ -161,10 +170,19 @@ it.each([7, 90] as const)(
     }));
     const native = { ...valid, from: `${points[0]?.date}T00:00:00Z`, series: points };
     const result = await render(native, String(days));
-    expect(result.api).toHaveBeenCalledExactlyOnceWith(
-      `/api/v1/pages/${pageId}/insights?days=${days}`,
-      { expectedStatus: 200, cache: 'no-store' },
+    expect(result.api).toHaveBeenNthCalledWith(1, `/api/v1/pages/${pageId}/insights?days=${days}`, {
+      expectedStatus: 200,
+      cache: 'no-store',
+    });
+    expect(result.api).toHaveBeenNthCalledWith(
+      2,
+      `/api/v1/creators/me/pages/${pageId}?days=${days}`,
+      {
+        expectedStatus: 200,
+        cache: 'no-store',
+      },
     );
+    expect(result.api).toHaveBeenCalledTimes(2);
     expect(result.html).toContain(`value="${days}" selected=""`);
     expect(result.html).toContain(`New followers per day, last ${days} days (gross additions)`);
     expect(result.html).toContain(`action="/pages/${pageId}/insights"`);
@@ -180,9 +198,93 @@ it.each(['0', '31', '', ['7', '90']])(
   async (days) => {
     const result = await render(valid, days);
     expect(result.api).not.toHaveBeenCalled();
-    expect(result.html).toContain('Choose a supported follower growth period.');
+    expect(result.html).toContain('Choose a supported page insights period.');
     expect(result.html).toContain('Return to last 30 days');
     expect(result.html).toContain(`/pages/${pageId}/insights`);
     expect(result.html).not.toContain('Total followers:');
   },
 );
+
+const performance = {
+  pageId,
+  role: 'ANALYST',
+  state: 'PUBLISHED',
+  canPublish: false,
+  performance: {
+    posts: 2,
+    reactions: 8,
+    comments: 2,
+    shares: 1,
+    impressions: 5,
+    engagementRate: 2.2,
+  },
+};
+it('real native page-specific performance keeps current page and correct >100% interactions-per-impression semantics', async () => {
+  const result = await render(valid, undefined, performance);
+  expect(result.api).toHaveBeenCalledTimes(2);
+  expect(result.html).toContain('Total followers: 4');
+  expect(result.html).toContain('Published posts: 2');
+  expect(result.html).toContain('Reactions: 8');
+  expect(result.html).toContain('Comments: 2');
+  expect(result.html).toContain('Shares: 1');
+  expect(result.html).toContain('Impressions: 5');
+  expect(result.html).toContain('Interactions per 100 impressions: 220.0%');
+  expect(result.html).toContain(
+    'the date filter applies to publication time, not interaction time',
+  );
+  expect(result.html).toContain('not unique people reached');
+});
+it('genuine zero interactions and absent impression denominator are distinct, including no published posts', async () => {
+  const zero = {
+    ...performance,
+    performance: {
+      posts: 2,
+      reactions: 0,
+      comments: 0,
+      shares: 0,
+      impressions: 3,
+      engagementRate: 0,
+    },
+  };
+  expect((await render(valid, undefined, zero)).html).toContain(
+    'Interactions per 100 impressions: 0.0%',
+  );
+  const empty = {
+    ...performance,
+    performance: { ...zero.performance, posts: 0, impressions: 0, engagementRate: null },
+  };
+  const html = (await render(valid, undefined, empty)).html;
+  expect(html).toContain('Published posts: 0');
+  expect(html).toContain('Interactions per 100 impressions: No impressions');
+});
+it.each([
+  { ...performance, pageId: other },
+  { ...performance, role: 'UNKNOWN' },
+  { ...performance, canPublish: true },
+  { ...performance, performance: { ...performance.performance, posts: -1 } },
+  {
+    ...performance,
+    performance: { ...performance.performance, reactions: Number.MAX_SAFE_INTEGER },
+  },
+  { ...performance, performance: { ...performance.performance, engagementRate: 0.9 } },
+  { ...performance, performance: { ...performance.performance, impressions: 0 } },
+  { ...performance, performance: { ...performance.performance, posts: 0 } },
+  new ApiError(404, undefined, 'Missing'),
+  new ApiError(503, undefined, 'Unavailable'),
+])('invalid performance independent of valid follower receipt %j', async (raw) => {
+  const result = await render(valid, undefined, raw);
+  expect(result.html).toContain('published-post performance could not be confirmed');
+  expect(result.html).toContain('Total followers: 4');
+  expect(result.html).not.toContain('Published posts:');
+  expect(result.html).not.toContain('Interactions per 100 impressions:');
+  expect(result.html).toContain('Retry post performance');
+});
+it('denied performance does not suppress follower totals; follower uncertainty cannot invent results or suppress independent exact performance', async () => {
+  const denied = await render(valid, undefined, new ApiError(403, undefined, 'Denied'));
+  expect(denied.html).toContain('Access denied: this page&#x27;s published-post performance');
+  expect(denied.html).toContain('Total followers: 4');
+  const result = await render(null, undefined, performance);
+  expect(result.html).toContain('follower insights could not be confirmed');
+  expect(result.html).not.toContain('Total followers:');
+  expect(result.html).toContain('Published posts: 2');
+});
