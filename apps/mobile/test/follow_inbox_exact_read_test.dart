@@ -12,7 +12,7 @@ import 'package:nexora_mobile/src/widgets/avatar.dart';
 import 'support/harness.dart';
 
 const _follow = '/api/v1/graph/follow-requests';
-const _friends = '/api/v1/graph/friend-requests/incoming';
+const _friends = '/api/v1/graph/friend-requests/incoming/page';
 const _sent = '/api/v1/graph/friend-requests/outgoing';
 const _summaries = '/api/v1/users/summaries';
 const _retry = Key('follow-requests-retry');
@@ -26,6 +26,12 @@ Map<String, String> _row(int n) => {
   'requestedAt': _stamp,
 };
 
+Map<String, Object?> _incomingPage(List<Object?> rows) => {
+  'items': rows,
+  'nextCursor': null,
+  'totalCount': null,
+  'empty': rows.isEmpty,
+};
 Future<void> _open(
   WidgetTester tester,
   TestHarness h, {
@@ -88,7 +94,7 @@ void main() {
     ) async {
       final h = TestHarness();
       var reads = 0;
-      h.backend.on('GET', _friends, (_) => <Object>[]);
+      h.backend.on('GET', _friends, (_) => _incomingPage([]));
       h.backend.on('GET', _follow, (_) => reads++ == 0 ? bad : <Object>[]);
       await _open(tester, h, ordinaryRoute: label == 'wrong body');
       final words = await english();
@@ -121,14 +127,14 @@ void main() {
       h.backend.on(
         'GET',
         _friends,
-        (_) => [
+        (_) => _incomingPage([
           {
             'requestId': '12345678-1234-1234-1234-000000000090',
             'userId': _user(90),
-            'message':'Synthetic separate friend note',
-            'createdAt':_stamp,
+            'message': 'Synthetic separate friend note',
+            'createdAt': _stamp,
           },
-        ],
+        ]),
       );
       h.backend.on(
         'GET',
@@ -142,14 +148,18 @@ void main() {
         'GET',
         _summaries,
         (request) => [
-          if (request.url.queryParametersAll['ids']!.contains(_user(1))) {
-            'userId': _user(1),
-            'handle': 'fixture_one',
-            'displayName': 'Readable requester',
-          },
-          if (request.url.queryParametersAll['ids']!.contains(_user(90))) {
-            'userId': _user(90), 'handle':'fixture_friend', 'displayName':'Separate friend',
-          },
+          if (request.url.queryParametersAll['ids']!.contains(_user(1)))
+            {
+              'userId': _user(1),
+              'handle': 'fixture_one',
+              'displayName': 'Readable requester',
+            },
+          if (request.url.queryParametersAll['ids']!.contains(_user(90)))
+            {
+              'userId': _user(90),
+              'handle': 'fixture_friend',
+              'displayName': 'Separate friend',
+            },
         ],
       );
       await _open(tester, h);
@@ -169,16 +179,20 @@ void main() {
       final parent = avatarElement.findAncestorWidgetOfExactType<Row>();
       expect(parent?.children.any((w) => w is GestureDetector), isFalse);
       final summaries = h.backend.calls('GET', _summaries);
-      expect(summaries,hasLength(2));
-      final summary = summaries.singleWhere((call)=> call.url.queryParametersAll['ids']!.contains(_user(1)));
+      expect(summaries, hasLength(2));
+      final summary = summaries.singleWhere(
+        (call) => call.url.queryParametersAll['ids']!.contains(_user(1)),
+      );
       expect(summary.url.queryParametersAll['ids']?.toSet(), {
         _user(1),
         _user(2),
       });
       expect(summary.followRedirects, isFalse);
-      final friendSummary = summaries.singleWhere((call)=> call.url.queryParametersAll['ids']!.contains(_user(90)));
-      expect(friendSummary.url.queryParametersAll['ids']?.toSet(),{_user(90)});
-      expect(friendSummary.followRedirects,isFalse);
+      final friendSummary = summaries.singleWhere(
+        (call) => call.url.queryParametersAll['ids']!.contains(_user(90)),
+      );
+      expect(friendSummary.url.queryParametersAll['ids']?.toSet(), {_user(90)});
+      expect(friendSummary.followRedirects, isFalse);
       expect(h.backend.calls('GET', _follow), hasLength(1));
       _noWrite(h);
     },
@@ -188,7 +202,7 @@ void main() {
     'foreign summary cannot be shown or leave unverified controls actionable',
     (tester) async {
       final h = TestHarness();
-      h.backend.on('GET', _friends, (_) => <Object>[]);
+      h.backend.on('GET', _friends, (_) => _incomingPage([]));
       h.backend.on('GET', _follow, (_) => [_row(1)]);
       h.backend.on(
         'GET',
@@ -218,7 +232,7 @@ void main() {
       (tester) async {
         final h = TestHarness();
         final summary = Completer<Object?>();
-        h.backend.on('GET', _friends, (_) => <Object>[]);
+        h.backend.on('GET', _friends, (_) => _incomingPage([]));
         h.backend.on('GET', _follow, (_) => [_row(1)]);
         h.backend.on('GET', _summaries, (_) => summary.future);
         await _open(tester, h, settle: false);

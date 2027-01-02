@@ -3,10 +3,12 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/api_exception.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/user_summary.dart';
 import '../../services/services.dart';
 import '../../services/session_controller.dart';
+import '../../services/social_service.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../widgets/avatar.dart';
@@ -24,25 +26,36 @@ class RequestsScreen extends StatefulWidget {
   State<RequestsScreen> createState() => _RequestsScreenState();
 }
 
-typedef _InboxScope = ({Services services, String actor, int epoch});
+typedef _InboxScope = ({
+  Services services,
+  String actor,
+  int epoch,
+  int session,
+});
 
 class _RequestsScreenState extends State<RequestsScreen> {
   List<FriendRequest> _incoming = const [];
   List<FriendRequest> _outgoing = const [];
-  Map<String, UserSummary> _friendPeople = const {};
+  Map<String, UserSummary> _incomingPeople = const {};
+  Map<String, UserSummary> _outgoingPeople = const {};
   List<FollowRequest> _follows = const [];
   Map<String, UserSummary> _followPeople = const {};
-  _InboxScope? _verifiedFriendScope;
+  _InboxScope? _verifiedIncomingScope;
+  _InboxScope? _verifiedOutgoingScope;
   _InboxScope? _verifiedFollowScope;
-  _InboxScope? _loadingFriendScope;
+  _InboxScope? _loadingIncomingScope;
+  _InboxScope? _loadingOutgoingScope;
   _InboxScope? _loadingFollowScope;
   _InboxScope? _observedScope;
-  bool _friendLoading = false;
+  bool _incomingLoading = false, _incomingLoadingMore = false;
+  bool _outgoingLoading = false;
   bool _followLoading = false;
-  bool _friendSummariesVerified = false;
   bool _followSummariesVerified = false;
-  int _friendRead = 0;
-  int _followRead = 0;
+  int _incomingRead = 0, _outgoingRead = 0, _followRead = 0;
+  String? _incomingCursor;
+  Object? _incomingError;
+  bool _incomingRestartRequired = false;
+  final _incomingSeenCursors = <String>{};
   final _busy = <String>{};
   late final Services _services;
   StreamSubscription<void>? _credentials;
@@ -53,7 +66,9 @@ class _RequestsScreenState extends State<RequestsScreen> {
     _services = NexoraScope.of(context);
     _observedScope = _currentInboxScope();
     _services.session.addListener(_retireScope);
-    _credentials = _services.api.credentialEpochChanges.listen((_) => _retireScope());
+    _credentials = _services.api.credentialEpochChanges.listen(
+      (_) => _retireScope(),
+    );
     _load();
   }
 
@@ -66,96 +81,271 @@ class _RequestsScreenState extends State<RequestsScreen> {
 
   _InboxScope? _currentInboxScope() {
     final actor = _services.session.profileCacheOwner;
-    if (actor == null || _services.session.status != AuthStatus.signedIn ||
-        !_services.session.isValidated || !_services.api.hasSession) {
+    if (actor == null ||
+        _services.session.status != AuthStatus.signedIn ||
+        !_services.session.isValidated ||
+        !_services.api.hasSession) {
       return null;
     }
-    return (services: _services, actor: actor, epoch: _services.api.credentialEpoch);
+    return (
+      services: _services,
+      actor: actor,
+      epoch: _services.api.credentialEpoch,
+      session: _services.api.sessionGeneration,
+    );
+  }
+
+  void _clearIncomingProjection() {
+    _verifiedIncomingScope = null;
+    _incoming = const [];
+    _incomingPeople = const {};
+    _incomingCursor = null;
+    _incomingSeenCursors.clear();
+    _incomingRestartRequired = false;
+    _incomingError = null;
+  }
+
+  void _clearOutgoingProjection() {
+    _verifiedOutgoingScope = null;
+    _outgoing = const [];
+    _outgoingPeople = const {};
   }
 
   void _retireScope() {
     if (!mounted || _observedScope == _currentInboxScope()) return;
     _observedScope = _currentInboxScope();
-    _friendRead++;
+    _incomingRead++;
+    _outgoingRead++;
     _followRead++;
     setState(() {
-      _verifiedFriendScope = null;
+      _clearIncomingProjection();
+      _clearOutgoingProjection();
       _verifiedFollowScope = null;
-      _loadingFriendScope = null;
+      _loadingIncomingScope = null;
+      _loadingOutgoingScope = null;
       _loadingFollowScope = null;
-      _friendLoading = false;
+      _incomingLoading = false;
+      _incomingLoadingMore = false;
+      _outgoingLoading = false;
       _followLoading = false;
-      _friendSummariesVerified = false;
       _followSummariesVerified = false;
-      _incoming = const [];
-      _outgoing = const [];
       _follows = const [];
-      _friendPeople = const {};
       _followPeople = const {};
       _busy.clear();
     });
   }
 
-  Future<void> _load() async {
+  Future<void> _load({bool afterDecision = false}) async {
     _observedScope = _currentInboxScope();
-    await Future.wait([_loadFriends(), _loadFollows()]);
+    await Future.wait([
+      _loadIncoming(forceFresh: afterDecision),
+      _loadOutgoing(),
+      _loadFollows(),
+    ]);
   }
 
-  Future<void> _loadFriends() async {
-    final scope = _currentInboxScope();
-    final read = ++_friendRead;
+  Future<Map<String, UserSummary>> _hydrateFriends(
+    _InboxScope scope,
+    List<FriendRequest> rows,
+    bool Function() current,
+  ) async {
+    if (rows.isEmpty) return const {};
+    if (!current()) throw const FormatException('Friend request scope retired');
+    final people = await scope.services.profiles.followInboxSummaries({
+      for (final row in rows) row.userId,
+    });
+    if (!current() || people == null) {
+      throw const FormatException('Unconfirmed friend request identities');
+    }
+    return people;
+  }
+
+  bool _overlap(List<FriendRequest> a, List<FriendRequest> b) {
+    final users = a.map((row) => row.userId).toSet();
+    final requests = a.map((row) => row.requestId).toSet();
+    return b.any(
+      (row) => users.contains(row.userId) || requests.contains(row.requestId),
+    );
+  }
+
+  // Preserve the prior joint contradictory-direction guard, without making
+  // ordinary failures in one section hide the other independent section.
+  void _retireContradictoryFriends() {
+    _incomingRead++;
+    _outgoingRead++;
     setState(() {
-      _friendLoading = scope != null;
-      _loadingFriendScope = scope;
-      _verifiedFriendScope = null;
-      _incoming = const [];
-      _outgoing = const [];
-      _friendPeople = const {};
-      _friendSummariesVerified = false;
+      _clearIncomingProjection();
+      _clearOutgoingProjection();
+      _incomingLoading = false;
+      _incomingLoadingMore = false;
+      _outgoingLoading = false;
+    });
+  }
+
+  bool _definitiveUnavailable(Object error) =>
+      error is ApiException && (error.isForbidden || error.isNotFound);
+
+  Future<void> _loadIncoming({bool forceFresh = false}) async {
+    final scope = _currentInboxScope();
+    final preserve =
+        !forceFresh &&
+        scope != null &&
+        scope == _verifiedIncomingScope &&
+        _incomingRestartRequired;
+    if (preserve && _incomingLoadingMore) return;
+    final read = ++_incomingRead;
+    setState(() {
+      if (!preserve) _clearIncomingProjection();
+      _incomingLoading = scope != null && !preserve;
+      _incomingLoadingMore = preserve;
+      _loadingIncomingScope = scope;
     });
     if (scope == null) return;
-    bool current() => mounted && read == _friendRead && scope == _currentInboxScope();
-    final lists = await Future.wait([
-      scope.services.social.readOwnFriendRequests(scope.actor, incoming: true),
-      scope.services.social.readOwnFriendRequests(scope.actor, incoming: false),
-    ]);
-    if (!current()) return;
-    final incoming = lists[0];
-    final outgoing = lists[1];
-    if (incoming == null || outgoing == null) {
-      setState(() => _friendLoading = false);
-      return;
-    }
-    final rows = [...incoming, ...outgoing];
-    final ids = rows.map((row) => row.userId).toSet();
-    if (ids.length != rows.length || rows.map((row) => row.requestId).toSet().length != rows.length) {
-      setState(() => _friendLoading = false);
-      return;
-    }
-    final people = <String, UserSummary>{};
-    final users = ids.toList();
-    var verified = true;
-    for (var offset = 0; offset < users.length; offset += 30) {
+    bool current() =>
+        mounted && read == _incomingRead && scope == _currentInboxScope();
+    try {
+      final page = await scope.services.social.readOwnIncomingFriendRequestPage(
+        scope.actor,
+        scopeCurrent: current,
+      );
       if (!current()) return;
-      final end = (offset + 30).clamp(0, users.length);
-      final batch = await scope.services.profiles.followInboxSummaries(users.sublist(offset, end).toSet());
+      final people = await _hydrateFriends(scope, page.items, current);
       if (!current()) return;
-      if (batch == null) {
-        verified = false;
-        break;
+      if (_verifiedOutgoingScope == scope && _overlap(page.items, _outgoing)) {
+        _retireContradictoryFriends();
+        return;
       }
-      people.addAll(batch);
+      setState(() {
+        _verifiedIncomingScope = scope;
+        _incoming = page.items;
+        _incomingPeople = people;
+        _incomingCursor = page.nextCursor;
+        _incomingSeenCursors.clear();
+        if (_incomingCursor != null) _incomingSeenCursors.add(_incomingCursor!);
+        _incomingError = null;
+        _incomingRestartRequired = false;
+        _incomingLoading = false;
+        _incomingLoadingMore = false;
+      });
+    } catch (error) {
+      if (!current()) return;
+      setState(() {
+        if (!preserve || _definitiveUnavailable(error)) {
+          _clearIncomingProjection();
+        }
+        _incomingError = error;
+        _incomingLoading = false;
+        _incomingLoadingMore = false;
+      });
     }
-    if (!current()) return;
+  }
+
+  Future<void> _loadIncomingMore() async {
+    final scope = _currentInboxScope(), cursor = _incomingCursor;
+    final read = _incomingRead;
+    if (scope == null ||
+        scope != _verifiedIncomingScope ||
+        cursor == null ||
+        _incomingLoading ||
+        _incomingLoadingMore ||
+        _incomingRestartRequired) {
+      return;
+    }
+    bool current() =>
+        mounted &&
+        read == _incomingRead &&
+        scope == _currentInboxScope() &&
+        scope == _verifiedIncomingScope &&
+        cursor == _incomingCursor;
     setState(() {
-      _friendLoading = false;
-      if (!verified) return;
-      _verifiedFriendScope = scope;
-      _incoming = incoming;
-      _outgoing = outgoing;
-      _friendPeople = people;
-      _friendSummariesVerified = true;
+      _incomingLoadingMore = true;
+      _incomingError = null;
     });
+    try {
+      final page = await scope.services.social.readOwnIncomingFriendRequestPage(
+        scope.actor,
+        cursor: cursor,
+        scopeCurrent: current,
+      );
+      if (!current()) return;
+      if ((page.nextCursor != null &&
+              _incomingSeenCursors.contains(page.nextCursor)) ||
+          _overlap(_incoming, page.items) ||
+          (_incoming.isNotEmpty &&
+              page.items.isNotEmpty &&
+              !SocialService.incomingFriendRequestOlder(
+                _incoming.last,
+                page.items.first,
+              ))) {
+        throw const FormatException(
+          'Inconsistent incoming friend request continuation',
+        );
+      }
+      final people = await _hydrateFriends(scope, page.items, current);
+      if (!current()) return;
+      if (_verifiedOutgoingScope == scope && _overlap(page.items, _outgoing)) {
+        _retireContradictoryFriends();
+        return;
+      }
+      setState(() {
+        _incoming = [..._incoming, ...page.items];
+        _incomingPeople = {..._incomingPeople, ...people};
+        _incomingCursor = page.nextCursor;
+        if (_incomingCursor != null) _incomingSeenCursors.add(_incomingCursor!);
+        _incomingLoadingMore = false;
+      });
+    } catch (error) {
+      if (!current()) return;
+      setState(() {
+        _incomingLoadingMore = false;
+        if (_definitiveUnavailable(error)) {
+          _clearIncomingProjection();
+        } else if (error is ApiException &&
+            error.status == 400 &&
+            error.code == 'INVALID_CURSOR') {
+          _incomingCursor = null;
+          _incomingRestartRequired = true;
+        }
+        _incomingError = error;
+      });
+    }
+  }
+
+  Future<void> _loadOutgoing() async {
+    final scope = _currentInboxScope();
+    final read = ++_outgoingRead;
+    setState(() {
+      _outgoingLoading = scope != null;
+      _loadingOutgoingScope = scope;
+      _clearOutgoingProjection();
+    });
+    if (scope == null) return;
+    bool current() =>
+        mounted && read == _outgoingRead && scope == _currentInboxScope();
+    try {
+      final rows = await scope.services.social.readOwnFriendRequests(
+        scope.actor,
+        incoming: false,
+      );
+      if (!current()) return;
+      if (rows == null) {
+        throw const FormatException('Unconfirmed outgoing requests');
+      }
+      final people = await _hydrateFriends(scope, rows, current);
+      if (!current()) return;
+      if (_verifiedIncomingScope == scope && _overlap(_incoming, rows)) {
+        _retireContradictoryFriends();
+        return;
+      }
+      setState(() {
+        _verifiedOutgoingScope = scope;
+        _outgoing = rows;
+        _outgoingPeople = people;
+        _outgoingLoading = false;
+      });
+    } catch (_) {
+      if (current()) setState(() => _outgoingLoading = false);
+    }
   }
 
   Future<void> _loadFollows() async {
@@ -171,11 +361,17 @@ class _RequestsScreenState extends State<RequestsScreen> {
     });
     if (scope == null) return;
     final rows = await scope.services.social.readOwnFollowRequests(scope.actor);
-    if (!mounted || read != _followRead || scope != _currentInboxScope()) return;
+    if (!mounted || read != _followRead || scope != _currentInboxScope()) {
+      return;
+    }
     final people = rows != null && rows.isNotEmpty
-        ? await scope.services.profiles.followInboxSummaries({for (final row in rows) row.userId})
+        ? await scope.services.profiles.followInboxSummaries({
+            for (final row in rows) row.userId,
+          })
         : const <String, UserSummary>{};
-    if (!mounted || read != _followRead || scope != _currentInboxScope()) return;
+    if (!mounted || read != _followRead || scope != _currentInboxScope()) {
+      return;
+    }
     setState(() {
       _followLoading = false;
       if (rows == null) return;
@@ -186,37 +382,56 @@ class _RequestsScreenState extends State<RequestsScreen> {
     });
   }
 
-  Future<void> _actFollow(FollowRequest row, _InboxScope scope,
-      Future<void> Function() action, String success) async {
-    if (scope != _currentInboxScope() || scope != _verifiedFollowScope ||
-        !_followSummariesVerified || !_follows.contains(row) || _busy.contains(row.followId)) {
+  Future<void> _actFollow(
+    FollowRequest row,
+    _InboxScope scope,
+    Future<void> Function() action,
+    String success,
+  ) async {
+    if (scope != _currentInboxScope() ||
+        scope != _verifiedFollowScope ||
+        !_followSummariesVerified ||
+        !_follows.contains(row) ||
+        _busy.contains(row.followId)) {
       return;
     }
     await _act(row.followId, scope, action, success);
   }
 
-  Future<void> _actFriend(FriendRequest row, _InboxScope scope,
-      Future<void> Function() action, String success) async {
-    if (scope != _currentInboxScope() || scope != _verifiedFriendScope ||
-        !_friendSummariesVerified || (!_incoming.contains(row) && !_outgoing.contains(row)) ||
+  Future<void> _actFriend(
+    FriendRequest row,
+    _InboxScope scope,
+    Future<void> Function() action,
+    String success, {
+    required bool incoming,
+  }) async {
+    if (scope != _currentInboxScope() ||
+        scope != (incoming ? _verifiedIncomingScope : _verifiedOutgoingScope) ||
+        !(incoming ? _incoming : _outgoing).contains(row) ||
         _busy.contains(row.requestId)) {
       return;
     }
     await _act(row.requestId, scope, action, success);
   }
 
-  Future<void> _act(String key, _InboxScope scope,
-      Future<void> Function() action, String success) async {
+  Future<void> _act(
+    String key,
+    _InboxScope scope,
+    Future<void> Function() action,
+    String success,
+  ) async {
     bool current() => mounted && scope == _currentInboxScope();
     if (!current()) return;
     setState(() => _busy.add(key));
     try {
       await action();
       if (!current()) return;
-      await _load();
+      await _load(afterDecision: true);
       if (mounted && current()) showMessage(context, success);
     } catch (error) {
-      if (mounted && current()) showMessage(context, describeError(error), isError: true);
+      if (mounted && current()) {
+        showMessage(context, describeError(error), isError: true);
+      }
     } finally {
       if (current()) setState(() => _busy.remove(key));
     }
@@ -226,44 +441,120 @@ class _RequestsScreenState extends State<RequestsScreen> {
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
     final scope = _currentInboxScope();
-    final verifiedFriends = scope != null && scope == _verifiedFriendScope && _friendSummariesVerified;
-    final verifiedFollows = scope != null && scope == _verifiedFollowScope && _followSummariesVerified;
-    final isEmpty = verifiedFriends && verifiedFollows &&
-        _incoming.isEmpty && _outgoing.isEmpty && _follows.isEmpty;
+    final verifiedIncoming = scope != null && scope == _verifiedIncomingScope;
+    final verifiedOutgoing = scope != null && scope == _verifiedOutgoingScope;
+    final verifiedFollows =
+        scope != null &&
+        scope == _verifiedFollowScope &&
+        _followSummariesVerified;
+    final incomingContinuation =
+        _incomingCursor != null || _incomingRestartRequired;
+    final isEmpty =
+        verifiedIncoming &&
+        verifiedOutgoing &&
+        verifiedFollows &&
+        _incoming.isEmpty &&
+        !incomingContinuation &&
+        _outgoing.isEmpty &&
+        _follows.isEmpty;
 
     return Scaffold(
       appBar: AppBar(title: Text(l10n.requestsTitle)),
       body: isEmpty
-          ? EmptyStateView(title: l10n.requestsNone, message: l10n.followRequestsEmptyBody,
-              icon: Icons.person_add_alt_outlined)
+          ? EmptyStateView(
+              title: l10n.requestsNone,
+              message: l10n.followRequestsEmptyBody,
+              icon: Icons.person_add_alt_outlined,
+            )
           : RefreshIndicator(
               onRefresh: _load,
-              child: ListView(children: [
-                if (!verifiedFriends || _incoming.isNotEmpty) _SectionHeader(label: l10n.requestsFriends),
-                if (_friendLoading && scope == _loadingFriendScope)
-                  const Center(child: CircularProgressIndicator())
-                else if (!verifiedFriends)
-                  _retryRow('friend-requests-retry', scope == null ? null : _loadFriends, l10n)
-                else ...[
-                  if (_incoming.length == 30) _recentOnly(l10n),
-                  for (final request in _incoming) _friendRow(request, scope, l10n, incoming: true),
+              child: ListView(
+                children: [
+                  if (!verifiedIncoming ||
+                      _incoming.isNotEmpty ||
+                      incomingContinuation)
+                    _SectionHeader(label: l10n.requestsFriends),
+                  if (_incomingLoading && scope == _loadingIncomingScope)
+                    const Center(child: CircularProgressIndicator())
+                  else if (!verifiedIncoming)
+                    _retryRow(
+                      'friend-requests-retry',
+                      scope == null ? null : _loadIncoming,
+                      l10n,
+                    )
+                  else ...[
+                    for (final request in _incoming)
+                      _friendRow(request, scope, l10n, incoming: true),
+                    if (_incomingLoadingMore)
+                      const PaginationFooter(isLoading: true)
+                    else if (_incomingRestartRequired)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: Space.x16,
+                        ),
+                        child: Column(
+                          children: [
+                            Text(
+                              describeError(_incomingError!),
+                              textAlign: TextAlign.center,
+                            ),
+                            TextButton.icon(
+                              key: const Key('friend-incoming-reload'),
+                              onPressed: _loadIncoming,
+                              icon: const Icon(Icons.refresh),
+                              label: Text(l10n.communityOwnPendingRefresh),
+                            ),
+                          ],
+                        ),
+                      )
+                    else if (_incomingError != null)
+                      PaginationFooter(
+                        isLoading: false,
+                        error: _incomingError,
+                        onRetry: _loadIncomingMore,
+                      )
+                    else if (_incomingCursor != null)
+                      Center(
+                        child: TextButton(
+                          key: const Key('friend-incoming-load-more'),
+                          onPressed: _loadIncomingMore,
+                          child: Text(l10n.ownListLoadMore),
+                        ),
+                      ),
+                  ],
+                  if (!verifiedFollows || _follows.isNotEmpty)
+                    _SectionHeader(label: l10n.requestsFollows),
+                  if (_followLoading && scope == _loadingFollowScope)
+                    const Center(child: CircularProgressIndicator())
+                  else if (!verifiedFollows)
+                    _retryRow(
+                      'follow-requests-retry',
+                      scope == null ? null : _loadFollows,
+                      l10n,
+                    )
+                  else ...[
+                    if (_follows.length == 30) _recentOnly(l10n),
+                    for (final request in _follows)
+                      _followRow(request, scope, l10n),
+                  ],
+                  if (!verifiedOutgoing || _outgoing.isNotEmpty)
+                    _SectionHeader(label: l10n.followRequestsSent),
+                  if (_outgoingLoading && scope == _loadingOutgoingScope)
+                    const Center(child: CircularProgressIndicator())
+                  else if (!verifiedOutgoing)
+                    _retryRow(
+                      'outgoing-friend-requests-retry',
+                      scope == null ? null : _loadOutgoing,
+                      l10n,
+                    )
+                  else ...[
+                    if (_outgoing.length == 30) _recentOnly(l10n),
+                    for (final request in _outgoing)
+                      _friendRow(request, scope, l10n, incoming: false),
+                  ],
+                  const SizedBox(height: Space.x24),
                 ],
-                if (!verifiedFollows || _follows.isNotEmpty) _SectionHeader(label: l10n.requestsFollows),
-                if (_followLoading && scope == _loadingFollowScope)
-                  const Center(child: CircularProgressIndicator())
-                else if (!verifiedFollows)
-                  _retryRow('follow-requests-retry', scope == null ? null : _loadFollows, l10n)
-                else ...[
-                  if (_follows.length == 30) _recentOnly(l10n),
-                  for (final request in _follows) _followRow(request, scope, l10n),
-                ],
-                if (verifiedFriends && _outgoing.isNotEmpty) ...[
-                  _SectionHeader(label: l10n.followRequestsSent),
-                  if (_outgoing.length == 30) _recentOnly(l10n),
-                  for (final request in _outgoing) _friendRow(request, scope, l10n, incoming: false),
-                ],
-                const SizedBox(height: Space.x24),
-              ]),
+              ),
             ),
     );
   }
@@ -271,9 +562,15 @@ class _RequestsScreenState extends State<RequestsScreen> {
   Widget _retryRow(String key, VoidCallback? retry, L10n l10n) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      Padding(padding: const EdgeInsets.symmetric(horizontal: Space.x16),
-          child: Text(l10n.stateErrorGeneric)),
-      TextButton(key: Key(key), onPressed: retry, child: Text(l10n.actionRetry)),
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: Space.x16),
+        child: Text(l10n.stateErrorGeneric),
+      ),
+      TextButton(
+        key: Key(key),
+        onPressed: retry,
+        child: Text(l10n.actionRetry),
+      ),
     ],
   );
 
@@ -282,9 +579,17 @@ class _RequestsScreenState extends State<RequestsScreen> {
     child: Text(l10n.requestsRecentOnly),
   );
 
-  Widget _friendRow(FriendRequest row, _InboxScope scope, L10n l10n, {required bool incoming}) {
-    final identity = _friendPeople[row.userId];
+  Widget _friendRow(
+    FriendRequest row,
+    _InboxScope scope,
+    L10n l10n, {
+    required bool incoming,
+  }) {
+    final identity = (incoming ? _incomingPeople : _outgoingPeople)[row.userId];
     return _RequestRow(
+      key: ValueKey(
+        'friend-${incoming ? 'incoming' : 'outgoing'}-${row.requestId}',
+      ),
       title: identity?.title ?? l10n.ownListUnavailable,
       seed: row.userId,
       handle: identity?.handle,
@@ -294,16 +599,24 @@ class _RequestsScreenState extends State<RequestsScreen> {
       // The owner has authority to decline/cancel a masked edge, but accepting
       // an unidentified person is not an informed decision.
       primaryLabel: incoming && identity != null ? l10n.requestsAccept : null,
-      onPrimary: incoming && identity != null ? () => _actFriend(
-        row, scope, () => scope.services.social.acceptFriendRequest(row.requestId),
-        l10n.followRequestsNowFriends,
-      ) : null,
+      onPrimary: incoming && identity != null
+          ? () => _actFriend(
+              row,
+              scope,
+              () => scope.services.social.acceptFriendRequest(row.requestId),
+              l10n.followRequestsNowFriends,
+              incoming: true,
+            )
+          : null,
       secondaryLabel: incoming ? l10n.requestsDecline : l10n.actionCancel,
       onSecondary: () => _actFriend(
-        row, scope,
-        () => incoming ? scope.services.social.declineFriendRequest(row.requestId) :
-            scope.services.social.cancelFriendRequest(row.requestId),
+        row,
+        scope,
+        () => incoming
+            ? scope.services.social.declineFriendRequest(row.requestId)
+            : scope.services.social.cancelFriendRequest(row.requestId),
         incoming ? l10n.followRequestsDeclined : l10n.followRequestsCancelled,
+        incoming: incoming,
       ),
     );
   }
@@ -319,12 +632,16 @@ class _RequestsScreenState extends State<RequestsScreen> {
       // Verified pending follow decisions remain independent of profile visibility.
       primaryLabel: l10n.communityModerationApprove,
       onPrimary: () => _actFollow(
-        row, scope, () => scope.services.social.approveFollowRequest(row.followId),
+        row,
+        scope,
+        () => scope.services.social.approveFollowRequest(row.followId),
         l10n.communityModerationApproved,
       ),
       secondaryLabel: l10n.communityModerationDeny,
       onSecondary: () => _actFollow(
-        row, scope, () => scope.services.social.denyFollowRequest(row.followId),
+        row,
+        scope,
+        () => scope.services.social.denyFollowRequest(row.followId),
         l10n.communityModerationDenied,
       ),
     );
@@ -340,7 +657,12 @@ class _SectionHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = context.colors;
     return Padding(
-      padding: const EdgeInsetsDirectional.fromSTEB(Space.x16, Space.x20, Space.x16, Space.x8),
+      padding: const EdgeInsetsDirectional.fromSTEB(
+        Space.x16,
+        Space.x20,
+        Space.x16,
+        Space.x8,
+      ),
       child: Text(
         label,
         style: TextStyle(
@@ -356,6 +678,7 @@ class _SectionHeader extends StatelessWidget {
 
 class _RequestRow extends StatelessWidget {
   const _RequestRow({
+    super.key,
     required this.title,
     required this.seed,
     this.handle,
@@ -383,7 +706,10 @@ class _RequestRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = context.colors;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: Space.x16, vertical: Space.x12),
+      padding: const EdgeInsets.symmetric(
+        horizontal: Space.x16,
+        vertical: Space.x12,
+      ),
       decoration: BoxDecoration(
         border: Border(bottom: BorderSide(color: colors.border)),
       ),
@@ -403,7 +729,10 @@ class _RequestRow extends StatelessWidget {
               children: [
                 Text(
                   title,
-                  style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w600,
+                    fontSize: 14,
+                  ),
                   overflow: TextOverflow.ellipsis,
                 ),
                 if (handle != null)
@@ -419,7 +748,11 @@ class _RequestRow extends StatelessWidget {
                       note!,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: colors.textMuted, fontSize: 12, height: 1.3),
+                      style: TextStyle(
+                        color: colors.textMuted,
+                        fontSize: 12,
+                        height: 1.3,
+                      ),
                     ),
                   ),
               ],
@@ -428,7 +761,11 @@ class _RequestRow extends StatelessWidget {
           if (busy)
             const Padding(
               padding: EdgeInsets.symmetric(horizontal: Space.x12),
-              child: SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
+              child: SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
             )
           else ...[
             if (primaryLabel != null)
@@ -437,7 +774,10 @@ class _RequestRow extends StatelessWidget {
                 style: FilledButton.styleFrom(
                   minimumSize: const Size(0, 34),
                   padding: const EdgeInsets.symmetric(horizontal: Space.x12),
-                  textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                  textStyle: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
                 child: Text(primaryLabel!),
               ),

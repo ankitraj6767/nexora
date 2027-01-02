@@ -1,6 +1,7 @@
 import '../core/api_client.dart';
 import '../core/api_exception.dart';
 import '../core/local_store.dart';
+import '../models/cursor_page.dart';
 import '../models/handle.dart';
 import '../models/interest.dart';
 import '../models/own_lists.dart';
@@ -362,45 +363,133 @@ class SocialService {
         '/api/v1/graph/friend-requests/$direction?limit=$limit',
         onHeaders: (headers) => whole = _wholeFollowRequestJson(headers),
       );
-      if (!whole || payload is! List || payload.length > limit) return null;
-      final ids = <String>{};
-      final users = <String>{};
-      final rows = <FriendRequest>[];
-      DateTime? previous;
-      for (final row in payload) {
-        if (row is! Map<String, dynamic>) return null;
-        final id = row['requestId'];
-        final user = row['userId'];
-        final created = _ownListTimestamp(row['createdAt']);
-        final message = row['message'];
-        if (id is! String ||
-            !_ownListId.hasMatch(id) ||
-            !ids.add(id) ||
-            user is! String ||
-            !_ownListId.hasMatch(user) ||
-            user == actor ||
-            !users.add(user) ||
-            created == null ||
-            (previous != null && created.isAfter(previous)) ||
-            (message != null && (message is! String || message.length > 300))) {
-          return null;
-        }
-        rows.add(
-          FriendRequest(
-            requestId: id,
-            userId: user,
-            createdAt: created,
-            note: message as String?,
-          ),
-        );
-        previous = created;
-      }
-      return List.unmodifiable(rows);
+      if (!whole) return null;
+      return _parseOwnFriendRequests(payload, actor, limit: limit);
     } on ApiException {
       return null;
     } on FormatException {
       return null;
     }
+  }
+
+  /// The additive pending incoming queue uses an opaque, caller-bound
+  /// continuation. A rejected or unavailable page never falls back to the
+  /// old timestamp array. The caller retains the exact current UI scope.
+  Future<CursorPage<FriendRequest>> readOwnIncomingFriendRequestPage(
+    String actor, {
+    String? cursor,
+    bool Function()? scopeCurrent,
+  }) async {
+    const limit = 30;
+    final epoch = _api.credentialEpoch, session = _api.sessionGeneration;
+    void requireCurrent() {
+      if (actor.isEmpty ||
+          !_api.hasSession ||
+          epoch != _api.credentialEpoch ||
+          session != _api.sessionGeneration ||
+          scopeCurrent?.call() == false) {
+        throw const FormatException('Incoming friend request scope retired');
+      }
+    }
+
+    requireCurrent();
+    if (cursor != null && cursor.trim().isEmpty) {
+      throw const FormatException(
+        'Invalid incoming friend request continuation',
+      );
+    }
+    final query = Uri(
+      queryParameters: {'limit': '$limit', 'cursor': ?cursor},
+    ).query;
+    var whole = false;
+    final payload = await _api.readExactSession(
+      '/api/v1/graph/friend-requests/incoming/page?$query',
+      fresh: true,
+      onHeaders: (headers) => whole = _wholeFollowRequestJson(headers),
+    );
+    requireCurrent();
+    if (!whole ||
+        payload is! Map<String, dynamic> ||
+        !payload.containsKey('nextCursor') ||
+        !payload.containsKey('totalCount') ||
+        payload['totalCount'] != null) {
+      throw const FormatException('Unconfirmed incoming friend request page');
+    }
+    final rows = _parseOwnFriendRequests(
+      payload['items'],
+      actor,
+      limit: limit,
+      signed: true,
+    );
+    final next = payload['nextCursor'];
+    if (rows == null ||
+        payload['empty'] is! bool ||
+        payload['empty'] != rows.isEmpty ||
+        (next != null &&
+            (next is! String || next.trim().isEmpty || next == cursor))) {
+      throw const FormatException('Invalid incoming friend request page');
+    }
+    return CursorPage(items: rows, nextCursor: next as String?);
+  }
+
+  /// The native keyset is (createdAt DESC, requestId DESC), not a locally
+  /// manufactured cursor. Both timestamps here came from verified rows.
+  static bool incomingFriendRequestOlder(
+    FriendRequest previous,
+    FriendRequest row,
+  ) {
+    final before = previous.createdAt, after = row.createdAt;
+    return before != null &&
+        after != null &&
+        (after.isBefore(before) ||
+            (after == before &&
+                row.requestId.compareTo(previous.requestId) < 0));
+  }
+
+  static List<FriendRequest>? _parseOwnFriendRequests(
+    Object? payload,
+    String actor, {
+    required int limit,
+    bool signed = false,
+  }) {
+    if (payload is! List || payload.length > limit) return null;
+    final ids = <String>{};
+    final users = <String>{};
+    final rows = <FriendRequest>[];
+    DateTime? previous;
+    for (final row in payload) {
+      if (row is! Map<String, dynamic>) return null;
+      final id = row['requestId'];
+      final user = row['userId'];
+      final created = _ownListTimestamp(row['createdAt']);
+      final message = row['message'];
+      if (id is! String ||
+          !_ownListId.hasMatch(id) ||
+          !ids.add(id) ||
+          user is! String ||
+          !_ownListId.hasMatch(user) ||
+          user == actor ||
+          !users.add(user) ||
+          created == null ||
+          (previous != null && created.isAfter(previous)) ||
+          (message != null && (message is! String || message.length > 300))) {
+        return null;
+      }
+      final request = FriendRequest(
+        requestId: id,
+        userId: user,
+        createdAt: created,
+        note: message as String?,
+      );
+      if (signed &&
+          rows.isNotEmpty &&
+          !incomingFriendRequestOlder(rows.last, request)) {
+        return null;
+      }
+      rows.add(request);
+      previous = created;
+    }
+    return List.unmodifiable(rows);
   }
 
   Future<int> incomingFriendRequestCount() =>
