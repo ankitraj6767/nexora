@@ -39,7 +39,16 @@ Future<TestHarness> fixture() async {
         'isSelf': false,
       },
     )
-    ..on('GET', '/api/v1/posts/by/$target', (_) => <Object>[])
+    ..on(
+      'GET',
+      '/api/v1/posts/by/$target/page',
+      (_) => {
+        'items': <Object>[],
+        'nextCursor': null,
+        'totalCount': null,
+        'empty': true,
+      },
+    )
     ..on('GET', media, (_) => page())
     ..on('GET', tagged, (_) => page());
   await h.boot();

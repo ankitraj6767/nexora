@@ -885,6 +885,117 @@ class PostService {
     );
   }
 
+  /// Native signed published author timeline. The own route is distinct from
+  /// the author route; their opaque cursors must never be exchanged.
+  Future<CursorPage<Post>> byAuthorPagedExact(
+    String authorId, {
+    required bool viewerOwn,
+    bool ownRoute = false,
+    String? cursor,
+    int limit = 20,
+  }) async {
+    if (authorId.isEmpty ||
+        (ownRoute && !viewerOwn) ||
+        limit < 1 ||
+        limit > 50 ||
+        (cursor != null && cursor.trim().isEmpty)) {
+      throw const FormatException('Invalid profile timeline request');
+    }
+    final path = ownRoute
+        ? '/api/v1/posts/mine/page'
+        : '/api/v1/posts/by/${Uri.encodeComponent(authorId)}/page';
+    final query = Uri(
+      queryParameters: {'limit': '$limit', 'cursor': ?cursor},
+    ).query;
+    var whole = false;
+    final raw = await _api.readExactSession(
+      '$path?$query',
+      fresh: true,
+      onHeaders: (headers) => whole = _wholeDiscussionJson(headers),
+    );
+    if (!whole ||
+        raw is! Map<String, dynamic> ||
+        raw['items'] is! List ||
+        (raw['items'] as List).length > limit ||
+        !raw.containsKey('nextCursor') ||
+        !raw.containsKey('totalCount') ||
+        raw['totalCount'] != null) {
+      throw const FormatException('Unconfirmed profile timeline page');
+    }
+    final next = raw['nextCursor'];
+    final items = raw['items'] as List;
+    if (raw['empty'] is! bool ||
+        raw['empty'] != items.isEmpty ||
+        (next != null &&
+            (next is! String ||
+                next.trim().isEmpty ||
+                next == cursor ||
+                items.isEmpty))) {
+      throw const FormatException('Invalid profile timeline continuation');
+    }
+    final rows = <Post>[], seen = <String>{};
+    for (final entry in items) {
+      if (entry is! Map<String, dynamic> ||
+          entry['id'] is! String ||
+          !_scheduledId.hasMatch(entry['id'] as String) ||
+          !seen.add(entry['id'] as String) ||
+          entry['state'] != 'PUBLISHED' ||
+          entry['pendingApproval'] != false ||
+          entry['isOwn'] != viewerOwn ||
+          entry['canReply'] is! bool ||
+          entry['allowReshare'] is! bool ||
+          entry['viewerBookmarked'] is! bool ||
+          entry['media'] is! List ||
+          _signedTimelineInstant(entry['createdAt']) == null ||
+          const [
+            'reactionCount',
+            'commentCount',
+            'shareCount',
+          ].any((key) => entry[key] is! int || (entry[key] as int) < 0)) {
+        throw const FormatException('Unconfirmed profile timeline row');
+      }
+      final byline = entry['authorPage'];
+      final operatorWithheld =
+          entry['authorId'] == null &&
+          entry['authorHandle'] == null &&
+          entry['authorDisplayName'] == null;
+      if (byline == null) {
+        // A previously published Page may no longer resolve. The native
+        // projector deliberately withholds every operator field even then.
+        // Only that completely neutral shape is accepted without a byline.
+        if (!operatorWithheld && entry['authorId'] != authorId) {
+          throw const FormatException('Unconfirmed profile timeline author');
+        }
+      } else if (byline is! Map<String, dynamic> ||
+          !operatorWithheld ||
+          byline['pageId'] is! String ||
+          !_scheduledId.hasMatch(byline['pageId'] as String) ||
+          byline['slug'] is! String ||
+          (byline['slug'] as String).trim().isEmpty ||
+          !_javaTrimNonempty(byline['name']) ||
+          byline['verified'] is! bool) {
+        // The authorized author timeline can contain a Page byline. Do not
+        // infer or reconstruct the deliberately withheld personal operator.
+        throw const FormatException('Unconfirmed profile timeline Page byline');
+      }
+      final post = Post.fromJson(entry);
+      if (rows.isNotEmpty && !signedTimelinePostOlder(rows.last, post)) {
+        throw const FormatException('Invalid signed profile timeline order');
+      }
+      rows.add(post);
+    }
+    return CursorPage(
+      items: List.unmodifiable(rows),
+      nextCursor: next as String?,
+    );
+  }
+
+  // Page creation uses Java String.trim(), which only discards characters
+  // <= U+0020. A native name can therefore be valid even if Dart's display
+  // trim sees only Unicode whitespace. Preserve the wire name unchanged.
+  static bool _javaTrimNonempty(Object? value) =>
+      value is String && value.codeUnits.any((unit) => unit > 0x20);
+
   /// Posts inside a community.
   Future<CursorPage<Post>> inCommunity(
     String communityId, {
@@ -962,11 +1073,14 @@ class PostService {
   }
 
   static bool communityPostOlder(Post previous, Post post) =>
+      signedTimelinePostOlder(previous, post);
+
+  static bool signedTimelinePostOlder(Post previous, Post post) =>
       post.createdAt.isBefore(previous.createdAt) ||
       (post.createdAt == previous.createdAt &&
           post.id.compareTo(previous.id) < 0);
 
-  static DateTime? _communityTimelineInstant(Object? raw) {
+  static DateTime? _signedTimelineInstant(Object? raw) {
     if (raw is! String || !_scheduledInstant.hasMatch(raw)) return null;
     final fraction = raw.substring(19, raw.length - 1);
     if (fraction.length > 10 ||
@@ -1016,7 +1130,7 @@ class PostService {
       final post = Post.fromJson(entry);
       if (signed &&
           (!_scheduledId.hasMatch(post.id) ||
-              _communityTimelineInstant(entry['createdAt']) == null ||
+              _signedTimelineInstant(entry['createdAt']) == null ||
               (rows.isNotEmpty && !communityPostOlder(rows.last, post)))) {
         throw const FormatException('Invalid signed community post order');
       }

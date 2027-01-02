@@ -2,12 +2,15 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 
 import '../../core/api_exception.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/post.dart';
+import '../../models/cursor_page.dart';
+import '../../services/post_service.dart';
 import '../../models/profile.dart';
 import '../../models/user_summary.dart';
 import '../../services/services.dart';
@@ -52,6 +55,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
   Profile? _profile;
   Relationship? _relationship;
   List<Post> _posts = const [];
+  String? _postsCursor;
+  Post? _postsBoundary;
+  final _postsSeenCursors = <String>{};
+  final _postsSeenIds = <String>{};
+  int _postsRead = 0;
+  bool _postsLoadingMore = false, _postsRestartRequired = false;
+  bool _postsOnlyRetry = false;
+  Object? _postsAppendError;
+  ValueNotifier<bool> _postsRetired = ValueNotifier(false);
   Object? _error, _postsError;
   bool _loading = true;
   bool _actionBusy = false;
@@ -120,8 +132,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     setState(() {
       _profile = null;
       _relationship = null;
-      _posts = const [];
-      _postsError = null;
+      _clearPostsProjection();
       _error = null;
       _loading = true;
       _actionBusy = false;
@@ -159,10 +170,146 @@ class _ProfileScreenState extends State<ProfileScreen> {
     _retireDialog();
     _scopeRetired.value = true;
     _scopeRetired.dispose();
+    _postsRetired.value = true;
+    _postsRetired.dispose();
     for (final signal in _retiredSignals) {
       signal.dispose();
     }
     super.dispose();
+  }
+
+  void _retirePostsRead() {
+    _postsRead++;
+    _postsLoadingMore = false;
+  }
+
+  void _retirePostsCards() {
+    final old = _postsRetired;
+    _retiredSignals.add(old);
+    _postsRetired = ValueNotifier(false);
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _retiredSignals.contains(old)) old.value = true;
+      });
+    } else {
+      old.value = true;
+    }
+  }
+
+  void _clearPostsProjection() {
+    _retirePostsRead();
+    _retirePostsCards();
+    _posts = const [];
+    _postsCursor = null;
+    _postsBoundary = null;
+    _postsSeenIds.clear();
+    _postsSeenCursors.clear();
+    _postsError = null;
+    _postsAppendError = null;
+    _postsRestartRequired = false;
+    _postsOnlyRetry = false;
+  }
+
+  void _adoptFirstPosts(CursorPage<Post> result) {
+    _retirePostsCards();
+    _posts = result.items;
+    _postsCursor = result.nextCursor;
+    _postsBoundary = result.items.isEmpty ? null : result.items.last;
+    _postsSeenIds
+      ..clear()
+      ..addAll(result.items.map((row) => row.id));
+    _postsSeenCursors.clear();
+    if (_postsCursor != null) _postsSeenCursors.add(_postsCursor!);
+    _postsError = null;
+    _postsAppendError = null;
+    _postsRestartRequired = false;
+    _postsOnlyRetry = false;
+  }
+
+  Future<CursorPage<Post>> _readPosts(Profile profile, {String? cursor}) {
+    // The registered own route uses the own native lane; a handle route
+    // retains its author lane even when that profile is oneself.
+    if (_isOwnRoute && (!profile.isSelf || profile.userId != _scopeOwner)) {
+      throw const FormatException('Unconfirmed own profile timeline');
+    }
+    return _services.posts.byAuthorPagedExact(
+      profile.userId,
+      viewerOwn: profile.isSelf,
+      ownRoute: _isOwnRoute,
+      cursor: cursor,
+    );
+  }
+
+  Future<void> _loadPosts(Profile profile, {required bool append}) async {
+    final owner = _scopeOwner,
+        session = _scopeSession,
+        revision = _scopeRevision;
+    bool selected() =>
+        _ownsAction(owner, session, revision) &&
+        identical(_profile, profile) &&
+        !_loading;
+    if (!selected() || _postsLoadingMore || _actionBusy) return;
+    final cursor = append ? _postsCursor : null;
+    if (append && (cursor == null || _postsRestartRequired)) return;
+    final read = ++_postsRead;
+    bool current() => selected() && read == _postsRead;
+    setState(() {
+      _postsLoadingMore = true;
+      if (append) _postsAppendError = null;
+    });
+    try {
+      final result = await _readPosts(profile, cursor: cursor);
+      if (!current()) return;
+      if (append &&
+          ((result.nextCursor != null &&
+                  _postsSeenCursors.contains(result.nextCursor)) ||
+              result.items.any((row) => _postsSeenIds.contains(row.id)) ||
+              (_postsBoundary != null &&
+                  result.items.isNotEmpty &&
+                  !PostService.signedTimelinePostOlder(
+                    _postsBoundary!,
+                    result.items.first,
+                  )))) {
+        throw const FormatException(
+          'Inconsistent profile timeline continuation',
+        );
+      }
+      setState(() {
+        if (append) {
+          _posts = [..._posts, ...result.items];
+          _postsSeenIds.addAll(result.items.map((row) => row.id));
+          if (result.items.isNotEmpty) _postsBoundary = result.items.last;
+          _postsCursor = result.nextCursor;
+          if (_postsCursor != null) _postsSeenCursors.add(_postsCursor!);
+        } else {
+          _adoptFirstPosts(result);
+        }
+        _postsLoadingMore = false;
+      });
+    } catch (error) {
+      if (!current()) return;
+      setState(() {
+        _postsLoadingMore = false;
+        if (error is ApiException && (error.isForbidden || error.isNotFound)) {
+          _clearPostsProjection();
+          _postsOnlyRetry = true;
+          _postsError = error;
+        } else if (append) {
+          _postsAppendError = error;
+          if (error is ApiException &&
+              error.status == 400 &&
+              error.code == 'INVALID_CURSOR') {
+            _postsCursor = null;
+            _postsRestartRequired = true;
+          }
+        } else if (_postsRestartRequired) {
+          _postsAppendError = error;
+        } else {
+          _postsError = error;
+        }
+      });
+    }
   }
 
   Future<void> _load() async {
@@ -172,6 +319,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     setState(() {
       _loading = true;
       _error = null;
+      _clearPostsProjection();
     });
     final services = _services;
 
@@ -190,10 +338,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
       }
 
       if (!current()) return;
-      List<Post> posts = const [];
+      CursorPage<Post>? posts;
       Object? postsError;
       try {
-        posts = await services.posts.byAuthor(profile.userId, limit: 20);
+        posts = await _readPosts(profile);
       } catch (error) {
         postsError = error;
       }
@@ -212,7 +360,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       setState(() {
         _profile = profile;
         _relationship = relationship;
-        _posts = posts;
+        if (posts != null) _adoptFirstPosts(posts);
         _postsError = postsError;
         _fromCache = fromCache;
         _loading = false;
@@ -756,12 +904,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final owner = _scopeOwner,
         session = _scopeSession,
         revision = _scopeRevision;
-    final signal = _scopeRetired;
+    final signal = _postsRetired;
     bool current() =>
         _ownsAction(owner, session, revision) && identical(_profile, profile);
     return RefreshIndicator(
       onRefresh: _load,
       child: ListView(
+        key: const Key('profile-posts-list'),
         padding: EdgeInsets.zero,
         children: [
           if (_postsError != null)
@@ -771,11 +920,20 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 key: const Key('profile-posts-error'),
                 error: _postsError!,
                 onRetry: () {
-                  if (current()) _load();
+                  if (current() && !_postsLoadingMore) {
+                    if (_postsOnlyRetry) {
+                      _loadPosts(profile, append: false);
+                    } else {
+                      _load();
+                    }
+                  }
                 },
               ),
             )
-          else if (_posts.isEmpty)
+          else if (_posts.isEmpty &&
+              _postsCursor == null &&
+              !_postsRestartRequired &&
+              !_postsLoadingMore)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: Space.x40),
               child: EmptyStateView(
@@ -789,23 +947,26 @@ class _ProfileScreenState extends State<ProfileScreen> {
           else
             for (final post in _posts)
               PostCard(
+                key: ValueKey(post.id),
                 post: post,
-                privateScopeCurrent: current,
+                privateScopeCurrent: () =>
+                    current() && _posts.any((row) => identical(row, post)),
                 privateScopeRetired: signal,
                 onChanged: () {
-                  if (current()) setState(() {});
+                  if (current() && _posts.any((row) => identical(row, post))) {
+                    setState(() {});
+                  }
                 },
                 onRemoved: () {
-                  if (current()) {
-                    setState(
-                      () => _posts = _posts
-                          .where((p) => p.id != post.id)
-                          .toList(),
-                    );
+                  if (current() && _posts.any((row) => identical(row, post))) {
+                    setState(() {
+                      _retirePostsRead();
+                      _posts = _posts.where((p) => p.id != post.id).toList();
+                    });
                   }
                 },
                 onEdited: (updated) {
-                  if (current()) {
+                  if (current() && _posts.any((row) => identical(row, post))) {
                     setState(() {
                       _posts = [
                         for (final p in _posts)
@@ -815,6 +976,38 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   }
                 },
               ),
+          if (_postsLoadingMore)
+            const PaginationFooter(isLoading: true)
+          else if (_postsRestartRequired) ...[
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: Space.x16),
+              child: Text(
+                describeError(_postsAppendError!),
+                textAlign: TextAlign.center,
+              ),
+            ),
+            TextButton.icon(
+              key: const Key('profile-posts-reload'),
+              onPressed: _actionBusy
+                  ? null
+                  : () => _loadPosts(profile, append: false),
+              icon: const Icon(Icons.refresh),
+              label: Text(l10n.communityOwnPendingRefresh),
+            ),
+          ] else if (_postsAppendError != null)
+            PaginationFooter(
+              isLoading: false,
+              error: _postsAppendError,
+              onRetry: () => _loadPosts(profile, append: true),
+            )
+          else if (_postsCursor != null)
+            TextButton(
+              key: const Key('profile-posts-load-more'),
+              onPressed: _actionBusy
+                  ? null
+                  : () => _loadPosts(profile, append: true),
+              child: Text(l10n.ownListLoadMore),
+            ),
           const SizedBox(height: Space.x24),
         ],
       ),

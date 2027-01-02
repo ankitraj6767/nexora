@@ -65,7 +65,16 @@ void main() {
           ],
         },
       )
-      ..on('GET', '/api/v1/posts/by/u-me', (_) => <Object>[]);
+      ..on(
+        'GET',
+        '/api/v1/posts/mine/page',
+        (_) => {
+          'items': <Object>[],
+          'nextCursor': null,
+          'totalCount': null,
+          'empty': true,
+        },
+      );
     return h;
   }
 

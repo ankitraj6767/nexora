@@ -15,11 +15,29 @@ Map<String, Object?> profile(String id, String handle, String name) => {
   'followerCount': 1,
 };
 Map<String, Object?> post(String id, String author, String body) => {
-  'id': id,
+  'id': id == 'p-old'
+      ? '00000000-0000-4000-8000-000000000201'
+      : '00000000-0000-4000-8000-000000000202',
   'authorId': author,
   'authorDisplayName': 'Synthetic',
   'body': body,
   'createdAt': '2026-12-01T00:00:00Z',
+  'state': 'PUBLISHED',
+  'pendingApproval': false,
+  'isOwn': false,
+  'canReply': true,
+  'allowReshare': true,
+  'viewerBookmarked': false,
+  'media': <Object>[],
+  'reactionCount': 0,
+  'commentCount': 0,
+  'shareCount': 0,
+};
+Map<String, Object?> timelinePage(List<Object?> rows) => {
+  'items': rows,
+  'nextCursor': null,
+  'totalCount': null,
+  'empty': rows.isEmpty,
 };
 void main() {
   testWidgets(
@@ -27,14 +45,14 @@ void main() {
     (t) async {
       final h = TestHarness(), held = Completer<Object?>();
       const target = '/api/v1/users/priya',
-          posts = '/api/v1/posts/by/u-priya',
+          posts = '/api/v1/posts/by/u-priya/page',
           unrelated = '/api/v1/notifications/unread-count';
       h.backend
         ..on('GET', target, (_) => profile('u-priya', 'priya', 'Old profile'))
         ..on(
           'GET',
           posts,
-          (_) => [post('p-old', 'u-priya', 'Old post content')],
+          (_) => timelinePage([post('p-old', 'u-priya', 'Old post content')]),
         );
       await h.boot();
       await pumpScreen(t, h, const ProfileScreen(handle: 'priya'));
@@ -51,7 +69,8 @@ void main() {
         ..on(
           'GET',
           posts,
-          (_) => [post('p-new', 'u-priya', 'Current post content')],
+          (_) =>
+              timelinePage([post('p-new', 'u-priya', 'Current post content')]),
         )
         ..on(
           'GET',
@@ -95,7 +114,7 @@ void main() {
           '/api/v1/users/priya',
           (_) => profile('u-priya', 'priya', 'Old profile'),
         )
-        ..on('GET', '/api/v1/posts/by/u-priya', (_) => held.future)
+        ..on('GET', '/api/v1/posts/by/u-priya/page', (_) => held.future)
         ..on(
           'GET',
           '/api/v1/users/asha',
@@ -103,8 +122,8 @@ void main() {
         )
         ..on(
           'GET',
-          '/api/v1/posts/by/u-asha',
-          (_) => [post('p-new', 'u-asha', 'New post content')],
+          '/api/v1/posts/by/u-asha/page',
+          (_) => timelinePage([post('p-new', 'u-asha', 'New post content')]),
         );
       await h.boot();
       late StateSetter change;
@@ -120,9 +139,14 @@ void main() {
         ),
       );
       await t.pump(const Duration(milliseconds: 200));
-      expect(h.backend.calls('GET', '/api/v1/posts/by/u-priya'), hasLength(1));
+      expect(
+        h.backend.calls('GET', '/api/v1/posts/by/u-priya/page'),
+        hasLength(1),
+      );
       change(() => handle = 'asha');
-      held.complete([post('p-old', 'u-priya', 'Old post content')]);
+      held.complete(
+        timelinePage([post('p-old', 'u-priya', 'Old post content')]),
+      );
       await t.pumpAndSettle();
       expect(find.text('Old profile'), findsNothing);
       expect(
@@ -141,7 +165,7 @@ void main() {
     'ordinary failed or malformed posts read is unavailable, not a successful empty list',
     (t) async {
       final h = TestHarness();
-      const postPath = '/api/v1/posts/by/u-priya';
+      const postPath = '/api/v1/posts/by/u-priya/page';
       var calls = 0;
       h.backend
         ..on(
@@ -160,7 +184,7 @@ void main() {
               },
             }, 503),
             2 => {'items': <Object>[]},
-            _ => <Object>[],
+            _ => timelinePage([]),
           },
         );
       await h.boot();
@@ -205,13 +229,13 @@ void main() {
           '/api/v1/users/priya',
           (_) => profile('u-priya', 'priya', 'Old profile'),
         )
-        ..on('GET', '/api/v1/posts/by/u-priya', (_) => <Object>[])
+        ..on('GET', '/api/v1/posts/by/u-priya/page', (_) => timelinePage([]))
         ..on(
           'GET',
           '/api/v1/users/asha',
           (_) => profile('u-asha', 'asha', 'New profile'),
         )
-        ..on('GET', '/api/v1/posts/by/u-asha', (_) => <Object>[]);
+        ..on('GET', '/api/v1/posts/by/u-asha/page', (_) => timelinePage([]));
       await h.boot();
       final l = await english();
       late StateSetter change;

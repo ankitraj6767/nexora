@@ -435,11 +435,12 @@ class Post {
   /// identity in either case, and a blank byline reads as a rendering bug while a raw id reads as a leak.
   String get bylineTitle {
     final page = authorPage;
-    if (page != null && page.name.isNotEmpty) {
-      return page.name;
-    }
     if (page != null) {
-      return 'A page';
+      if (page.name.trim().isNotEmpty) return page.name;
+      // A server-valid name can be visual whitespace under Dart's trim.
+      // Only the already-visible Page slug is a display fallback, never a
+      // reconstructed personal operator identity.
+      return page.slug.trim().isNotEmpty ? '@${page.slug}' : 'A page';
     }
     if (authorDisplayName.isNotEmpty) {
       return authorDisplayName;

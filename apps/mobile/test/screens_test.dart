@@ -216,7 +216,23 @@ void main() {
         };
         harness.backend
           ..on('GET', '/api/v1/users/priya', (_) => priya())
-          ..on('GET', '/api/v1/posts/by/u-priya', (_) => [postJson('p1')])
+          ..on(
+            'GET',
+            '/api/v1/posts/by/u-priya/page',
+            (_) => {
+              'items': [
+                {
+                  ...postJson('p1'),
+                  'id': '00000000-0000-4000-8000-000000000201',
+                  'state': 'PUBLISHED',
+                  'pendingApproval': false,
+                },
+              ],
+              'nextCursor': null,
+              'totalCount': null,
+              'empty': false,
+            },
+          )
           ..on(
             'GET',
             '/api/v1/posts/by/u-priya/media',
@@ -294,7 +310,11 @@ void main() {
         final harness = TestHarness();
         harness.backend
           ..on('GET', '/api/v1/users/priya', (_) => priya())
-          ..on('GET', '/api/v1/posts/by/u-priya', (_) => {'items': <Object>[]});
+          ..on(
+            'GET',
+            '/api/v1/posts/by/u-priya/page',
+            (_) => {'items': <Object>[]},
+          );
         await harness.boot();
         final l10n = await english();
 

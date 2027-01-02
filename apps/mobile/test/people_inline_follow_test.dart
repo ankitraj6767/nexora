@@ -58,7 +58,16 @@ class Fixture {
           'isSelf': listTarget == owner,
         },
       )
-      ..on('GET', '/api/v1/posts/by/$listTarget', (_) => <Object>[])
+      ..on(
+        'GET',
+        '/api/v1/posts/by/$listTarget/page',
+        (_) => {
+          'items': <Object>[],
+          'nextCursor': null,
+          'totalCount': null,
+          'empty': true,
+        },
+      )
       ..on('GET', graph, (r) {
         if (r.url.queryParameters['beforeId'] == null) {
           return [row(person), if (includeSelf) row(owner, since: older)];
