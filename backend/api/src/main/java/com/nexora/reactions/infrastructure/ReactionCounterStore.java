@@ -111,6 +111,37 @@ public class ReactionCounterStore {
         return totals;
     }
 
+    /**
+     * Current own reaction and positive shard totals from one database statement.
+     *
+     * <p>The ordinary GET must not mix an own edge captured before a concurrent type switch with the
+     * breakdown captured after it. Preserve the same sorted, non-zero aggregate and use the unique own-edge
+     * scalar; the left join retains a row even for an empty breakdown. A null viewer has no own edge.
+     */
+    public StateSnapshot stateSnapshot(String targetType, UUID targetId, UUID viewerId) {
+        List<Map<String, Object>> rows = jdbc.queryForList("""
+                SELECT counts.reaction_type, counts.total, own.own_reaction
+                  FROM (SELECT (SELECT reaction_type FROM reactions_reaction
+                                 WHERE target_type = ? AND target_id = ? AND actor_id = ?) AS own_reaction) own
+                  LEFT JOIN (SELECT reaction_type, SUM(count) AS total
+                               FROM reactions_counter_shard
+                              WHERE target_type = ? AND target_id = ?
+                              GROUP BY reaction_type
+                             HAVING SUM(count) > 0) counts ON TRUE
+                 ORDER BY counts.total DESC, counts.reaction_type
+                """, targetType, targetId, viewerId, targetType, targetId);
+        Map<String, Long> totals = new LinkedHashMap<>(rows.size());
+        for (Map<String, Object> row : rows) {
+            if (row.get("reaction_type") != null) {
+                totals.put((String) row.get("reaction_type"), ((Number) row.get("total")).longValue());
+            }
+        }
+        return new StateSnapshot(totals, (String) rows.getFirst().get("own_reaction"));
+    }
+
+    public record StateSnapshot(Map<String, Long> breakdown, String ownReaction) {
+    }
+
     /** The single total across every reaction type. */
     public long total(String targetType, UUID targetId) {
         Long total = jdbc.queryForObject("""

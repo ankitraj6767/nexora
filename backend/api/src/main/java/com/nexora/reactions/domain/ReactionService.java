@@ -224,13 +224,10 @@ public class ReactionService implements ViewerReactions {
         resolver.resolveForActor(viewer, targetId)
                 .orElseThrow(() -> NexoraException.notFound(targetType.notFoundCode()));
 
-        String own = viewer == null || viewer.isAnonymous()
-                ? null
-                : reactions.findOwn(targetType.name(), targetId, viewer.userId())
-                        .map(ReactionEntity::getReactionType)
-                        .orElse(null);
-
-        return stateOf(viewer, targetType, targetId, own);
+        UUID viewerId = viewer == null || viewer.isAnonymous() ? null : viewer.userId();
+        var snapshot = counters.stateSnapshot(targetType.name(), targetId, viewerId);
+        long total = snapshot.breakdown().values().stream().mapToLong(Long::longValue).sum();
+        return new ReactionState(total, snapshot.breakdown(), snapshot.ownReaction());
     }
 
     /** Who reacted, filtered before returning identifiers — hydration is not an authorization boundary. */

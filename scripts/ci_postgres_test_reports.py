@@ -142,6 +142,7 @@ REQUIRED = {
     "com.nexora.profiles.domain.ProfileSparseEditDbTest": 5,
     "com.nexora.reactions.domain.CommentReactionVisibilityDbTest": 2,
     "com.nexora.reactions.domain.ReactionPutConsistencyDbTest": 6,
+    "com.nexora.reactions.domain.ReactionStateSnapshotDbTest": 3,
     "com.nexora.recommendations.domain.RecommendationFeedbackDbTest": 5,
     "com.nexora.recommendations.domain.RecommendationPendingFollowDbTest": 2,
     "com.nexora.security.domain.AuditArchiveDbTest": 12,
