@@ -42,7 +42,8 @@ function render(viewerId?: string, hashtags: string[] = [], viewerBookmarked = f
   const reports: unknown[] = [],
     links: unknown[] = [],
     spans: unknown[] = [],
-    saves: unknown[] = [];
+    saves: unknown[] = [],
+    reactions: unknown[] = [];
   function linkMarker() {
     return null;
   }
@@ -52,7 +53,11 @@ function render(viewerId?: string, hashtags: string[] = [], viewerBookmarked = f
   function saveMarker() {
     return null;
   }
+  function reactionMarker() {
+    return null;
+  }
   const jsx = (type: unknown, props: unknown, key?: string) => {
+    if (type === reactionMarker) reactions.push({ props, key });
     if (type === saveMarker) saves.push({ props, key });
     if (type === reportMarker) reports.push(props);
     if (type === linkMarker) links.push(props);
@@ -69,6 +74,7 @@ function render(viewerId?: string, hashtags: string[] = [], viewerBookmarked = f
     'next/link': { default: linkMarker },
     '@/lib/hashtags': { normaliseTag, tagPath },
     './ReelComments': {},
+    './ReelReaction': { ReelReaction: reactionMarker },
     '@/app/(public)/p/[postId]/SaveButton': { SaveButton: saveMarker },
     '@/lib/format': { compactCount: String, relativeTime: String },
     '../Avatar': {},
@@ -92,7 +98,7 @@ function render(viewerId?: string, hashtags: string[] = [], viewerBookmarked = f
     viewerId,
     reportOptions: [reason],
   });
-  return { reports, links, spans, saves };
+  return { reports, links, spans, saves, reactions };
 }
 
 it('offers current non-own viewers exact visible reel ID (not companion post ID), and never own or unidentified viewers', () => {
@@ -148,4 +154,16 @@ it('reuses the existing bookmark control on the authorized companion post with t
     ]);
   }
   expect(render(undefined, [], true).saves).toEqual([]);
+});
+
+it('binds the Reel reaction to the exact native companion and current viewer', () => {
+  expect(render(viewer).reactions).toEqual([
+    {
+      key: viewer + ':' + post,
+      props: { postId: post, viewerId: viewer, count: 0, own: undefined },
+    },
+  ]);
+  expect(render().reactions).toEqual([
+    { key: ':' + post, props: { postId: post, viewerId: undefined, count: 0, own: undefined } },
+  ]);
 });

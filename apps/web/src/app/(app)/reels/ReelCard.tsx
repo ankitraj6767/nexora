@@ -5,6 +5,7 @@ import type { CommentGifConfig } from '@/lib/types';
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ReelComments } from './ReelComments';
+import { ReelReaction } from './ReelReaction';
 import { SaveButton } from '@/app/(public)/p/[postId]/SaveButton';
 import type { ReasonOption, ShortVideoView } from '@/lib/types';
 import { compactCount, relativeTime } from '@/lib/format';
@@ -147,10 +148,13 @@ export function ReelCard({
             <span className="font-semibold text-text">{compactCount(video.viewCount)}</span>{' '}
             {t('reels.views')}
           </span>
-          <span>
-            <span className="font-semibold text-text">{compactCount(video.reactionCount)}</span>{' '}
-            {t('reels.reactions')}
-          </span>
+          <ReelReaction
+            key={`${viewerId ?? ''}:${video.postId}`}
+            postId={video.postId}
+            viewerId={viewerId}
+            count={video.reactionCount}
+            own={video.viewerReaction}
+          />
           <button
             type="button"
             onClick={() => setCommentsOpen(true)}
