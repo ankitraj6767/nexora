@@ -139,10 +139,16 @@ public class StoryEntity {
         story.textBody = textBody;
         story.background = background;
         story.audience = audience.name();
-        story.createdAt = now;
-        story.expiresAt = now.plus(duration);
+        // Match PostgreSQL's persisted microsecond precision for the immediate receipt. Round each raw
+        // timestamp independently so a fractional configured lifetime keeps its existing durable expiry.
+        story.createdAt = persistedTimestamp(now);
+        story.expiresAt = persistedTimestamp(now.plus(duration));
         story.viewCount = 0;
         return story;
+    }
+
+    private static Instant persistedTimestamp(Instant time) {
+        return time.plusNanos(500).truncatedTo(java.time.temporal.ChronoUnit.MICROS);
     }
 
     /**
