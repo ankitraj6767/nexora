@@ -643,7 +643,7 @@ public class ConversationService {
     @Transactional
     public ConversationView mute(NexoraPrincipal actor, UUID conversationId, Instant until) {
         ConversationMembership.Resolved resolved =
-                membership.requireWithConversation(actor, conversationId);
+                membership.requireWithConversationForUpdate(actor, conversationId);
         resolved.participant().mute(until);
         participants.save(resolved.participant());
         return projector.project(actor, resolved.conversation(), resolved.participant());
@@ -653,7 +653,7 @@ public class ConversationService {
     public ConversationView setNotificationLevel(NexoraPrincipal actor, UUID conversationId,
                                                  ParticipantEntity.NotificationLevel level) {
         ConversationMembership.Resolved resolved =
-                membership.requireWithConversation(actor, conversationId);
+                membership.requireWithConversationForUpdate(actor, conversationId);
         resolved.participant().setNotificationLevel(level);
         participants.save(resolved.participant());
         return projector.project(actor, resolved.conversation(), resolved.participant());

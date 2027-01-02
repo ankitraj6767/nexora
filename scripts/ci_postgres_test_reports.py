@@ -74,6 +74,7 @@ REQUIRED = {
     "com.nexora.messaging.domain.ConversationPreviewCollapseDbTest": 4,
     "com.nexora.messaging.domain.ConversationSearchDbTest": 6,
     "com.nexora.messaging.domain.ConversationMuteReceiptDbTest": 1,
+    "com.nexora.messaging.domain.ConversationSettingsSparseDbTest": 5,
     "com.nexora.messaging.domain.ConversationProjectionPrivacyDbTest": 2,
     "com.nexora.messaging.domain.ConversationSendReceiptDbTest": 1,
     "com.nexora.messaging.domain.GroupLifecycleReceiptDbTest": 1,
