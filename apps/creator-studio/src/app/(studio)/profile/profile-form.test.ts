@@ -96,6 +96,20 @@ function fixture() {
         if (!fn) throw new Error('check');
         fn();
       },
+      click: (name: string) => {
+        const node = nodes.find(
+          (n) =>
+            n.type === 'button' &&
+            Children.toArray(n.props.children)
+              .filter(
+                (child): child is string | number =>
+                  typeof child === 'string' || typeof child === 'number',
+              )
+              .join('') === name,
+        );
+        if (!node || node.props.disabled || !node.props.onClick) throw new Error(name);
+        node.props.onClick();
+      },
       status: nodes.find((n) => n.props.role === 'status')?.props.children,
       error: nodes.find((n) => n.props.role === 'alert')?.props.children,
       hasSave: nodes.some((n) => n.type === 'button' && n.props.children === 'Save profile'),
@@ -163,5 +177,42 @@ it('wrong-account save and readback preserve original draft and explicit review 
   expect(read).toHaveBeenCalledExactlyOnceWith(userId);
   expect(view.render().value('bio')).toBe('Original draft');
   expect(view.render().hasSave).toBe(false);
+  expect(save).toHaveBeenCalledTimes(1);
+});
+
+it('adds, reorders and removes links locally before one explicit save', async () => {
+  const view = fixture();
+  view.render().click('Add link');
+  view.render().type('link-0-url', 'https://example.test/one');
+  view.render().type('link-0-label', 'First');
+  view.render().click('Add link');
+  view.render().type('link-1-url', 'https://example.test/two');
+  view.render().type('link-1-label', 'Second');
+  expect(view.render().value('link-0-label')).toBe('First');
+  view.render().click('Move link 2 up');
+  expect(view.render().value('link-0-label')).toBe('Second');
+  view.render().click('Remove link 2');
+  expect(save).not.toHaveBeenCalled();
+  const links = [{ url: 'https://example.test/two', label: 'Second' }];
+  save.mockResolvedValue({
+    saved: { ...profile, values: { ...profile.values, websiteUrl: links[0]!.url }, links },
+  });
+  view.render().submit();
+  await settle();
+  expect(save).toHaveBeenCalledExactlyOnceWith(profile, profile.values, links);
+  expect(view.render().status).toBe('Profile saved.');
+});
+it('retains dirty links on ambiguous readback and prevents automatic retry', async () => {
+  const view = fixture();
+  view.render().click('Add link');
+  view.render().type('link-0-url', 'https://example.test/draft');
+  save.mockResolvedValue({ check: true, error: 'Unknown' });
+  view.render().submit();
+  await settle();
+  read.mockResolvedValue({ saved: profile });
+  view.render().check();
+  await settle();
+  expect(view.render().value('link-0-url')).toBe('https://example.test/draft');
+  expect(view.render().error).toContain('Your edits are retained');
   expect(save).toHaveBeenCalledTimes(1);
 });

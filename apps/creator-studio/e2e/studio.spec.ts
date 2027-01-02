@@ -238,11 +238,12 @@ test.describe('sections', () => {
     });
     await page.reload();
     await expect(page.getByLabel('Bio')).toHaveValue('Making things in public.');
-    await expect(page.getByLabel('Website')).toHaveValue(links[0]!.url);
-    await page.getByLabel('Website').fill('');
+    await expect(page.getByLabel('Link 1 URL', { exact: true })).toHaveValue(links[0]!.url);
+    await page.getByRole('button', { name: 'Remove link 1', exact: true }).click();
     await page.getByRole('button', { name: 'Save profile' }).click();
     await expect(page.getByRole('status').filter({ hasText: 'Profile saved.' })).toBeVisible();
-    await expect(page.getByLabel('Website')).toHaveValue(links[1]!.url);
+    await expect(page.getByLabel('Link 1 URL', { exact: true })).toHaveValue(links[1]!.url);
+    await expect(page.getByLabel('Link 1 label', { exact: true })).toHaveValue(links[1]!.label);
     const promoted = await call('/api/v1/users/me', { token: creator.accessToken });
     expect(promoted.status).toBe(200);
     expect(promoted.json).toMatchObject({

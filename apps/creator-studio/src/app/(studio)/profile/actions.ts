@@ -7,6 +7,7 @@ import {
   profileText,
   validProfileBase,
   sameLinks,
+  normalizeLinks,
   matchesTextMutation,
   type TextValues,
   type ProfileText,
@@ -51,6 +52,7 @@ export async function readProfileText(owner: string): Promise<ProfileFormState> 
 export async function updateProfile(
   base: ProfileText,
   draft: TextValues,
+  orderedLinks?: ProfileText['links'],
 ): Promise<ProfileFormState> {
   if (
     !validProfileBase(base) ||
@@ -60,7 +62,19 @@ export async function updateProfile(
     return { error: 'Open your own profile again before saving.' };
   if (!draft.displayName.trim())
     return { fieldErrors: { displayName: 'Your name can’t be empty.' } };
-  const changes = changedText(base, draft);
+  const changes = changedText(base, draft, orderedLinks !== undefined);
+  const normalized = orderedLinks === undefined ? undefined : normalizeLinks(orderedLinks);
+  // Unchanged native links need no revalidation or replacement.
+  const unchanged =
+    Array.isArray(orderedLinks) &&
+    orderedLinks.length === base.links.length &&
+    orderedLinks.every(
+      (row, i) => row?.url === base.links[i]?.url && row?.label === base.links[i]?.label,
+    );
+  const linksChanged =
+    normalized !== undefined && !unchanged && !sameLinks(base.links, normalized.links);
+  if (normalized && Object.keys(normalized.errors).length && !unchanged)
+    return { error: 'Some details need fixing.', fieldErrors: normalized.errors };
   let latest: ProfileText | null;
   try {
     latest = await ownText();
@@ -69,6 +83,7 @@ export async function updateProfile(
   }
   if (
     latest?.userId !== base.userId ||
+    (linksChanged && !sameLinks(latest.links, base.links)) ||
     TEXT_FIELDS.some(
       (field) =>
         changes[field] !== undefined &&
@@ -82,16 +97,21 @@ export async function updateProfile(
       check: true,
     };
   }
-  if (Object.keys(changes).length === 0) return { saved: latest };
+  if (Object.keys(changes).length === 0 && !linksChanged) return { saved: latest };
   try {
     const result = profileText(
       await api<unknown>('/api/v1/users/me/profile', {
         method: 'PATCH',
-        body: changes,
+        body: { ...changes, ...(linksChanged ? { links: orderedLinks } : {}) },
         expectedStatus: 200,
+        ...(orderedLinks !== undefined ? { noRetry: true } : {}),
       }),
     );
-    if (result && matchesTextMutation(latest, changes, result)) return { saved: result };
+    if (
+      result &&
+      matchesTextMutation(latest, changes, result, linksChanged ? normalized.links : undefined)
+    )
+      return { saved: result };
   } catch (error) {
     if (
       error instanceof ApiError &&

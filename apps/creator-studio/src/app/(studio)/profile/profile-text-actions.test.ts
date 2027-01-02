@@ -104,3 +104,93 @@ it('readback returns no other current profile even when it is a valid self recei
     expectedStatus: 200,
   });
 });
+
+it('reorders and labels the exact full native list only when dirty', async () => {
+  const ordered = [{ ...base.links[1]!, label: ' Second project ' }, base.links[0]!];
+  const confirmed = [{ ...ordered[0]!, label: 'Second project' }, ordered[1]!];
+  vi.mocked(api)
+    .mockResolvedValueOnce(full)
+    .mockResolvedValueOnce({
+      ...full,
+      websiteUrl: confirmed[0]!.url,
+      links: confirmed,
+    });
+  expect((await updateProfile(base, base.values, ordered)).saved?.links).toEqual(confirmed);
+  expect(api).toHaveBeenNthCalledWith(2, '/api/v1/users/me/profile', {
+    method: 'PATCH',
+    body: { links: ordered },
+    expectedStatus: 200,
+    noRetry: true,
+  });
+});
+it('empty list clears and exact first-link alias is required', async () => {
+  vi.mocked(api)
+    .mockResolvedValueOnce(full)
+    .mockResolvedValueOnce({ ...full, websiteUrl: null, links: [] });
+  expect((await updateProfile(base, base.values, [])).saved?.links).toEqual([]);
+  expect(api).toHaveBeenNthCalledWith(2, '/api/v1/users/me/profile', {
+    method: 'PATCH',
+    body: { links: [] },
+    expectedStatus: 200,
+    noRetry: true,
+  });
+});
+it('refuses stale whole ordered link baseline, even when the first URL remains unchanged', async () => {
+  vi.mocked(api).mockResolvedValueOnce({
+    ...full,
+    links: [full.links[0], { ...full.links[1], label: 'new label' }],
+  });
+  expect((await updateProfile(base, base.values, base.links.slice(0, 1))).check).toBe(true);
+  expect(api).toHaveBeenCalledTimes(1);
+});
+it('untouched ordered links preserve a fresh native legacy URL and concurrent labels on unrelated text edit', async () => {
+  const native = {
+    ...full,
+    websiteUrl: 'https://example.test:65536/first',
+    links: [{ url: 'https://example.test:65536/first', label: 'Native' }],
+  };
+  const fresh = { ...native, links: [{ ...native.links[0], label: 'New elsewhere' }] };
+  const old = profileText(native)!;
+  vi.mocked(api)
+    .mockResolvedValueOnce(fresh)
+    .mockResolvedValueOnce({ ...fresh, bio: 'New' });
+  expect((await updateProfile(old, { ...old.values, bio: 'New' }, old.links)).saved?.links).toEqual(
+    fresh.links,
+  );
+  expect(api).toHaveBeenNthCalledWith(2, '/api/v1/users/me/profile', {
+    method: 'PATCH',
+    body: { bio: 'New' },
+    expectedStatus: 200,
+    noRetry: true,
+  });
+});
+it.each([
+  { ...full, links: full.links.slice().reverse() },
+  { ...full, links: [{ ...full.links[0], label: 'wrong' }] },
+  { ...full, userId: other },
+])('wrong ordered receipt requires independent review', async (raw) => {
+  vi.mocked(api).mockResolvedValueOnce(full).mockResolvedValueOnce(raw);
+  expect((await updateProfile(base, base.values, base.links.slice(0, 1))).check).toBe(true);
+  expect(api).toHaveBeenCalledTimes(2);
+});
+it('validates native label codepoints and Java whitespace without silently clearing label-only row', async () => {
+  expect(
+    (await updateProfile(base, base.values, [{ url: '', label: 'Only label' }])).fieldErrors,
+  ).toHaveProperty(['links[0].url']);
+  expect(
+    (
+      await updateProfile(base, base.values, [
+        { url: 'https://example.test', label: '😀'.repeat(41) },
+      ])
+    ).fieldErrors,
+  ).toHaveProperty(['links[0].label']);
+  expect(api).not.toHaveBeenCalled();
+  const raw = [
+    { url: '\u2003https://example.test:65536\u2003', label: '\u00a0' + '😀'.repeat(39) },
+  ];
+  const confirmed = [{ url: 'https://example.test:65536', label: raw[0]!.label }];
+  vi.mocked(api)
+    .mockResolvedValueOnce(full)
+    .mockResolvedValueOnce({ ...full, websiteUrl: confirmed[0]!.url, links: confirmed });
+  expect((await updateProfile(base, base.values, raw)).saved?.links).toEqual(confirmed);
+});

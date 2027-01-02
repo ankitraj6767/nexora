@@ -65,9 +65,14 @@ export function validProfileBase(base: unknown): base is ProfileText {
     profileText({ ...values, userId: value.userId, isSelf: true, links: value.links }) !== null
   );
 }
-export function changedText(base: ProfileText, draft: TextValues): Partial<TextValues> {
+export function changedText(
+  base: ProfileText,
+  draft: TextValues,
+  orderedLinks = false,
+): Partial<TextValues> {
   const changes: Partial<TextValues> = {};
   for (const field of TEXT_FIELDS) {
+    if (orderedLinks && (field === 'websiteUrl' || draft[field] === base.values[field])) continue;
     const normalized = draft[field].trim();
     if (normalized !== base.values[field]) changes[field] = normalized;
   }
@@ -96,8 +101,10 @@ export function matchesTextMutation(
   base: ProfileText,
   changes: Partial<TextValues>,
   actual: ProfileText,
+  orderedLinks?: ProfileText['links'],
 ): boolean {
   if (base.userId !== actual.userId) return false;
+  if (orderedLinks !== undefined && !sameLinks(orderedLinks, actual.links)) return false;
   for (const field of TEXT_FIELDS) {
     const expected = changes[field];
     if (expected === undefined) continue;
@@ -108,4 +115,49 @@ export function matchesTextMutation(
     } else if (actual.values[field] !== expected) return false;
   }
   return true;
+}
+
+// Java String.strip, not JavaScript trim (which strips additional characters such as NBSP).
+const javaSpace = (code: number) =>
+  (code >= 9 && code <= 13) ||
+  (code >= 28 && code <= 32) ||
+  code === 0x1680 ||
+  (code >= 0x2000 && code <= 0x2006) ||
+  (code >= 0x2008 && code <= 0x200a) ||
+  [0x2028, 0x2029, 0x205f, 0x3000].includes(code);
+function strip(value: string, removable: (code: number) => boolean): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && removable(value.charCodeAt(start))) start++;
+  while (end > start && removable(value.charCodeAt(end - 1))) end--;
+  return value.slice(start, end);
+}
+export function normalizeLinks(raw: unknown): {
+  links: ProfileText['links'];
+  errors: Record<string, string>;
+} {
+  const errors: Record<string, string> = {};
+  const links: ProfileText['links'] = [];
+  if (!Array.isArray(raw) || raw.length > 5)
+    return { links, errors: { links: 'Add up to 5 links.' } };
+  for (const [i, item] of (raw as unknown[]).entries()) {
+    const row = item && typeof item === 'object' ? (item as Record<string, unknown>) : null;
+    const field = `links[${i}]`;
+    if (!row || typeof row.url !== 'string' || typeof row.label !== 'string') {
+      errors.links = 'Review your profile links.';
+      continue;
+    }
+    // The native URL rule subsequently applies Java trim after strip. Native URI validation remains authoritative.
+    const strippedUrl = strip(row.url, javaSpace);
+    const url = strip(strippedUrl, (code) => code <= 32);
+    const label = strip(row.label, javaSpace);
+    if (!strippedUrl && !label) continue;
+    if (!url) errors[`${field}.url`] = "Add the link's address.";
+    else if (row.url.length > 500) errors[`${field}.url`] = 'Use up to 500 characters.';
+    if (row.label.length > 200 || [...label].length > 40)
+      errors[`${field}.label`] = 'Keep the label to 40 characters.';
+    // Backend validates Unicode controls, URL grammar and case-insensitive uniqueness.
+    links.push({ url, label });
+  }
+  return { links, errors };
 }
