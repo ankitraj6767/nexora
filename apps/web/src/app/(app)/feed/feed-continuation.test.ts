@@ -180,7 +180,9 @@ it('offers a server cursor even when the current cursor is an empty string', asy
 });
 
 it('keeps a non-empty continuation and shows caught-up only for an exhausted page with posts', async () => {
-  const more = await render({ items: [post], nextCursor: cursor }, { tab: 'communities' });
+  const more = await render(chronological('COMMUNITIES', [chronoPost], cursor), {
+    tab: 'communities',
+  });
   expect(more.html).toContain(post.body);
   expect(more.older).toHaveLength(1);
   expect(more.older[0]?.prefetch).toBe(false);
@@ -431,7 +433,7 @@ it('transports future exact opaque cursors with reserved characters unchanged th
 });
 
 const chronological = (
-  kind: 'FOLLOWING' | 'FRIENDS',
+  kind: 'FOLLOWING' | 'FRIENDS' | 'COMMUNITIES',
   items: unknown[],
   nextCursor: string | null,
 ) => ({
@@ -520,7 +522,9 @@ it('explicit old before remains legacy on Following and Friends, including a del
 it.each([
   { tab: 'home', chronoCursor: 'current' },
   { tab: 'discover', chronoCursor: 'current' },
-  { tab: 'communities', chronoCursor: 'current' },
+  { tab: 'communities', chronoCursor: 'current', before: 'legacy' },
+  { tab: 'communities', chronoCursor: 'current', cursor: 'home' },
+  { tab: 'communities', chronoCursor: ['one', 'two'] },
   { tab: 'friends', chronoCursor: 'current', before: 'legacy' },
   { tab: 'following', chronoCursor: 'current', cursor: 'home' },
   { tab: 'following', chronoCursor: ['one', 'two'] },
@@ -669,4 +673,184 @@ it('new chronological restart copy is localized in Hindi and owner/composer stat
     homeFirstPage: null,
   });
   expect(screen.requests).toEqual(['/api/v1/feed/friends/page?limit=20']);
+});
+
+it('fresh Communities opens the actual current native signed feed rather than legacy timestamp route', async () => {
+  const receipt = {
+    kind: 'COMMUNITIES',
+    items: [chronoPost],
+    nextCursor: 'new+/?opaque',
+    rankingVersion: 0,
+    followedSharePercent: 0,
+  };
+  const result = await render(receipt, { tab: 'communities' }, undefined, optOut);
+  expect(result.requests).toEqual(['/api/v1/feed/communities/page?limit=20']);
+  expect(result.feedOptions).toEqual([chronoScope]);
+  expect(result.older).toEqual([
+    {
+      children: en.common.showOlder,
+      href: chronoHref('communities', receipt.nextCursor),
+      prefetch: false,
+    },
+  ]);
+  expect(result.html).toContain(chronoPost.body);
+  expect(result.html).toContain('data-fixture-feed-kind="COMMUNITIES"');
+  expect(result.html).toContain('data-fixture-ranker-version="0"');
+});
+
+it('Communities native empty continuation preserves exact opaque cursor and does not imply no communities', async () => {
+  const current = 'current+/?token=',
+    next = 'next+/?token=';
+  const result = await render(
+    chronological('COMMUNITIES', [], next),
+    { tab: 'communities', chronoCursor: current },
+    undefined,
+    optIn,
+  );
+  expect(result.requests).toEqual([
+    '/api/v1/feed/communities/page?' +
+      new URLSearchParams({ limit: '20', cursor: current }).toString(),
+  ]);
+  expect(result.feedOptions).toEqual([chronoScope]);
+  expect(result.older).toEqual([
+    { children: en.common.showOlder, href: chronoHref('communities', next), prefetch: false },
+  ]);
+  expect(result.html).toContain(en.feed.emptyPage);
+  expect(result.html).not.toContain(en.feed.emptyCommunities);
+  expect(result.html).not.toContain(en.feed.caughtUp);
+  expect(result.html).not.toContain('href="/communities"');
+});
+
+it('Communities first terminal empty retains the existing Discover Communities link, never on an older page', async () => {
+  const first = await render(chronological('COMMUNITIES', [], null), { tab: 'communities' });
+  expect(first.requests).toEqual(['/api/v1/feed/communities/page?limit=20']);
+  expect(first.html).toContain(en.feed.emptyCommunities);
+  expect(first.html).toContain('href="/communities"');
+  expect(first.older).toEqual([]);
+  const older = await render(chronological('COMMUNITIES', [], null), {
+    tab: 'communities',
+    chronoCursor: 'current',
+  });
+  expect(older.html).toContain(en.feed.emptyPage);
+  expect(older.html).not.toContain(en.feed.emptyCommunities);
+  expect(older.html).not.toContain('href="/communities"');
+  expect(older.older).toEqual([]);
+});
+
+it('explicit Communities timestamp bookmark stays on legacy endpoint and continues legacy before', async () => {
+  for (const prior of ['', 'legacy+/?token']) {
+    const result = await render(
+      { items: [post], nextCursor: cursor },
+      { tab: 'communities', before: prior },
+    );
+    expect(result.requests).toEqual([
+      '/api/v1/feed/communities?limit=20' + (prior ? '&before=' + encodeURIComponent(prior) : ''),
+    ]);
+    expect(result.older).toEqual([
+      {
+        children: en.common.showOlder,
+        href: '/feed?' + new URLSearchParams({ tab: 'communities', before: cursor }).toString(),
+        prefetch: false,
+      },
+    ]);
+  }
+});
+
+it('native Communities invalid position offers document first-page restart without generic HOME or legacy fallback', async () => {
+  const current = 'expired+/?opaque';
+  const failure = new ApiError(
+    400,
+    { error: { code: 'INVALID_CURSOR', message: 'Synthetic expired' } },
+    'expired',
+  );
+  const result = await render(
+    null,
+    { tab: 'communities', chronoCursor: current },
+    failure,
+    undefined,
+    'hi',
+  );
+  expect(result.requests).toEqual([
+    '/api/v1/feed/communities/page?' +
+      new URLSearchParams({ limit: '20', cursor: current }).toString(),
+  ]);
+  expect(result.html).toContain(hi.feed.chronologicalReview);
+  expect(result.html).toContain(
+    `href="${chronoHref('communities')}" class="nx-btn-secondary mt-16">${hi.feed.rankedRestart}</a>`,
+  );
+  expect(result.html).not.toContain('chronoCursor=');
+  expect(result.older).toEqual([]);
+  expect(result.restartLinks).toEqual([]);
+});
+
+it.each([429, 503])(
+  'native Communities unavailable %i exposes manual same-cursor document retry and never fallback',
+  async (status) => {
+    const current = 'current+/?opaque';
+    const result = await render(
+      null,
+      { tab: 'communities', chronoCursor: current },
+      new ApiError(status, undefined, 'Synthetic unavailable'),
+    );
+    expect(result.requests).toEqual([
+      '/api/v1/feed/communities/page?' +
+        new URLSearchParams({ limit: '20', cursor: current }).toString(),
+    ]);
+    expect(result.html).toContain(
+      `href="${escapeHref(chronoHref('communities', current))}" class="nx-btn-secondary mt-16">${en.common.retry}</a>`,
+    );
+    expect(result.retryLinks).toEqual([]);
+    expect(result.older).toEqual([]);
+    expect(result.html).not.toContain(en.feed.emptyCommunities);
+  },
+);
+
+it('native Communities first-page missing/unavailable route cannot downgrade to legacy', async () => {
+  const result = await render(
+    null,
+    { tab: 'communities' },
+    new ApiError(404, undefined, 'Synthetic prior backend'),
+  );
+  expect(result.requests).toEqual(['/api/v1/feed/communities/page?limit=20']);
+  expect(result.html).toContain(
+    `href="${chronoHref('communities')}" class="nx-btn-secondary mt-16">${en.common.retry}</a>`,
+  );
+  expect(result.older).toEqual([]);
+});
+
+it.each([
+  chronological('FOLLOWING', [chronoPost], null),
+  chronological('FRIENDS', [chronoPost], null),
+  { ...chronological('COMMUNITIES', [chronoPost], null), followedSharePercent: 1 },
+  { ...chronological('COMMUNITIES', [chronoPost], null), rankingVersion: 1 },
+  { kind: 'COMMUNITIES', items: [chronoPost], followedSharePercent: 0, rankingVersion: 0 },
+  chronological('COMMUNITIES', [chronoPost], 'current'),
+  chronological('COMMUNITIES', [chronoPost, chronoPost], null),
+])(
+  'inconsistent Communities native receipt never renders partial rows or end state %j',
+  async (receipt) => {
+    const result = await render(receipt, { tab: 'communities', chronoCursor: 'current' });
+    expect(result.requests).toEqual(['/api/v1/feed/communities/page?limit=20&cursor=current']);
+    expect(result.html).toContain(en.feed.loadError);
+    expect(result.html).not.toContain(chronoPost.body);
+    expect(result.html).not.toContain(en.feed.caughtUp);
+    expect(result.older).toEqual([]);
+  },
+);
+
+it('Communities signed feed preserves owner-scoped composer and does not claim Home publication settlement', async () => {
+  const owner = '11111111-1111-4111-8111-111111111111';
+  const screen = compilePage(
+    chronological('COMMUNITIES', [chronoPost], null),
+    undefined,
+    { kind: 'signed-in', me: { userId: owner } },
+    optIn,
+  );
+  const element = await screen.default({ searchParams: Promise.resolve({ tab: 'communities' }) });
+  expect(findComposer(element, true)).toEqual({
+    key: `owner:${owner}`,
+    owner,
+    homeFirstPage: null,
+  });
+  expect(screen.requests).toEqual(['/api/v1/feed/communities/page?limit=20']);
 });

@@ -25,7 +25,8 @@ export async function generateMetadata(): Promise<Metadata> {
 /**
  * Which feed, and the label and empty-state copy for each tab. `HOME` and `DISCOVER` are ranked; the others are not.
  *
- * `communities` is `GET /feed/communities`: posts from communities the viewer is an active member of, newest
+ * `communities` is `GET /feed/communities/page` for fresh signed navigation (`/feed/communities` remains
+ * for legacy bookmarks): posts from communities the viewer is an active member of, newest
  * first, with memberships resolved per request so leaving a community removes its posts immediately.
  */
 const TABS = [
@@ -102,7 +103,7 @@ function rankedPage(value: unknown, current?: string): value is RankedHomeRespon
 }
 
 type ChronologicalFeedResponse = Omit<FeedResponse, 'kind' | 'nextCursor'> & {
-  kind: 'FOLLOWING' | 'FRIENDS';
+  kind: 'FOLLOWING' | 'FRIENDS' | 'COMMUNITIES';
   nextCursor: string | null;
 };
 
@@ -127,6 +128,7 @@ function chronologicalPage(
     Number.isSafeInteger(page.followedSharePercent) &&
     page.followedSharePercent >= 0 &&
     page.followedSharePercent <= 100 &&
+    (kind !== 'COMMUNITIES' || page.followedSharePercent === 0) &&
     page.rankingVersion === 0 &&
     (page.nextCursor === null || (homeCursor(page.nextCursor) && page.nextCursor !== current))
   );
@@ -171,7 +173,7 @@ export default async function FeedPage({
     active.key === 'home' &&
     (cursor !== undefined ||
       (firstHome && homeMeta?.capabilities?.rankedHomeContinuation === true));
-  const chronoTab = tab === 'following' || tab === 'friends';
+  const chronoTab = tab === 'following' || tab === 'friends' || tab === 'communities';
   const chronological = chronoTab && before === undefined && cursor === undefined;
   const invalidChrono =
     chronoCursor !== undefined &&
@@ -204,7 +206,11 @@ export default async function FeedPage({
       const query = new URLSearchParams({ limit: '20' });
       if (homeCursor(chronoCursor)) query.set('cursor', chronoCursor);
       const path =
-        tab === 'following' ? '/api/v1/feed/following/page' : '/api/v1/feed/friends/page';
+        tab === 'following'
+          ? '/api/v1/feed/following/page'
+          : tab === 'friends'
+            ? '/api/v1/feed/friends/page'
+            : '/api/v1/feed/communities/page';
       const result = await api<unknown>(`${path}?${query}`, {
         expectedStatus: 200,
         rejectRedirect: true,
@@ -213,7 +219,7 @@ export default async function FeedPage({
       if (
         !chronologicalPage(
           result,
-          tab === 'following' ? 'FOLLOWING' : 'FRIENDS',
+          tab === 'following' ? 'FOLLOWING' : tab === 'friends' ? 'FRIENDS' : 'COMMUNITIES',
           homeCursor(chronoCursor) ? chronoCursor : undefined,
         )
       ) {
