@@ -5,6 +5,8 @@ import com.nexora.pages.api.PageRole;
 import com.nexora.pages.api.PageView;
 import com.nexora.pages.infrastructure.PageFollowerRepository;
 import com.nexora.pages.infrastructure.PageRoleRepository;
+import com.nexora.platform.error.ErrorCode;
+import com.nexora.platform.error.NexoraException;
 import com.nexora.platform.security.NexoraPrincipal;
 import com.nexora.profiles.api.ProfileSummaries;
 import com.nexora.profiles.api.ProfileSummary;
@@ -13,7 +15,6 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -55,9 +56,11 @@ public class PageProjector {
     @Transactional(readOnly = true)
     public PageView project(NexoraPrincipal viewer, PageAuthority.Resolved resolved) {
         UUID viewerId = viewerIdOf(viewer);
-        boolean follows = viewerId != null
-                && followers.find(resolved.page().getId(), viewerId).isPresent();
-        return build(resolved.page(), resolved.role(), follows, resolved.canPublish(), true);
+        PageEntity page = resolved.page();
+        var follow = viewerId == null ? null : requireFollowSnapshot(
+                followSnapshots(viewerId, List.of(page.getId())), page.getId());
+        return build(page, resolved.role(), follow == null ? page.getFollowerCount() : follow.getFollowerCount(),
+                follow != null && follow.getViewerFollows(), resolved.canPublish(), true);
     }
 
     /**
@@ -76,11 +79,11 @@ public class PageProjector {
         List<UUID> ids = pages.stream().map(PageEntity::getId).toList();
 
         Map<UUID, PageRole> mine = new HashMap<>();
-        Set<UUID> followed = new HashSet<>();
+        Map<UUID, PageFollowerRepository.FollowSnapshot> followed = Map.of();
         if (viewerId != null) {
             roles.findRolesIn(viewerId, ids)
                     .forEach(row -> mine.put(row.getPageId(), row.getRole()));
-            followed.addAll(followers.findFollowedAmong(viewerId, ids));
+            followed = followSnapshots(viewerId, ids);
         }
 
         List<PageView> views = new ArrayList<>(pages.size());
@@ -90,7 +93,9 @@ public class PageProjector {
                 continue;
             }
             boolean canPublish = role != null && role.canPublish() && page.getState().acceptsContent();
-            views.add(build(page, role, followed.contains(page.getId()), canPublish, false));
+            var follow = viewerId == null ? null : requireFollowSnapshot(followed, page.getId());
+            views.add(build(page, role, follow == null ? page.getFollowerCount() : follow.getFollowerCount(),
+                    follow != null && follow.getViewerFollows(), canPublish, false));
         }
         return List.copyOf(views);
     }
@@ -123,11 +128,27 @@ public class PageProjector {
         return List.copyOf(views);
     }
 
+    private Map<UUID, PageFollowerRepository.FollowSnapshot> followSnapshots(UUID viewerId, List<UUID> pageIds) {
+        Map<UUID, PageFollowerRepository.FollowSnapshot> snapshots = new HashMap<>();
+        followers.findFollowSnapshots(viewerId, pageIds).forEach(row -> snapshots.put(row.getPageId(), row));
+        return snapshots;
+    }
+
+    private static PageFollowerRepository.FollowSnapshot requireFollowSnapshot(
+            Map<UUID, PageFollowerRepository.FollowSnapshot> snapshots, UUID pageId) {
+        var snapshot = snapshots.get(pageId);
+        if (snapshot == null) {
+            // A missing current stored count/edge is not zero or "not following".
+            throw new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+        }
+        return snapshot;
+    }
+
     /**
      * @param includeContact false for list surfaces. See the class comment on why the contact fields are the
      *                       ones worth withholding from a bulk read
      */
-    private static PageView build(PageEntity page, PageRole viewerRole, boolean viewerFollows,
+    private static PageView build(PageEntity page, PageRole viewerRole, int followerCount, boolean viewerFollows,
                                   boolean canPublish, boolean includeContact) {
         boolean contactVisible = includeContact
                 && (viewerRole != null || page.getState().isPublic());
@@ -148,7 +169,7 @@ public class PageProjector {
                 page.getCtaUrl(),
                 page.getState(),
                 page.isVerified(),
-                page.getFollowerCount(),
+                followerCount,
                 viewerRole,
                 viewerFollows,
                 canPublish,

@@ -51,6 +51,23 @@ public interface PageFollowerRepository
     List<UUID> findFollowedAmong(@Param("userId") UUID userId,
                                  @Param("pageIds") Collection<UUID> pageIds);
 
+    /** Stored count and current viewer edge from the same database statement, including zero-follow pages. */
+    interface FollowSnapshot {
+        UUID getPageId();
+        int getFollowerCount();
+        boolean getViewerFollows();
+    }
+
+    @Query(value = """
+            SELECT p.id AS "pageId", p.follower_count AS "followerCount",
+                   (f.user_id IS NOT NULL) AS "viewerFollows"
+              FROM pages_page p
+              LEFT JOIN pages_follower f ON f.page_id=p.id AND f.user_id=:userId
+             WHERE p.id IN (:pageIds)
+            """, nativeQuery = true)
+    List<FollowSnapshot> findFollowSnapshots(@Param("userId") UUID userId,
+                                             @Param("pageIds") Collection<UUID> pageIds);
+
     /** Pages the account follows, newest first. */
     @Query("SELECT f FROM PageFollowerEntity f WHERE f.userId = :userId ORDER BY f.createdAt DESC")
     List<PageFollowerEntity> findByUser(@Param("userId") UUID userId, Limit limit);
