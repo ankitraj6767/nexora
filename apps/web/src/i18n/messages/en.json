@@ -3376,6 +3376,16 @@
     "attendeesSeeAll": "See everyone who answered"
   },
   "pages": {
+    "categoryFilter": "Page category",
+    "browseCategory": "Browse category",
+    "selectedCategory": "Category: {category}",
+    "clearCategory": "Browse all pages",
+    "categoryInvalid": "Choose one page category or search, then start again.",
+    "categoryCursorInvalid": "This page position is no longer available.",
+    "categoryLatest": "Start at the latest results",
+    "categoryEmpty": "No pages in this category",
+    "discoveryPageEmpty": "No pages on this page",
+    "browseCategoryName": "Browse {category} pages",
     "managed": {
       "title": "Pages you manage",
       "bounded": "Pages where you have a current role, up to 50 per part of the list.",

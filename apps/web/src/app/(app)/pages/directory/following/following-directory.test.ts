@@ -303,3 +303,136 @@ it('invalid/current actor mismatched position never leaks previous directory or 
   expect(deniedHtml).not.toContain(allowed.name);
   expect(denied.calls).toEqual([actorRead]);
 });
+
+it('offers an ordinary native exact category filter and keeps a distinct empty continuation', async () => {
+  const screen = fixture(envelope([], 'next+/?opaque'));
+  const html = await screen.discover({ category: 'Science & कला+', cursor: 'current+opaque' });
+  expect(screen.calls).toEqual([
+    {
+      path: '/api/v1/pages?limit=24&cursor=current%2Bopaque&category=Science+%26+%E0%A4%95%E0%A4%B2%E0%A4%BE%2B',
+      options: undefined,
+    },
+  ]);
+  expect(html).toContain('name="category"');
+  expect(screen.links).toContainEqual({
+    href: '/pages?cursor=next%2B%2F%3Fopaque&category=Science%20%26%20%E0%A4%95%E0%A4%B2%E0%A4%BE%2B',
+    prefetch: false,
+  });
+  expect(html).not.toContain(screen.t('pages.noneYet'));
+});
+
+it.each(['en', 'hi'] as const)(
+  'renders independent category/form/clear native navigation in %s',
+  async (locale) => {
+    const row = { ...allowed, category: 'Science & कला+' };
+    const unfiltered = fixture(envelope([row]), { locale });
+    const html = await unfiltered.discover({});
+    expect(html).toContain(unfiltered.t('pages.categoryFilter'));
+    expect(html).toContain(unfiltered.t('pages.browseCategory'));
+    expect(html).toContain(
+      unfiltered.t('pages.browseCategoryName', { category: row.category }).replace('&', '&amp;'),
+    );
+    expect(unfiltered.links).toContainEqual({
+      href: '/pages?category=Science%20%26%20%E0%A4%95%E0%A4%B2%E0%A4%BE%2B',
+      prefetch: false,
+    });
+    expect(unfiltered.links).toContainEqual({ href: `/pages/${allowedId}`, prefetch: undefined });
+    expect(html.match(/<form[^>]*>/g)).toHaveLength(2);
+    expect(html).toContain('name="q"');
+    expect(html).toContain('name="category"');
+    expect(html).not.toContain('name="cursor"');
+    expect(unfiltered.calls).toEqual([{ path: '/api/v1/pages?limit=24', options: undefined }]);
+    const selected = fixture(envelope([row]), { locale });
+    const selectedHtml = await selected.discover({ category: '  Science & कला+  ' });
+    expect(selected.calls).toEqual([
+      {
+        path: '/api/v1/pages?limit=24&category=Science+%26+%E0%A4%95%E0%A4%B2%E0%A4%BE%2B',
+        options: undefined,
+      },
+    ]);
+    expect(selected.links).toContainEqual({ href: '/pages', prefetch: false });
+    expect(selectedHtml).toContain(
+      selected.t('pages.selectedCategory', { category: row.category }).replace('&', '&amp;'),
+    );
+    expect(selectedHtml).not.toContain(
+      selected.t('pages.browseCategoryName', { category: row.category }).replace('&', '&amp;'),
+    );
+  },
+);
+
+it.each([
+  { q: ['a', 'b'] },
+  { category: ['Science', 'Art'] },
+  { cursor: ['a', 'b'] },
+  { q: 'science', category: 'Science' },
+  { category: ' ' },
+  { category: 'x'.repeat(49) },
+  { category: 'Science', cursor: ' ' },
+])('rejects ambiguous/non-native directory parameters without a read: %j', async (params) => {
+  const screen = fixture(envelope([allowed]));
+  const html = await screen.discover(params);
+  expect(screen.calls).toEqual([]);
+  expect(html).toContain(screen.t('pages.categoryInvalid'));
+  expect(html).not.toContain(allowed.name);
+  expect(html).not.toContain(screen.t('pages.noneYet'));
+});
+
+it('preserves Java trim semantics and exact category casing with non-ASCII whitespace', async () => {
+  const screen = fixture(envelope([]));
+  const html = await screen.discover({ category: '  \u00a0Science\u00a0  ' });
+  expect(screen.calls).toEqual([
+    { path: '/api/v1/pages?limit=24&category=%C2%A0Science%C2%A0', options: undefined },
+  ]);
+  expect(html).toContain(screen.t('pages.categoryEmpty'));
+  expect(html).not.toContain(screen.t('pages.noneYet'));
+});
+
+it('distinguishes unavailable category, native invalid cursor, and terminal empty', async () => {
+  const transient = fixture(new ApiError(503, undefined, 'Inert synthetic error'));
+  const html = await transient.discover({ category: 'Science', cursor: 'previous+/?opaque' });
+  expect(html).toContain('Inert synthetic error');
+  expect(html).toContain('href="/pages?cursor=previous%2B%2F%3Fopaque&amp;category=Science"');
+  expect(html).not.toContain(transient.t('pages.categoryEmpty'));
+  expect(transient.calls).toEqual([
+    {
+      path: '/api/v1/pages?limit=24&cursor=previous%2B%2F%3Fopaque&category=Science',
+      options: undefined,
+    },
+  ]);
+  const invalid = fixture(
+    new ApiError(
+      400,
+      { error: { code: 'INVALID_CURSOR', message: 'Inert expired position' } },
+      'invalid',
+    ),
+  );
+  const invalidHtml = await invalid.discover({ category: 'Science', cursor: 'expired' });
+  expect(invalidHtml).toContain(invalid.t('pages.categoryCursorInvalid'));
+  expect(invalidHtml).toContain('href="/pages?category=Science"');
+  expect(invalidHtml).not.toContain('href="/pages?cursor=expired');
+  expect(invalid.calls).toHaveLength(1);
+  const denied = fixture(new ApiError(403, undefined, 'Inert denied'));
+  const deniedHtml = await denied.discover({ category: 'Science', cursor: 'current' });
+  expect(deniedHtml).toContain('Inert denied');
+  expect(deniedHtml).not.toContain(denied.t('common.retry'));
+  expect(denied.calls).toHaveLength(1);
+  const terminal = fixture(envelope([]));
+  const terminalHtml = await terminal.discover({ category: 'Science' });
+  expect(terminalHtml).toContain(terminal.t('pages.categoryEmpty'));
+  expect(terminalHtml).not.toContain(terminal.t('pages.showMore'));
+});
+
+it('does not infer an empty directory from a malformed or repeated continuation', async () => {
+  for (const receipt of [
+    envelope([], 'current'),
+    envelope([], ' '),
+    { items: [], nextCursor: 2 },
+  ]) {
+    const screen = fixture(receipt);
+    const html = await screen.discover({ category: 'Science', cursor: 'current' });
+    expect(html).toContain(screen.t('pages.loadError'));
+    expect(html).not.toContain(screen.t('pages.categoryEmpty'));
+    expect(html).not.toContain(screen.t('pages.showMore'));
+    expect(screen.calls).toHaveLength(1);
+  }
+});

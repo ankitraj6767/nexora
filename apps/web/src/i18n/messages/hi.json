@@ -3376,6 +3376,16 @@
     "attendeesSeeAll": "जवाब देने वाले सभी लोग देखें"
   },
   "pages": {
+    "categoryFilter": "पेज की श्रेणी",
+    "browseCategory": "श्रेणी देखें",
+    "selectedCategory": "श्रेणी: {category}",
+    "clearCategory": "सभी पेज देखें",
+    "categoryInvalid": "एक पेज श्रेणी या खोज चुनें, फिर से शुरू करें।",
+    "categoryCursorInvalid": "पेज की यह स्थिति अब उपलब्ध नहीं है।",
+    "categoryLatest": "नवीनतम नतीजों से शुरू करें",
+    "categoryEmpty": "इस श्रेणी में कोई पेज नहीं है",
+    "discoveryPageEmpty": "इस सूची के इस भाग में कोई पेज नहीं है",
+    "browseCategoryName": "{category} के पेज देखें",
     "managed": {
       "title": "आपके प्रबंधित पेज",
       "bounded": "वे पेज जहाँ आपकी वर्तमान भूमिका है। सूची के हर भाग में अधिकतम 50 पेज।",
