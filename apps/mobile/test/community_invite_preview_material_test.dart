@@ -62,8 +62,8 @@ void main() {
           ..on('GET', '$target/events', (_) => <Object>[])
           ..on(
             'GET',
-            '/api/v1/posts/community/${invite_fixture.communityId}',
-            (_) => <Object>[],
+            '/api/v1/posts/community/${invite_fixture.communityId}/page',
+            (_) => detail_fixture.timelinePage([]),
           );
         await _open(tester, h);
         expect(h.backend.calls('GET', target), isEmpty);

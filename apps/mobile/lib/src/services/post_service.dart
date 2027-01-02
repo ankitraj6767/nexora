@@ -917,11 +917,76 @@ class PostService {
     return _communityPostRows(raw, communityId, limit);
   }
 
+  /// Current community timeline: opaque native keyset, no legacy fallback.
+  Future<CursorPage<Post>> inCommunityPagedExact(
+    String communityId, {
+    String? cursor,
+    int limit = 20,
+  }) async {
+    if (limit < 1 || limit > 50 || (cursor != null && cursor.trim().isEmpty)) {
+      throw const FormatException('Invalid community timeline request');
+    }
+    final query = Uri(
+      queryParameters: {'limit': '$limit', 'cursor': ?cursor},
+    ).query;
+    var complete = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/posts/community/${Uri.encodeComponent(communityId)}/page?$query',
+      fresh: true,
+      onHeaders: (headers) => complete = _wholeDiscussionJson(headers),
+    );
+    if (!complete ||
+        raw is! Map<String, dynamic> ||
+        !raw.containsKey('nextCursor') ||
+        !raw.containsKey('totalCount') ||
+        raw['totalCount'] != null) {
+      throw const FormatException('Unconfirmed community timeline page');
+    }
+    final next = raw['nextCursor'];
+    final posts = _communityPostRows(
+      raw['items'],
+      communityId,
+      limit,
+      signed: true,
+    );
+    if (raw['empty'] is! bool ||
+        raw['empty'] != posts.isEmpty ||
+        (next != null &&
+            (next is! String ||
+                next.trim().isEmpty ||
+                next == cursor ||
+                posts.isEmpty))) {
+      throw const FormatException('Invalid community timeline continuation');
+    }
+    return CursorPage(items: posts, nextCursor: next as String?);
+  }
+
+  static bool communityPostOlder(Post previous, Post post) =>
+      post.createdAt.isBefore(previous.createdAt) ||
+      (post.createdAt == previous.createdAt &&
+          post.id.compareTo(previous.id) < 0);
+
+  static DateTime? _communityTimelineInstant(Object? raw) {
+    if (raw is! String || !_scheduledInstant.hasMatch(raw)) return null;
+    final fraction = raw.substring(19, raw.length - 1);
+    if (fraction.length > 10 ||
+        (fraction.length > 7 &&
+            fraction.substring(7).contains(RegExp(r'[1-9]')))) {
+      return null;
+    }
+    final date = DateTime.tryParse(raw);
+    return date != null &&
+            date.toIso8601String().substring(0, 19) == raw.substring(0, 19)
+        ? date
+        : null;
+  }
+
   static List<Post> _communityPostRows(
     Object? raw,
     String communityId,
-    int limit,
-  ) {
+    int limit, {
+    bool signed = false,
+  }) {
     if (raw is! List || raw.length > limit) {
       throw const FormatException('Unconfirmed community post list');
     }
@@ -948,7 +1013,14 @@ class PostService {
           ].any((key) => entry[key] is! int || (entry[key] as int) < 0)) {
         throw const FormatException('Unconfirmed community post entry');
       }
-      rows.add(Post.fromJson(entry));
+      final post = Post.fromJson(entry);
+      if (signed &&
+          (!_scheduledId.hasMatch(post.id) ||
+              _communityTimelineInstant(entry['createdAt']) == null ||
+              (rows.isNotEmpty && !communityPostOlder(rows.last, post)))) {
+        throw const FormatException('Invalid signed community post order');
+      }
+      rows.add(post);
     }
     return List.unmodifiable(rows);
   }

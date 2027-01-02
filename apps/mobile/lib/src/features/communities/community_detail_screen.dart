@@ -8,6 +8,8 @@ import '../../core/api_exception.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/community.dart';
 import '../../models/post.dart';
+import '../../models/cursor_page.dart';
+import '../../services/post_service.dart';
 import '../../services/services.dart';
 import '../../services/session_controller.dart';
 import '../../theme/theme.dart';
@@ -52,6 +54,13 @@ enum _MembershipReview {
 class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
   Community? _community;
   List<Post> _posts = const [];
+  String? _postsCursor;
+  Post? _postsBoundary;
+  final _postsSeenCursors = <String>{};
+  final _postsSeenIds = <String>{};
+  int _postsRead = 0;
+  bool _postsLoadingMore = false, _postsRestartRequired = false;
+  Object? _postsAppendError;
 
   /// Pinned posts, most recently pinned first (`GET /communities/{id}/pins`). Rendered above the timeline and
   /// removed from it, so a pinned post appears once.
@@ -157,13 +166,39 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
     }
   }
 
+  void _retireTimelineRead() {
+    _postsRead++;
+    _postsLoadingMore = false;
+  }
+
+  void _adoptFirstTimeline(CursorPage<Post> result) {
+    _posts = result.items;
+    _postsCursor = result.nextCursor;
+    _postsBoundary = result.items.isEmpty ? null : result.items.last;
+    _postsSeenIds
+      ..clear()
+      ..addAll(result.items.map((row) => row.id));
+    _postsSeenCursors.clear();
+    if (_postsCursor != null) _postsSeenCursors.add(_postsCursor!);
+    _postsError = null;
+    _postsAppendError = null;
+    _postsRestartRequired = false;
+  }
+
   void _clearProjection() {
     _noticeExpiry?.cancel();
     _noticeExpiry = null;
     _noticeExpired = false;
     _community = null;
     _membershipReview = null;
+    _retireTimelineRead();
     _posts = const [];
+    _postsCursor = null;
+    _postsBoundary = null;
+    _postsSeenIds.clear();
+    _postsSeenCursors.clear();
+    _postsRestartRequired = false;
+    _postsAppendError = null;
     _pins = const [];
     _rules = const [];
     _rulesLoaded = false;
@@ -309,18 +344,20 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
     }
     if (community.canRead) {
       try {
-        final posts = await _services.posts.inCommunityExact(target);
+        final read = ++_postsRead;
+        final posts = await _services.posts.inCommunityPagedExact(target);
         if (!_selected(community, generation)) return;
-        setState(() => _posts = posts);
+        if (read == _postsRead) setState(() => _adoptFirstTimeline(posts));
       } catch (error) {
         if (!_selected(community, generation)) return;
         if (_contentDenied(community, generation, error)) return;
         setState(() => _postsError = error);
       }
       try {
+        final pinRead = _postsRead;
         final pins = await _services.posts.communityPinsExact(target);
         if (!_selected(community, generation)) return;
-        setState(() => _pins = pins);
+        if (pinRead == _postsRead) setState(() => _pins = pins);
       } catch (error) {
         if (!_selected(community, generation)) return;
         if (_contentDenied(community, generation, error)) return;
@@ -525,6 +562,81 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
     }
   }
 
+  Future<void> _loadTimeline(
+    Community community,
+    int generation, {
+    required bool append,
+  }) async {
+    if (!_selected(community, generation) ||
+        !community.canRead ||
+        _sectionsLoading ||
+        _busy ||
+        _pinBusy.isNotEmpty ||
+        _removeBusy.isNotEmpty ||
+        _postsLoadingMore) {
+      return;
+    }
+    final cursor = append ? _postsCursor : null;
+    if (append && (cursor == null || _postsRestartRequired)) return;
+    final read = ++_postsRead;
+    bool current() => _selected(community, generation) && read == _postsRead;
+    setState(() {
+      _postsLoadingMore = true;
+      if (append) _postsAppendError = null;
+    });
+    try {
+      final result = await _services.posts.inCommunityPagedExact(
+        community.id,
+        cursor: cursor,
+      );
+      if (!current()) return;
+      if (append &&
+          ((result.nextCursor != null &&
+                  _postsSeenCursors.contains(result.nextCursor)) ||
+              result.items.any((row) => _postsSeenIds.contains(row.id)) ||
+              (_postsBoundary != null &&
+                  result.items.isNotEmpty &&
+                  !PostService.communityPostOlder(
+                    _postsBoundary!,
+                    result.items.first,
+                  )))) {
+        throw const FormatException(
+          'Inconsistent community timeline continuation',
+        );
+      }
+      setState(() {
+        if (append) {
+          _posts = [..._posts, ...result.items];
+          _postsSeenIds.addAll(result.items.map((row) => row.id));
+          if (result.items.isNotEmpty) _postsBoundary = result.items.last;
+          _postsCursor = result.nextCursor;
+          if (_postsCursor != null) _postsSeenCursors.add(_postsCursor!);
+        } else {
+          _adoptFirstTimeline(result);
+        }
+        _postsLoadingMore = false;
+      });
+    } catch (error) {
+      if (!current() || _contentDenied(community, generation, error)) return;
+      setState(() {
+        _postsLoadingMore = false;
+        if (append) {
+          _postsAppendError = error;
+          if (error is ApiException &&
+              error.status == 400 &&
+              error.code == 'INVALID_CURSOR') {
+            _postsCursor = null;
+            _postsRestartRequired = true;
+          }
+        } else if (_postsRestartRequired) {
+          _postsAppendError = error;
+        } else {
+          _postsError = error;
+        }
+      });
+    }
+  }
+
   bool _postCurrent(Community community, int generation, Post post) =>
       _selected(community, generation) &&
       !_busy &&
@@ -549,6 +661,7 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
       context,
       pin ? l10n.communityPinPinning : l10n.communityPinUnpinning,
     );
+    int? timelineRead;
     try {
       if (pin) {
         await _services.posts.pinInCommunity(community.id, post.id);
@@ -556,15 +669,25 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
         await _services.posts.unpinInCommunity(community.id, post.id);
       }
       if (!_selected(community, generation)) return;
+      timelineRead = ++_postsRead;
+      setState(() => _postsLoadingMore = true);
       final pins = await _services.posts.communityPinsExact(community.id);
-      if (!_selected(community, generation)) return;
-      final posts = await _services.posts.inCommunityExact(community.id);
-      if (!mounted || !_selected(community, generation)) return;
+      if (!mounted ||
+          !_selected(community, generation) ||
+          timelineRead != _postsRead) {
+        return;
+      }
+      final posts = await _services.posts.inCommunityPagedExact(community.id);
+      if (!mounted ||
+          !_selected(community, generation) ||
+          timelineRead != _postsRead) {
+        return;
+      }
       setState(() {
         _pins = pins;
-        _posts = posts;
+        _adoptFirstTimeline(posts);
         _pinsError = null;
-        _postsError = null;
+        _postsLoadingMore = false;
       });
       messenger.hideCurrentSnackBar();
       showMessage(
@@ -572,7 +695,15 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
         pin ? l10n.communityPinPinned : l10n.communityPinUnpinned,
       );
     } catch (error) {
-      if (!mounted || !_selected(community, generation)) return;
+      if (!mounted ||
+          !_selected(community, generation) ||
+          (timelineRead != null && timelineRead != _postsRead)) {
+        return;
+      }
+      if (timelineRead != null &&
+          _contentDenied(community, generation, error)) {
+        return;
+      }
       messenger.hideCurrentSnackBar();
       final atCap =
           error is ApiException && error.fieldCode('postId') == 'TOO_MANY_PINS';
@@ -583,7 +714,12 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
       );
     } finally {
       if (_selected(community, generation)) {
-        setState(() => _pinBusy.remove(post.id));
+        setState(() {
+          _pinBusy.remove(post.id);
+          if (timelineRead != null && timelineRead == _postsRead) {
+            _postsLoadingMore = false;
+          }
+        });
       }
     }
   }
@@ -623,6 +759,7 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
       );
       if (!mounted || !_selected(community, generation)) return;
       setState(() {
+        _retireTimelineRead();
         _posts = _posts.where((row) => row.id != post.id).toList();
         _pins = _pins.where((row) => row.id != post.id).toList();
       });
@@ -840,7 +977,20 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
                     if (_sectionsLoading) const LinearProgressIndicator(),
                     if (_pinsError != null)
                       _sectionNotice(l10n.communityDetailPinsUnavailable),
-                    if (_postsError != null) _sectionNotice(l10n.profilePosts),
+                    if (_postsError != null) ...[
+                      _sectionNotice(l10n.profilePosts),
+                      TextButton(
+                        key: const Key('community-posts-retry'),
+                        onPressed: _postsLoadingMore || _sectionsLoading
+                            ? null
+                            : () => _loadTimeline(
+                                community,
+                                generation,
+                                append: false,
+                              ),
+                        child: Text(l10n.actionRetry),
+                      ),
+                    ],
                     Padding(
                       padding: const EdgeInsets.all(Space.x12),
                       child: Text(l10n.communityDetailBoundedPosts),
@@ -857,7 +1007,10 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
                         _postsError == null &&
                         _pinsError == null &&
                         _timeline.isEmpty &&
-                        _pins.isEmpty)
+                        _pins.isEmpty &&
+                        _postsCursor == null &&
+                        !_postsRestartRequired &&
+                        !_postsLoadingMore)
                       Padding(
                         padding: const EdgeInsets.symmetric(
                           vertical: Space.x40,
@@ -877,6 +1030,47 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
                           post,
                           pinned: false,
                         ),
+                    if (!_sectionsLoading && _postsLoadingMore)
+                      const PaginationFooter(isLoading: true)
+                    else if (_postsRestartRequired) ...[
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: Space.x16,
+                        ),
+                        child: Text(
+                          describeError(_postsAppendError!),
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
+                      TextButton.icon(
+                        key: const Key('community-posts-reload'),
+                        onPressed: () =>
+                            _loadTimeline(community, generation, append: false),
+                        icon: const Icon(Icons.refresh),
+                        label: Text(l10n.communityOwnPendingRefresh),
+                      ),
+                    ] else if (_postsAppendError != null)
+                      PaginationFooter(
+                        isLoading: false,
+                        error: _postsAppendError,
+                        onRetry: () =>
+                            _loadTimeline(community, generation, append: true),
+                      )
+                    else if (_postsCursor != null && !_sectionsLoading)
+                      TextButton(
+                        key: const Key('community-posts-load-more'),
+                        onPressed:
+                            _pinBusy.isNotEmpty ||
+                                _removeBusy.isNotEmpty ||
+                                _busy
+                            ? null
+                            : () => _loadTimeline(
+                                community,
+                                generation,
+                                append: true,
+                              ),
+                        child: Text(l10n.ownListLoadMore),
+                      ),
                   ],
                   const SizedBox(height: Space.x40),
                 ],
@@ -945,6 +1139,7 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
           onRemoved: () {
             if (_postCurrent(community, generation, post)) {
               setState(() {
+                _retireTimelineRead();
                 _posts = _posts.where((p) => p.id != post.id).toList();
                 _pins = _pins.where((p) => p.id != post.id).toList();
               });

@@ -13,6 +13,7 @@ const id = '00000000-0000-4000-8000-000000000901',
     otherId = '00000000-0000-4000-8000-000000000902';
 const path = '/api/v1/communities/$id',
     posts = '/api/v1/posts/community/$id',
+    timeline = '$posts/page',
     report = '/api/v1/reports';
 const receipt = {
   'reportId': '00000000-0000-4000-8000-000000000911',
@@ -68,6 +69,12 @@ Map<String, Object?> post({String target = id}) => {
   'commentCount': 0,
   'shareCount': 0,
 };
+Map<String, Object?> timelinePage(List<Object?> rows) => {
+  'items': rows,
+  'nextCursor': null,
+  'totalCount': null,
+  'empty': rows.isEmpty,
+};
 Future<TestHarness> fixture({Map<String, Object?>? current}) async {
   final h = TestHarness();
   h.backend
@@ -84,7 +91,7 @@ Future<TestHarness> fixture({Map<String, Object?>? current}) async {
         },
       ],
     )
-    ..on('GET', posts, (_) => <Object>[])
+    ..on('GET', timeline, (_) => timelinePage([]))
     ..on('GET', '$path/pins', (_) => <Object>[])
     ..on('GET', '$path/announcements', (_) => <Object>[])
     ..on('GET', '$path/events', (_) => <Object>[])
@@ -238,7 +245,7 @@ void main() {
         return FakeBackend.json(receipt, 201);
       });
       await openReport(t, h);
-      expect(h.backend.calls('GET', posts), isEmpty);
+      expect(h.backend.calls('GET', timeline), isEmpty);
       expect(h.backend.calls('GET', '$path/pins'), isEmpty);
       expect(h.backend.calls('GET', '$path/announcements'), isEmpty);
       expect(h.backend.calls('GET', '$path/events'), isEmpty);
@@ -368,15 +375,15 @@ void main() {
         ),
       );
       final delayed = Completer<http.Response>();
-      h.backend.on('GET', posts, (_) => delayed.future);
+      h.backend.on('GET', timeline, (_) => delayed.future);
       await pumpScreen(t, h, const CommunityDetailScreen(communityId: id));
       await t.pump();
       await t.pump(const Duration(milliseconds: 100));
-      expect(h.backend.calls('GET', posts), hasLength(1));
+      expect(h.backend.calls('GET', timeline), hasLength(1));
       expect(find.text('Old private shell'), findsWidgets);
       await switchOwner(h);
       await t.pumpAndSettle();
-      delayed.complete(FakeBackend.json([post()]));
+      delayed.complete(FakeBackend.json(timelinePage([post()])));
       await t.pumpAndSettle();
       expect(find.text('Old private shell'), findsNothing);
       expect(find.text('Private synthetic post'), findsNothing);
@@ -389,7 +396,7 @@ void main() {
     (t) async {
       final h = await fixture();
       final l = await english();
-      h.backend.on('GET', posts, (_) => {'items': []});
+      h.backend.on('GET', timeline, (_) => {'items': []});
       h.backend.on('GET', '$path/pins', (_) => FakeBackend.json({}, 503));
       h.backend.on('GET', '$path/rules', (_) => {'items': []});
       h.backend.on('GET', '$path/events', (_) => {'items': []});
@@ -475,7 +482,7 @@ void main() {
         ),
       );
       final l = await english(), delayed = Completer<http.Response>();
-      h.backend.on('GET', posts, (_) => [post()]);
+      h.backend.on('GET', timeline, (_) => timelinePage([post()]));
       h.backend.on('GET', '$path/pins', (_) => delayed.future);
       await pumpScreen(t, h, const CommunityDetailScreen(communityId: id));
       await t.pump();

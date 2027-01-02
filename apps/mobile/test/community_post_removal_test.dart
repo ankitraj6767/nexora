@@ -7,6 +7,10 @@ import 'package:nexora_mobile/src/features/home/post_card.dart';
 import 'package:nexora_mobile/src/models/post.dart';
 
 import 'support/harness.dart';
+import 'community_shell_report_receipt_test.dart' show timelinePage;
+
+const p1 = '00000000-0000-4000-8000-000000000101';
+const pOwn = '00000000-0000-4000-8000-000000000102';
 
 /// A community moderator removes a published post (V1078): the Remove action in the post's overflow menu, the
 /// reason sheet, the request it sends, and what the author sees afterwards.
@@ -22,7 +26,7 @@ void main() {
     'authorDisplayName': isOwn ? 'Ankit Raj' : 'Priya',
     'body': 'Post $id',
     'audience': 'PUBLIC',
-    'createdAt': DateTime.now().toUtc().toIso8601String(),
+    'createdAt': isOwn ? '2026-12-01T00:00:00Z' : '2026-12-02T00:00:00Z',
     'isOwn': isOwn,
     'canReply': true,
     'allowReshare': true,
@@ -72,8 +76,8 @@ void main() {
       ..on('GET', '/api/v1/communities/c1/pins', (_) => const [])
       ..on(
         'GET',
-        '/api/v1/posts/community/c1',
-        (_) => [post('p1'), post('p-own', isOwn: true)],
+        '/api/v1/posts/community/c1/page',
+        (_) => timelinePage([post(p1), post(pOwn, isOwn: true)]),
       )
       ..on('DELETE', '/api/v1/communities/c1/posts/*', (_) => removal);
     await harness.boot();
@@ -115,12 +119,12 @@ void main() {
       final harness = await openCommunity(tester);
       final l10n = await english();
 
-      await openMenu(tester, 'p1');
+      await openMenu(tester, p1);
       expect(
         find.bySemanticsLabel(l10n.communityRemovePostLabel('Priya')),
         findsOneWidget,
       );
-      await tester.tap(find.byKey(const ValueKey('community-remove-p1')));
+      await tester.tap(find.byKey(const ValueKey('community-remove-$p1')));
       await tester.pumpAndSettle();
 
       // Nothing is preselected, so the submit stays disabled until a reason is chosen.
@@ -143,13 +147,13 @@ void main() {
       await tester.pumpAndSettle();
 
       final sent = harness.backend
-          .calls('DELETE', '/api/v1/communities/c1/posts/p1')
+          .calls('DELETE', '/api/v1/communities/c1/posts/$p1')
           .single;
       expect(jsonDecode(sent.body), {
         'reason': 'OFF_TOPIC',
         'note': 'belongs in #sales',
       });
-      expect(find.byKey(const ValueKey('community-post-p1')), findsNothing);
+      expect(find.byKey(const ValueKey('community-post-$p1')), findsNothing);
       expect(find.text(l10n.communityRemoved), findsOneWidget);
     },
   );
@@ -158,8 +162,8 @@ void main() {
     final harness = await openCommunity(tester);
     final l10n = await english();
 
-    await openMenu(tester, 'p1');
-    await tester.tap(find.byKey(const ValueKey('community-remove-p1')));
+    await openMenu(tester, p1);
+    await tester.tap(find.byKey(const ValueKey('community-remove-$p1')));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text(l10n.actionCancel));
     await tester.pumpAndSettle();
@@ -167,10 +171,10 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(
-      harness.backend.calls('DELETE', '/api/v1/communities/c1/posts/p1'),
+      harness.backend.calls('DELETE', '/api/v1/communities/c1/posts/$p1'),
       isEmpty,
     );
-    expect(find.byKey(const ValueKey('community-post-p1')), findsOneWidget);
+    expect(find.byKey(const ValueKey('community-post-$p1')), findsOneWidget);
   });
 
   testWidgets('a refusal keeps the post and shows the server\'s reason', (
@@ -186,8 +190,8 @@ void main() {
       }, 403),
     );
 
-    await openMenu(tester, 'p1');
-    await tester.tap(find.byKey(const ValueKey('community-remove-p1')));
+    await openMenu(tester, p1);
+    await tester.tap(find.byKey(const ValueKey('community-remove-$p1')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('community-remove-reason-SPAM')));
     await tester.pumpAndSettle();
@@ -198,7 +202,7 @@ void main() {
     await tester.tap(find.byKey(const Key('community-remove-submit')));
     await tester.pumpAndSettle();
 
-    expect(find.byKey(const ValueKey('community-post-p1')), findsOneWidget);
+    expect(find.byKey(const ValueKey('community-post-$p1')), findsOneWidget);
     expect(find.textContaining('another moderator'), findsOneWidget);
   });
 
@@ -206,9 +210,9 @@ void main() {
     'not offered on the moderator\'s own post, nor to a plain member',
     (tester) async {
       await openCommunity(tester);
-      await openMenu(tester, 'p-own');
+      await openMenu(tester, pOwn);
       expect(
-        find.byKey(const ValueKey('community-remove-p-own')),
+        find.byKey(const ValueKey('community-remove-$pOwn')),
         findsNothing,
       );
       await tester.tapAt(const Offset(5, 5));
@@ -218,8 +222,8 @@ void main() {
 
   testWidgets('a plain member sees no Remove', (tester) async {
     await openCommunity(tester, role: 'MEMBER');
-    await openMenu(tester, 'p1');
-    expect(find.byKey(const ValueKey('community-remove-p1')), findsNothing);
+    await openMenu(tester, p1);
+    expect(find.byKey(const ValueKey('community-remove-$p1')), findsNothing);
   });
 
   group('the author', () {
