@@ -135,6 +135,8 @@ export interface PostView {
    * moderator.
    */
   communityRemoval?: CommunityRemoval;
+  /** Explicit native own eligible standalone audience affordance. Absent on older servers. */
+  viewerCanChangeStandaloneAudience?: boolean;
 }
 
 /** Why a community's moderators removed a post (`posts.api.CommunityRemovalReason`). */

@@ -37,6 +37,7 @@ import { HeldComments } from './HeldComments';
 import { PostOwnerActions } from './PostOwnerActions';
 import { PublishedImageDescriptions } from './PublishedImageDescriptions';
 import { confirmedOwnPostAuthor } from '@/lib/post-edit-receipt';
+import { standaloneSnapshot } from '@/lib/standalone-audience';
 import {
   confirmedImageDescription,
   imageDescription,
@@ -387,7 +388,7 @@ export default async function PostPage({
             <PostActions post={post} interactive={!anonymous} showCommentLink={false} />
 
             {anonymous ? null : (
-              <div className="ms-auto flex items-center gap-4">
+              <div className="ms-auto flex flex-wrap items-center justify-end gap-4">
                 {viewer.kind === 'signed-in' && viewer.me.userId ? (
                   <SaveButton
                     key={`${viewer.me.userId}:${post.id}`}
@@ -398,22 +399,33 @@ export default async function PostPage({
                 ) : null}
                 {post.isOwn ? (
                   viewer.kind === 'signed-in' && viewer.me.userId ? (
-                    <PostOwnerActions
-                      key={`${viewer.me.userId}:${post.id}`}
-                      postId={post.id}
-                      viewerId={viewer.me.userId}
-                      authorPageId={post.authorPage?.pageId}
-                      postState={post.state}
-                      editedAt={post.editedAt}
-                      body={body}
-                      locationName={post.location?.name ?? post.locationName}
-                      feeling={post.feeling}
-                      feelings={feelings}
-                      // A repost carries no words of its own to edit; a quote does.
-                      editable={post.kind !== 'REPOST'}
-                      archived={Boolean(post.archivedAt)}
-                      removedByCommunity={Boolean(post.communityRemoval)}
-                    />
+                    <>
+                      {viewer.me.isSelf === true &&
+                      standaloneSnapshot(post, postId, viewer.me.userId) ? (
+                        <a
+                          href={`/posts/${post.id}/audience`}
+                          className="nx-btn-ghost px-12 text-xs"
+                        >
+                          {t('post.standaloneAudience.title')}
+                        </a>
+                      ) : null}
+                      <PostOwnerActions
+                        key={`${viewer.me.userId}:${post.id}`}
+                        postId={post.id}
+                        viewerId={viewer.me.userId}
+                        authorPageId={post.authorPage?.pageId}
+                        postState={post.state}
+                        editedAt={post.editedAt}
+                        body={body}
+                        locationName={post.location?.name ?? post.locationName}
+                        feeling={post.feeling}
+                        feelings={feelings}
+                        // A repost carries no words of its own to edit; a quote does.
+                        editable={post.kind !== 'REPOST'}
+                        archived={Boolean(post.archivedAt)}
+                        removedByCommunity={Boolean(post.communityRemoval)}
+                      />
+                    </>
                   ) : null
                 ) : (
                   // A disclosure so the report control is not a permanent button competing with the

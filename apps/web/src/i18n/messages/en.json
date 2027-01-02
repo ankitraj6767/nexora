@@ -364,6 +364,32 @@
     "scheduled": "Scheduled. It will publish at the time you chose."
   },
   "post": {
+    "standaloneAudience": {
+      "reviewedContentChanged": "Post content has also changed. Review the post and make a new choice; the earlier request remains unconfirmed.",
+      "contentChanged": "The post has changed since this view was opened. No audience change was requested. Review the post and choose again.",
+      "lastKnown": "Last reviewed audience: {audience}",
+      "title": "Change audience",
+      "lead": "Change the audience of this post. The text and attachments are not submitted or edited here.",
+      "unavailable": "We could not confirm that the current post audience can be changed.",
+      "back": "Back to post",
+      "current": "Current stored audience: {audience}",
+      "choose": "Choose an audience",
+      "continue": "Review change",
+      "confirm": "Apply the requested audience: {audience}?",
+      "ceiling": "Your account’s current privacy settings can result in a narrower audience. The confirmed stored audience will be shown after saving.",
+      "save": "Confirm audience change",
+      "saving": "Saving…",
+      "unconfirmed": "We could not confirm this change. Review the current post audience before trying again.",
+      "requested": "Your requested audience: {audience}",
+      "review": "Review current audience",
+      "reviewUnavailable": "We could not confirm the current audience. Review again before making a change.",
+      "reviewed": "Current stored audience is {audience}. This does not confirm the earlier request.",
+      "editAgain": "Choose audience again",
+      "ownerChanged": "This view is no longer current. Reopen the post audience to continue.",
+      "saved": "Audience confirmed: {audience}.",
+      "narrower": "Confirmed narrower stored audience: {audience}.",
+      "unchanged": "Confirmed stored audience remains {audience}."
+    },
     "imageDescriptions": {
       "title": "Edit photo descriptions",
       "help": "Describe what each photo shows for people using screen readers. Leave blank to remove a description.",
