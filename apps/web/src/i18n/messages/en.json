@@ -1071,6 +1071,9 @@
     "reloadPreferences": "Reload accessibility settings"
   },
   "search": {
+    "peopleCursorInvalid": "This search position is no longer available. Start from the first page.",
+    "peopleRetainedLimit": "You reached the limit of results kept for this search. Refine your search to find other matches.",
+    "peoplePageEmpty": "No visible results on this page. More results may be available.",
     "backToOnboarding": "Back to onboarding",
     "title": "Search",
     "label": "Search {brand}",

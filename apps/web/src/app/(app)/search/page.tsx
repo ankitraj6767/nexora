@@ -6,7 +6,7 @@ import {
   searchPath,
   type SearchOrigin,
 } from '@/lib/search-origin';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import { readSearchParams, type RawSearchParams, type SearchParams } from '@/lib/search-params';
 import type {
   CommunityView,
@@ -68,8 +68,8 @@ export async function generateMetadata(): Promise<Metadata> {
  * <h2>Paging</h2>
  * Posts, Videos and Events return a signed `nextCursor` bound to this viewer, the query and every filter, so
  * "More results" passes it through untouched; changing a filter starts again from the first page. People, tags
- * and Top are single pages by design, and say so when more exist. Pages are not appended: each "More results"
- * is the next page, with a link back to the first.
+ * and Top retain bounded legacy results; People and Creators may instead opt into stable snapshot paging.
+ * Pages are not appended: each "More results" is the next page, with a link back to the first.
  *
  * A community hit from a universal index must pass its current shell read before UI/count/analytics,
  * never publish a stale raw title when the shell is denied or unavailable.
@@ -182,7 +182,7 @@ function searchHref(
     }
   }
   if (cursor) {
-    params.set('cursor', cursor);
+    params.set(tab === 'people' || tab === 'creators' ? 'peopleCursor' : 'cursor', cursor);
   }
   return searchPath(params, origin);
 }
@@ -203,11 +203,82 @@ function apiQuery(
   if (own.upcoming) params.set('upcoming', own.upcoming);
   if (own.verified) params.set('verified', own.verified);
   if (own.kind) params.set('kind', own.kind);
-  // Only the cursor-paged surfaces accept one; anywhere else it would be a stale parameter from another tab.
-  if (cursor && (tab === 'posts' || tab === 'videos' || tab === 'events')) {
+  // The caller has already separated generic and People-specific browser cursors.
+  if (cursor) {
     params.set('cursor', cursor);
   }
   return params.toString();
+}
+
+type PeopleContinuation = 'MORE' | 'EXHAUSTED' | 'RETAINED_LIMIT';
+interface PeopleSearchPage {
+  results: SearchHit[];
+  nextCursor: string | null;
+  continuation: PeopleContinuation;
+}
+
+function peopleCursor(value: unknown): value is string {
+  return typeof value === 'string' && value.trim() !== '';
+}
+
+/** The native snapshot is a distinct receipt, not a legacy result envelope or inferred total. */
+function exactPeoplePage(
+  value: unknown,
+  current: string | undefined,
+  filters: Filters,
+  creators: boolean,
+): value is PeopleSearchPage {
+  if (!value || typeof value !== 'object') return false;
+  const page = value as Partial<PeopleSearchPage>;
+  if (!Array.isArray(page.results) || page.results.length > PAGE_SIZE) return false;
+  const ids = new Set<string>();
+  for (const hit of page.results) {
+    if (
+      hit?.type !== 'USER' ||
+      !isUuid(hit.id) ||
+      ids.has(hit.id.toLowerCase()) ||
+      typeof hit.handle !== 'string' ||
+      !/^[a-z0-9][a-z0-9_.]{1,22}[a-z0-9]$/.test(hit.handle) ||
+      (hit.title != null && typeof hit.title !== 'string') ||
+      (hit.snippet != null && typeof hit.snippet !== 'string') ||
+      typeof hit.verified !== 'boolean' ||
+      (filters.verified === 'true' && hit.verified !== true) ||
+      (filters.kind !== undefined && hit.accountKind !== filters.kind.toUpperCase()) ||
+      (creators && hit.accountKind !== 'CREATOR' && hit.accountKind !== 'BUSINESS') ||
+      !Number.isSafeInteger(hit.popularity) ||
+      hit.popularity < 0 ||
+      !Array.isArray(hit.matchedTerms) ||
+      !hit.matchedTerms.every((term) => typeof term === 'string') ||
+      hit.mediaKind != null ||
+      (hit.accountKind != null && !['CREATOR', 'BUSINESS'].includes(hit.accountKind))
+    )
+      return false;
+    ids.add(hit.id.toLowerCase());
+  }
+  return page.continuation === 'MORE'
+    ? peopleCursor(page.nextCursor) && page.nextCursor !== current
+    : (page.continuation === 'EXHAUSTED' || page.continuation === 'RETAINED_LIMIT') &&
+        page.nextCursor === null;
+}
+
+async function peoplePagingAvailable(): Promise<boolean> {
+  const value = await api<unknown>('/api/v1/meta/config', {
+    anonymous: true,
+    cache: 'no-store',
+    expectedStatus: 200,
+    noRetry: true,
+    rejectRedirect: true,
+  });
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    throw new Error('Unavailable search capability');
+  const capabilities = (value as { capabilities?: unknown }).capabilities;
+  if (capabilities === undefined) return false;
+  if (!capabilities || typeof capabilities !== 'object' || Array.isArray(capabilities))
+    throw new Error('Unavailable search capability');
+  const flag = (capabilities as { peopleSearchContinuation?: unknown }).peopleSearchContinuation;
+  if (flag === undefined || flag === false) return false;
+  if (flag === true) return true;
+  throw new Error('Unavailable search capability');
 }
 
 export default async function SearchPage({
@@ -248,7 +319,28 @@ export default async function SearchPage({
       (Boolean(params.kind?.trim()) && !filters.kind));
   const pageable = active.key === 'posts' || active.key === 'videos' || active.key === 'events';
   const rawCursor = params.cursor?.trim();
-  const cursor = pageable && rawCursor ? rawCursor : undefined;
+  const currentPeopleCursor = params.peopleCursor;
+  const invalidPeopleCursor =
+    currentPeopleCursor !== undefined &&
+    (!peopleTab || !query || params.cursor !== undefined || !peopleCursor(currentPeopleCursor));
+  const cursor = peopleTab ? currentPeopleCursor : pageable && rawCursor ? rawCursor : undefined;
+  if (invalidPeopleCursor) {
+    return (
+      <div className="space-y-16">
+        <h1 className="sr-only">{t('search.title')}</h1>
+        {origin ? <BackToOnboarding t={t} /> : null}
+        <div role="alert" className="nx-card p-24 text-center">
+          <p className="text-base text-text">{t('search.peopleCursorInvalid')}</p>
+          <a
+            href={searchHref(query, active.key, filters, origin)}
+            className="nx-btn-secondary mt-16"
+          >
+            {t('search.firstPage')}
+          </a>
+        </div>
+      </div>
+    );
+  }
 
   // No query: the discovery surface. Recent searches and trending, both allowed to fail alone.
   if (query === '') {
@@ -354,13 +446,41 @@ export default async function SearchPage({
 
   let outcome: Outcome | null = null;
   let error: string | null = null;
+  let versionedPeople = peopleTab && currentPeopleCursor !== undefined;
+  let peopleContinuation: PeopleContinuation | null = null;
+  let restartPeople = false;
   const apiParams = apiQuery(query, active.key, filters, cursor);
   try {
     if (invalidPeopleFilters) throw new Error(t('search.invalidPeopleFilters'));
     // This signed-in surface requires exact current actor proof before any result query.
     // Native gates, not an anonymous fallback, remain the source of visibility.
     if (!(await currentSearchOwner())) throw new Error(t('search.failed'));
-    if (active.key === 'communities') {
+    if (peopleTab && !versionedPeople) {
+      try {
+        versionedPeople = await peoplePagingAvailable();
+      } catch {
+        throw new Error(t('search.failed'));
+      }
+    }
+    if (versionedPeople) {
+      versionedPeople = true;
+      const route =
+        active.key === 'people' ? '/api/v1/search/users/page' : '/api/v1/search/creators/page';
+      const page = await api<unknown>(`${route}?${apiParams}`, ownSearchScope);
+      if (!exactPeoplePage(page, currentPeopleCursor, filters, active.key === 'creators'))
+        throw new Error(t('search.failed'));
+      peopleContinuation = page.continuation;
+      outcome = {
+        kind: 'hits',
+        results: {
+          results: page.results,
+          hasMore: page.continuation === 'MORE',
+          degraded: false,
+          ...(page.nextCursor !== null ? { nextCursor: page.nextCursor } : {}),
+        },
+        communities: new Map(),
+      };
+    } else if (active.key === 'communities') {
       outcome = {
         kind: 'communities',
         items: await api<CommunityView[]>(`${active.path}?${apiParams}`, ownSearchScope),
@@ -380,7 +500,16 @@ export default async function SearchPage({
       outcome = { kind: 'hits', ...(await resolveSearchHitVisibility(results)) };
     }
   } catch (caught) {
-    error = caught instanceof Error ? caught.message : t('search.failed');
+    restartPeople =
+      versionedPeople &&
+      caught instanceof ApiError &&
+      caught.status === 400 &&
+      caught.code === 'INVALID_CURSOR';
+    error = restartPeople
+      ? t('search.peopleCursorInvalid')
+      : caught instanceof Error
+        ? caught.message
+        : t('search.failed');
   }
 
   const resultCount =
@@ -395,12 +524,16 @@ export default async function SearchPage({
     outcome !== null && resultCount === 0 && !(outcome.kind === 'hits' && outcome.results.degraded);
   // A signed continuation from a cursor-paged surface; null everywhere else and at the end.
   const nextCursor =
-    outcome?.kind === 'hits'
-      ? (outcome.results.nextCursor ?? null)
-      : outcome?.kind === 'events'
-        ? (outcome.page.nextCursor ?? null)
-        : null;
+    peopleTab && !versionedPeople
+      ? null
+      : outcome?.kind === 'hits'
+        ? (outcome.results.nextCursor ?? null)
+        : outcome?.kind === 'events'
+          ? (outcome.page.nextCursor ?? null)
+          : null;
 
+  // A deliberate document navigation makes same-position retry a fresh GET, never a cached RSC transition.
+  const PagingLink = peopleTab ? 'a' : Link;
   return (
     <div className="space-y-16">
       <h1 className="sr-only">{t('search.resultsFor', { query })}</h1>
@@ -468,19 +601,27 @@ export default async function SearchPage({
         <div role="alert" className="nx-card p-24 text-center">
           <p className="text-base text-text">{error}</p>
           <div className="mt-16 flex flex-wrap justify-center gap-8">
-            {!invalidPeopleFilters ? (
-              <Link
+            {restartPeople ? (
+              <a href={searchHref(query, active.key, filters, origin)} className="nx-btn-secondary">
+                {t('search.firstPage')}
+              </a>
+            ) : !invalidPeopleFilters ? (
+              <PagingLink
                 href={searchHref(query, active.key, filters, origin, cursor)}
                 className="nx-btn-secondary"
               >
                 {t('common.retry')}
-              </Link>
+              </PagingLink>
             ) : null}
-            {invalidPeopleFilters || hasActiveFilters(active.key, filters) || cursor ? (
+            {!restartPeople &&
+            (invalidPeopleFilters || hasActiveFilters(active.key, filters) || cursor) ? (
               // A rejected filter or an expired page link retries into the same error; this is the way out.
-              <Link href={searchHref(query, active.key, {}, origin)} className="nx-btn-secondary">
+              <PagingLink
+                href={searchHref(query, active.key, {}, origin)}
+                className="nx-btn-secondary"
+              >
                 {t('search.clearFilters')}
-              </Link>
+              </PagingLink>
             ) : null}
           </div>
         </div>
@@ -491,7 +632,15 @@ export default async function SearchPage({
         <p className="nx-card p-12 text-xs text-warning">{t('search.partial')}</p>
       ) : null}
 
-      {empty && !cursor && !nextCursor ? (
+      {peopleContinuation === 'RETAINED_LIMIT' ? (
+        <p className="nx-card p-12 text-sm text-text-muted">{t('search.peopleRetainedLimit')}</p>
+      ) : null}
+      {versionedPeople && empty && nextCursor ? (
+        <p className="nx-card p-24 text-center text-sm text-text-muted">
+          {t('search.peoplePageEmpty')}
+        </p>
+      ) : null}
+      {empty && !cursor && !nextCursor && peopleContinuation !== 'RETAINED_LIMIT' ? (
         <div className="nx-card p-32 text-center">
           <h2 className="text-lg">{t('search.noResults', { query })}</h2>
           <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">
@@ -500,7 +649,7 @@ export default async function SearchPage({
         </div>
       ) : null}
 
-      {empty && cursor && !nextCursor ? (
+      {empty && cursor && !nextCursor && peopleContinuation !== 'RETAINED_LIMIT' ? (
         // A later page can come back empty when everything past the last one was withheld by the gate.
         <p className="nx-card p-24 text-center text-sm text-text-muted">{t('common.endOfList')}</p>
       ) : null}
@@ -598,7 +747,7 @@ export default async function SearchPage({
         </SearchResultClicks>
       ) : null}
 
-      {nextCursor || cursor ? (
+      {nextCursor || (cursor && (!versionedPeople || (!restartPeople && !error))) ? (
         // The cursor is signed and bound to this viewer, query and filter set, so it is passed through
         // untouched. End of results is `nextCursor == null`, never a short page: the gate drops rows after the
         // window is cut, so a page can hold fewer results than it fetched and still have more behind it.
@@ -607,25 +756,24 @@ export default async function SearchPage({
           className="flex flex-wrap justify-center gap-8 pb-24"
         >
           {cursor ? (
-            <Link
+            <PagingLink
               href={searchHref(query, active.key, filters, origin)}
               className="nx-btn-secondary"
             >
               {t('search.firstPage')}
-            </Link>
+            </PagingLink>
           ) : null}
           {nextCursor ? (
-            <Link
+            <PagingLink
               href={searchHref(query, active.key, filters, origin, nextCursor)}
               className="nx-btn-secondary"
             >
               {t('search.moreResults')}
-            </Link>
+            </PagingLink>
           ) : null}
         </nav>
       ) : outcome?.kind === 'hits' && outcome.results.hasMore ? (
-        // People, tags and Top are single pages by design (the server returns no cursor for them), so there is
-        // nothing to page to — the honest thing is to say more exist.
+        // Bounded legacy People/Creators, tags and Top have no usable continuation. More may exist.
         <p className="pb-24 text-center text-xs text-text-subtle">{t('search.moreExist')}</p>
       ) : null}
     </div>

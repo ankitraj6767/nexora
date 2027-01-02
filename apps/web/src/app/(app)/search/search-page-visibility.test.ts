@@ -14,6 +14,7 @@ import * as hashtags from '@/lib/hashtags';
 import { isUuid } from '@/lib/analytics/catalogue';
 import { createTranslator } from '@/i18n/translate';
 import en from '@/i18n/messages/en.json';
+import hi from '@/i18n/messages/hi.json';
 import * as recent from './search-recent';
 import * as hitVisibility from './search-hit-visibility';
 
@@ -42,14 +43,34 @@ const source = ts.transpileModule(readFileSync(new URL('./page.tsx', import.meta
   },
 }).outputText;
 type PageModule = typeof import('./page');
-async function render(params: searchParams.RawSearchParams = { q: 'fixture' }) {
+async function render(
+  params: searchParams.RawSearchParams = { q: 'fixture' },
+  locale: 'en' | 'hi' = 'en',
+) {
+  const local = createTranslator(locale, locale === 'en' ? en : hi, en);
   const target = {} as PageModule;
   const deps: Record<string, unknown> = {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
     'next/link': {
       __esModule: true,
-      default: ({ children, ...props }: { children?: ReactNode; href: string }) =>
-        createElement('a', props, children),
+      default: ({
+        children,
+        prefetch,
+        ...props
+      }: {
+        children?: ReactNode;
+        href: string;
+        prefetch?: boolean;
+      }) =>
+        createElement(
+          'a',
+          {
+            ...props,
+            'data-fixture-next-link': 'true',
+            'data-fixture-prefetch': prefetch === false ? 'false' : undefined,
+          },
+          children,
+        ),
     },
     '@/lib/api': apiModule,
     '@/lib/search-origin': searchOrigin,
@@ -58,8 +79,8 @@ async function render(params: searchParams.RawSearchParams = { q: 'fixture' }) {
     '@/lib/communities': communities,
     '@/lib/hashtags': hashtags,
     '@/i18n/server': {
-      getT: () => Promise.resolve(t),
-      getFormatLocale: () => Promise.resolve('en'),
+      getT: () => Promise.resolve(local),
+      getFormatLocale: () => Promise.resolve(locale),
     },
     '../Avatar': { Avatar: () => null },
     './SearchBox': { SearchBox: () => null },
@@ -146,10 +167,20 @@ const emptyHits = { results: [], hasMore: false, degraded: false };
 function ordinarySearchResult(value: unknown = emptyHits) {
   vi.mocked(apiModule.api).mockResolvedValueOnce({ userId: owner }).mockResolvedValueOnce(value);
 }
+const metaRead = [
+  '/api/v1/meta/config',
+  { anonymous: true, cache: 'no-store', expectedStatus: 200, noRetry: true, rejectRedirect: true },
+] as const;
+function ordinaryPeopleSearchResult(value: unknown = emptyHits, config: unknown = {}) {
+  vi.mocked(apiModule.api)
+    .mockResolvedValueOnce({ userId: owner })
+    .mockResolvedValueOnce(config)
+    .mockResolvedValueOnce(value);
+}
 it.each(['people', 'creators'] as const)(
   'native %s verified/account-type filters keep q, origin and no cursor',
   async (tab) => {
-    ordinarySearchResult();
+    ordinaryPeopleSearchResult();
     const html = await render({
       q: 'fixture & query',
       tab,
@@ -161,6 +192,7 @@ it.each(['people', 'creators'] as const)(
     const route = tab === 'people' ? 'users' : 'creators';
     expect(vi.mocked(apiModule.api).mock.calls).toEqual([
       ['/api/v1/users/me', recent.ownSearchScope],
+      metaRead,
       [
         '/api/v1/search/' +
           route +
@@ -208,10 +240,11 @@ it.each(['people', 'creators'] as const)(
 it.each(['people', 'creators'] as const)(
   'default %s is native unrestricted kind/verified (not unverified-only)',
   async (tab) => {
-    ordinarySearchResult();
+    ordinaryPeopleSearchResult();
     const html = await render({ q: 'fixture', tab, verified: 'false', kind: '' });
     const route = tab === 'people' ? 'users' : 'creators';
-    expect(vi.mocked(apiModule.api).mock.calls[1]).toEqual([
+    expect(vi.mocked(apiModule.api).mock.calls[1]).toEqual(metaRead);
+    expect(vi.mocked(apiModule.api).mock.calls[2]).toEqual([
       '/api/v1/search/' + route + '?q=fixture&limit=25',
       recent.ownSearchScope,
     ]);
@@ -268,7 +301,7 @@ it('switching to a post/video/event/other tab never carries people filters into 
   }
 });
 it('native canonical people filter accepts current case-folded account kind and retains native bounded more hint', async () => {
-  ordinarySearchResult({
+  ordinaryPeopleSearchResult({
     ...emptyHits,
     hasMore: true,
     results: Array.from({ length: 25 }, (_, i) => ({
@@ -283,7 +316,8 @@ it('native canonical people filter accepts current case-folded account kind and 
     })),
   });
   const html = await render({ q: 'fixture', tab: 'creators', kind: ' CREATOR ' });
-  expect(vi.mocked(apiModule.api).mock.calls[1]).toEqual([
+  expect(vi.mocked(apiModule.api).mock.calls[1]).toEqual(metaRead);
+  expect(vi.mocked(apiModule.api).mock.calls[2]).toEqual([
     '/api/v1/search/creators?q=fixture&limit=25&kind=creator',
     recent.ownSearchScope,
   ]);
@@ -291,4 +325,417 @@ it('native canonical people filter accepts current case-folded account kind and 
   expect(html).toContain('Fixture creator 24');
   expect(html).toContain('data-fixture-result-count="25"');
   expect(html).not.toContain('>' + t('search.moreResults') + '</a>');
+});
+
+const snapshotHit = {
+  id: target,
+  type: 'USER',
+  handle: 'fixture_person',
+  title: 'Fixture Person',
+  verified: true,
+  popularity: 1,
+  matchedTerms: ['fixture'],
+  accountKind: 'CREATOR',
+};
+const optIn = { capabilities: { peopleSearchContinuation: true } };
+const snapshot = (results: unknown[], nextCursor: string | null, continuation: string) => ({
+  results,
+  nextCursor,
+  continuation,
+});
+const encodedHref = (params: Record<string, string>, origin?: 'onboarding-people') =>
+  searchOrigin.searchPath(new URLSearchParams(params), origin).replaceAll('&', '&amp;');
+
+it.each(['people', 'creators'] as const)(
+  'starts exact native %s snapshot only on explicit true and retains opaque next, origin and filters',
+  async (tab) => {
+    const token = 'opaque+/?future-token=';
+    ordinaryPeopleSearchResult(snapshot([snapshotHit], token, 'MORE'), optIn);
+    const html = await render({
+      q: 'fixture & query',
+      tab,
+      verified: 'true',
+      kind: 'creator',
+      from: 'onboarding-people',
+      cursor: 'legacy-other-position',
+    });
+    const path = tab === 'people' ? '/api/v1/search/users/page' : '/api/v1/search/creators/page';
+    expect(apiModule.api).toHaveBeenCalledTimes(3);
+    expect(vi.mocked(apiModule.api).mock.calls).toEqual([
+      ['/api/v1/users/me', recent.ownSearchScope],
+      metaRead,
+      [
+        `${path}?` +
+          new URLSearchParams({
+            q: 'fixture & query',
+            limit: '25',
+            verified: 'true',
+            kind: 'creator',
+          }).toString(),
+        recent.ownSearchScope,
+      ],
+    ]);
+    expect(html).toContain(snapshotHit.title);
+    expect(html).toContain('data-fixture-result-count="1"');
+    expect(html).toContain(
+      'href="' +
+        encodedHref(
+          { q: 'fixture & query', tab, verified: 'true', kind: 'creator', peopleCursor: token },
+          'onboarding-people',
+        ) +
+        '"',
+    );
+    const nextHref = encodedHref(
+      { q: 'fixture & query', tab, verified: 'true', kind: 'creator', peopleCursor: token },
+      'onboarding-people',
+    );
+    const exactAnchor = html
+      .match(/<a[^>]*>/g)
+      ?.find((tag) => tag.includes('href="' + nextHref + '"'));
+    expect(exactAnchor).toBeDefined();
+    expect(exactAnchor).not.toContain('data-fixture-next-link');
+    expect(html).not.toContain('legacy-other-position');
+    expect(html).not.toContain(t('search.moreExist'));
+  },
+);
+
+it.each([{}, { capabilities: {} }, { capabilities: { peopleSearchContinuation: false } }])(
+  'keeps legacy bounded results only on explicit absent/off capability %j',
+  async (config) => {
+    ordinaryPeopleSearchResult(
+      { ...emptyHits, hasMore: true, nextCursor: 'never-an-advanced-cursor' },
+      config,
+    );
+    const html = await render({ q: 'fixture', tab: 'people' });
+    expect(vi.mocked(apiModule.api).mock.calls).toEqual([
+      ['/api/v1/users/me', recent.ownSearchScope],
+      metaRead,
+      ['/api/v1/search/users?q=fixture&limit=25', recent.ownSearchScope],
+    ]);
+    expect(html).toContain(t('search.moreExist'));
+    expect(html).not.toContain('peopleCursor=');
+  },
+);
+
+it.each([
+  null,
+  [],
+  { capabilities: null },
+  { capabilities: [] },
+  { capabilities: 'invalid' },
+  { capabilities: { peopleSearchContinuation: null } },
+  { capabilities: { peopleSearchContinuation: 'true' } },
+  { capabilities: { peopleSearchContinuation: 1 } },
+])('fails closed on malformed capability without any result read %j', async (config) => {
+  vi.mocked(apiModule.api).mockResolvedValueOnce({ userId: owner }).mockResolvedValueOnce(config);
+  const html = await render({ q: 'fixture', tab: 'people' });
+  expect(vi.mocked(apiModule.api).mock.calls).toEqual([
+    ['/api/v1/users/me', recent.ownSearchScope],
+    metaRead,
+  ]);
+  expect(html).toContain(t('search.failed'));
+  expect(html).not.toContain(t('search.noResults', { query: 'fixture' }));
+  expect(html).not.toContain('data-fixture-result-count');
+});
+
+it('unavailable meta on first read never downgrades to legacy', async () => {
+  vi.mocked(apiModule.api)
+    .mockResolvedValueOnce({ userId: owner })
+    .mockRejectedValueOnce(new Error('Unavailable synthetic meta'));
+  const html = await render({ q: 'fixture', tab: 'creators' });
+  expect(vi.mocked(apiModule.api).mock.calls).toEqual([
+    ['/api/v1/users/me', recent.ownSearchScope],
+    metaRead,
+  ]);
+  expect(html).toContain(t('search.failed'));
+  expect(html).toContain(t('common.retry'));
+  expect(html).not.toContain(t('search.noResults', { query: 'fixture' }));
+});
+
+it.each(['en', 'hi'] as const)(
+  'empty current snapshot with MORE still offers exact continuation in %s, no new analytics or capability read',
+  async (locale) => {
+    const current = 'already-started+/?token';
+    const next = 'next+/?token';
+    vi.mocked(apiModule.api)
+      .mockResolvedValueOnce({ userId: owner })
+      .mockResolvedValueOnce(snapshot([], next, 'MORE'));
+    const html = await render(
+      {
+        q: 'fixture',
+        tab: 'creators',
+        kind: 'creator',
+        verified: 'true',
+        peopleCursor: current,
+        from: 'onboarding-people',
+      },
+      locale,
+    );
+    const local = createTranslator(locale, locale === 'en' ? en : hi, en);
+    expect(vi.mocked(apiModule.api).mock.calls).toEqual([
+      ['/api/v1/users/me', recent.ownSearchScope],
+      [
+        '/api/v1/search/creators/page?' +
+          new URLSearchParams({
+            q: 'fixture',
+            limit: '25',
+            verified: 'true',
+            kind: 'creator',
+            cursor: current,
+          }).toString(),
+        recent.ownSearchScope,
+      ],
+    ]);
+    expect(html).toContain(local('search.peoplePageEmpty'));
+    expect(html).toContain(
+      'href="' +
+        encodedHref(
+          { q: 'fixture', tab: 'creators', verified: 'true', kind: 'creator', peopleCursor: next },
+          'onboarding-people',
+        ) +
+        '"',
+    );
+    expect(html).toContain(
+      'href="' +
+        encodedHref(
+          { q: 'fixture', tab: 'creators', verified: 'true', kind: 'creator' },
+          'onboarding-people',
+        ) +
+        '"',
+    );
+    expect(html).not.toContain(local('search.noResults', { query: 'fixture' }));
+    expect(html).not.toContain(local('common.endOfList'));
+    expect(html).not.toContain('data-fixture-result-count');
+    expect(html).not.toContain('name="peopleCursor"');
+  },
+);
+
+it.each([{ results: [] }, { results: [snapshotHit] }])(
+  'retained limit is never a false empty or exhaustion: %j',
+  async ({ results }) => {
+    ordinaryPeopleSearchResult(snapshot(results, null, 'RETAINED_LIMIT'), optIn);
+    const html = await render({ q: 'fixture', tab: 'people' });
+    expect(html).toContain(t('search.peopleRetainedLimit'));
+    expect(html).not.toContain(t('search.noResults', { query: 'fixture' }));
+    expect(html).not.toContain(t('common.endOfList'));
+    expect(html).not.toContain('peopleCursor=');
+  },
+);
+
+it('genuine native exhausted empty first page keeps existing empty result copy', async () => {
+  ordinaryPeopleSearchResult(snapshot([], null, 'EXHAUSTED'), optIn);
+  const html = await render({ q: 'fixture', tab: 'people' });
+  expect(html).toContain(t('search.noResults', { query: 'fixture' }));
+  expect(html).not.toContain(t('search.peopleRetainedLimit'));
+  expect(html).not.toContain('peopleCursor=');
+});
+
+it.each([
+  { tab: 'posts', peopleCursor: 'current' },
+  { tab: 'people', peopleCursor: ' ' },
+  { tab: 'people', peopleCursor: 'current', cursor: 'other' },
+  { q: '', tab: 'creators', peopleCursor: 'current' },
+  { tab: 'people', peopleCursor: ['a', 'b'] },
+])('does not issue a read for invalid/repeated/mixed continuation %j', async (params) => {
+  const html = await render({ q: 'fixture', ...params });
+  expect(apiModule.api).not.toHaveBeenCalled();
+  expect(html).toContain('role="alert"');
+  expect(html).not.toContain('peopleCursor=');
+});
+
+it('native invalid cursor offers exact same-filter first-page restart only, no fallback', async () => {
+  const current = 'expired+/?token';
+  vi.mocked(apiModule.api)
+    .mockResolvedValueOnce({ userId: owner })
+    .mockRejectedValueOnce(
+      new apiModule.ApiError(
+        400,
+        { error: { code: 'INVALID_CURSOR', message: 'expired fixture' } },
+        'expired',
+      ),
+    );
+  const html = await render({
+    q: 'fixture',
+    tab: 'people',
+    kind: 'business',
+    verified: 'true',
+    peopleCursor: current,
+  });
+  expect(vi.mocked(apiModule.api).mock.calls).toEqual([
+    ['/api/v1/users/me', recent.ownSearchScope],
+    [
+      '/api/v1/search/users/page?' +
+        new URLSearchParams({
+          q: 'fixture',
+          limit: '25',
+          verified: 'true',
+          kind: 'business',
+          cursor: current,
+        }).toString(),
+      recent.ownSearchScope,
+    ],
+  ]);
+  expect(html).toContain(t('search.peopleCursorInvalid'));
+  expect(html).toContain(
+    'href="' +
+      encodedHref({ q: 'fixture', tab: 'people', verified: 'true', kind: 'business' }) +
+      '"',
+  );
+  expect(html).not.toContain(t('common.retry'));
+  expect(html).not.toContain('peopleCursor=');
+});
+
+it.each([429, 503])(
+  'native unavailable/cap %i keeps explicit same-cursor retry only, no fallback',
+  async (status) => {
+    const current = 'current+/?token';
+    vi.mocked(apiModule.api)
+      .mockResolvedValueOnce({ userId: owner })
+      .mockRejectedValueOnce(
+        new apiModule.ApiError(status, undefined, 'Synthetic current read unavailable'),
+      );
+    const html = await render({
+      q: 'fixture',
+      tab: 'creators',
+      verified: 'true',
+      peopleCursor: current,
+    });
+    expect(apiModule.api).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(apiModule.api).mock.calls[1]?.[0]).toBe(
+      '/api/v1/search/creators/page?' +
+        new URLSearchParams({
+          q: 'fixture',
+          limit: '25',
+          verified: 'true',
+          cursor: current,
+        }).toString(),
+    );
+    expect(html).toContain(t('common.retry'));
+    expect(html).toContain(
+      'href="' +
+        encodedHref({ q: 'fixture', tab: 'creators', verified: 'true', peopleCursor: current }) +
+        '"',
+    );
+    const retry = html.match(/<a[^>]*>/g)?.find((tag) =>
+      tag.includes(
+        'href="' +
+          encodedHref({
+            q: 'fixture',
+            tab: 'creators',
+            verified: 'true',
+            peopleCursor: current,
+          }) +
+          '"',
+      ),
+    );
+    expect(retry).toBeDefined();
+    expect(retry).not.toContain('data-fixture-next-link');
+    expect(html).not.toContain(t('search.noResults', { query: 'fixture' }));
+    expect(html).not.toContain('data-fixture-result-count');
+  },
+);
+
+it.each([
+  { results: [] },
+  snapshot([], null, 'MORE'),
+  snapshot([], 'next', 'EXHAUSTED'),
+  snapshot([], 'current', 'MORE'),
+  snapshot([snapshotHit, snapshotHit], null, 'EXHAUSTED'),
+  snapshot([{ ...snapshotHit, type: 'POST' }], null, 'EXHAUSTED'),
+  snapshot([{ ...snapshotHit, handle: null }], null, 'EXHAUSTED'),
+  snapshot([{ ...snapshotHit, handle: 'Invalid Handle' }], null, 'EXHAUSTED'),
+])(
+  'malformed exact native page stays unavailable with no rows or fabricated terminal %j',
+  async (result) => {
+    vi.mocked(apiModule.api).mockResolvedValueOnce({ userId: owner }).mockResolvedValueOnce(result);
+    const html = await render({ q: 'fixture', tab: 'people', peopleCursor: 'current' });
+    expect(apiModule.api).toHaveBeenCalledTimes(2);
+    expect(html).toContain(t('search.failed'));
+    expect(html).not.toContain(snapshotHit.title);
+    expect(html).not.toContain(t('search.noResults', { query: 'fixture' }));
+    expect(html).not.toContain(t('common.endOfList'));
+    expect(html).not.toContain('data-fixture-result-count');
+  },
+);
+
+it('exact true first-page native failure does not fall back to legacy and offers explicit first-page retry', async () => {
+  vi.mocked(apiModule.api)
+    .mockResolvedValueOnce({ userId: owner })
+    .mockResolvedValueOnce(optIn)
+    .mockRejectedValueOnce(
+      new apiModule.ApiError(503, undefined, 'Synthetic initial page unavailable'),
+    );
+  const html = await render({ q: 'fixture', tab: 'people', kind: 'business' });
+  expect(vi.mocked(apiModule.api).mock.calls).toEqual([
+    ['/api/v1/users/me', recent.ownSearchScope],
+    metaRead,
+    ['/api/v1/search/users/page?q=fixture&limit=25&kind=business', recent.ownSearchScope],
+  ]);
+  expect(html).toContain(t('common.retry'));
+  expect(html).toContain(
+    'href="' + encodedHref({ q: 'fixture', tab: 'people', kind: 'business' }) + '"',
+  );
+  expect(html).not.toContain(t('search.noResults', { query: 'fixture' }));
+});
+
+it('no current owner means no People capability, first-page query or established continuation read', async () => {
+  for (const params of [
+    { q: 'fixture', tab: 'people' },
+    { q: 'fixture', tab: 'creators', peopleCursor: 'current' },
+  ]) {
+    vi.resetAllMocks();
+    vi.mocked(apiModule.api).mockResolvedValueOnce({ userId: null });
+    const html = await render(params);
+    expect(apiModule.api).toHaveBeenCalledExactlyOnceWith(
+      '/api/v1/users/me',
+      recent.ownSearchScope,
+    );
+    expect(html).toContain(t('search.failed'));
+    expect(html).not.toContain('data-fixture-result-count');
+  }
+});
+
+it.each([
+  { params: { tab: 'people', verified: 'true' }, hit: { ...snapshotHit, verified: false } },
+  { params: { tab: 'people', kind: 'business' }, hit: snapshotHit },
+  {
+    params: { tab: 'creators', kind: 'creator' },
+    hit: { ...snapshotHit, accountKind: 'BUSINESS' },
+  },
+  { params: { tab: 'creators' }, hit: { ...snapshotHit, accountKind: null } },
+])(
+  'rejects entire mismatched exact filter-scoped native receipt, not postfiltering %j',
+  async ({ params, hit }) => {
+    const other = {
+      ...snapshotHit,
+      id: '33333333-3333-4333-8333-333333333333',
+      title: 'Otherwise legitimate row',
+      accountKind: params.kind === 'business' ? 'BUSINESS' : 'CREATOR',
+    };
+    ordinaryPeopleSearchResult(snapshot([other, hit], null, 'EXHAUSTED'), optIn);
+    const html = await render({ q: 'fixture', ...params });
+    expect(apiModule.api).toHaveBeenCalledTimes(3);
+    expect(html).toContain(t('search.failed'));
+    expect(html).not.toContain(other.title);
+    expect(html).not.toContain(snapshotHit.title);
+    expect(html).not.toContain('data-fixture-result-count');
+    expect(html).not.toContain(t('search.noResults', { query: 'fixture' }));
+  },
+);
+
+it('accepts native personal account only for unrestricted People and business for unrestricted Creators', async () => {
+  for (const [tab, accountKind] of [
+    ['people', null],
+    ['creators', 'BUSINESS'],
+  ] as const) {
+    vi.resetAllMocks();
+    ordinaryPeopleSearchResult(
+      snapshot([{ ...snapshotHit, accountKind }], null, 'EXHAUSTED'),
+      optIn,
+    );
+    const html = await render({ q: 'fixture', tab });
+    expect(html).toContain(snapshotHit.title);
+    expect(html).toContain('data-fixture-result-count="1"');
+    expect(html).not.toContain(t('search.failed'));
+  }
 });

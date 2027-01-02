@@ -2,6 +2,7 @@ const SEARCH_FIELDS = [
   'q',
   'tab',
   'cursor',
+  'peopleCursor',
   'since',
   'until',
   'media',
