@@ -322,3 +322,188 @@ it.each(['en', 'hi'] as const)(
       expect(all.some((n) => n.props.children === dict.communities[key])).toBe(true);
   },
 );
+
+it('offers a visible discovery category as a first-page link while retaining the own position', async () => {
+  const row = { id: 'public-community', category: 'Science & कला', visibility: 'PUBLIC' };
+  const f = fixture({ items: [row], nextCursor: 'discover-next' });
+  const all = nodes(
+    await f.page({
+      searchParams: Promise.resolve({ cursor: 'discover-current', mineCursor: 'mine-current' }),
+    }),
+  );
+  expect(
+    all.filter(
+      (n) =>
+        n.props.community === row &&
+        n.props.categoryHref ===
+          '/communities?category=' + encodeURIComponent(row.category) + '&mineCursor=mine-current',
+    ),
+  ).toHaveLength(1);
+});
+
+it('category navigation never decorates own/search cards or an active selected category', async () => {
+  const row = { ...ownCommunity, category: 'Science & art', visibility: 'PUBLIC' };
+  const filtered = fixture({ items: [row], nextCursor: 'next' }, minePage([row]));
+  const shown = nodes(
+    await filtered.page({
+      searchParams: Promise.resolve({ category: row.category, mineCursor: current }),
+    }),
+  );
+  expect(shown.filter((n) => n.props.community === row)).toHaveLength(2);
+  expect(shown.filter((n) => n.props.categoryHref)).toHaveLength(0);
+  expect(
+    shown.some(
+      (n) =>
+        n.props.children === 'communities.clearCategory' &&
+        n.props.href === '/communities?mineCursor=' + encodeURIComponent(current),
+    ),
+  ).toBe(true);
+  expect(filtered.read.mock.calls[0]).toEqual([
+    '/api/v1/communities?limit=20&category=Science+%26+art',
+  ]);
+  const search = fixture([row], minePage([row]));
+  const results = nodes(
+    await search.page({
+      searchParams: Promise.resolve({ q: 'science', category: row.category, mineCursor: current }),
+    }),
+  );
+  expect(results.filter((n) => n.props.categoryHref)).toHaveLength(0);
+  expect(search.read.mock.calls).toEqual([['/api/v1/communities/search?q=science&limit=25']]);
+});
+
+it.each([null, 'next'])(
+  'filtered empty is truthful and retains native continuation %s',
+  async (nextCursor) => {
+    const f = fixture({ items: [], nextCursor });
+    const all = nodes(
+      await f.page({ searchParams: Promise.resolve({ category: 'Science', mineCursor: current }) }),
+    );
+    expect(all.some((n) => n.props.children === 'communities.categoryPageEmpty')).toBe(true);
+    for (const key of ['communities.none', 'communities.beFirst', 'communities.createCommunity'])
+      expect(all.some((n) => n.props.children === key)).toBe(false);
+    expect(all.some((n) => n.props.children === 'communities.more')).toBe(nextCursor !== null);
+  },
+);
+
+it.each([400, 503])(
+  'category failure preserves same query or explicitly restarts only stale discovery cursor %s',
+  async (status) => {
+    const err = new ApiError(
+      status,
+      {
+        error: {
+          code: status === 400 ? 'INVALID_CURSOR' : 'DEPENDENCY_UNAVAILABLE',
+          message: 'fixture',
+        },
+      },
+      'fixture',
+    );
+    const f = fixture(err);
+    const all = nodes(
+      await f.page({
+        searchParams: Promise.resolve({
+          category: 'Science',
+          cursor: 'prior',
+          mineCursor: current,
+        }),
+      }),
+    );
+    const href =
+      '/communities?' +
+      (status === 400 ? '' : 'cursor=prior&') +
+      'category=Science&mineCursor=' +
+      encodeURIComponent(current);
+    expect(
+      all.some(
+        (n) =>
+          n.props.href === href &&
+          n.props.prefetch === false &&
+          n.props.children === (status === 400 ? 'communities.backToTop' : 'common.retry'),
+      ),
+    ).toBe(true);
+    expect(all.some((n) => n.props.children === 'communities.categoryCursorInvalid')).toBe(
+      status === 400,
+    );
+  },
+);
+
+it.each([{ bad: ['one', 'two'] }, { bad: '' }, { bad: '   ' }])(
+  'invalid category does not silently query unfiltered discovery %j',
+  async ({ bad }) => {
+    const f = fixture({ items: [], nextCursor: null }, minePage([ownCommunity], nextOwn));
+    const all = nodes(
+      await f.page({ searchParams: Promise.resolve({ category: bad, mineCursor: current }) }),
+    );
+    expect(f.read.mock.calls).toEqual([
+      [
+        '/api/v1/communities/mine?' +
+          new URLSearchParams({ limit: '20', cursor: current }).toString(),
+        exactRead,
+      ],
+    ]);
+    expect(all.some((n) => n.props.children === 'communities.invalidCategory')).toBe(true);
+    expect(
+      all.some(
+        (n) =>
+          n.props.href === '/communities?mineCursor=' + encodeURIComponent(current) &&
+          n.props.children === 'communities.clearCategory',
+      ),
+    ).toBe(true);
+    expect(all.some((n) => n.props.community === ownCommunity)).toBe(true);
+  },
+);
+
+it.each(['en', 'hi'] as const)(
+  'actual rendered card category anchor is accessible and ordinary card remains plain in %s',
+  async (locale) => {
+    type Card = typeof import('./CommunityCard').CommunityCard;
+    const output = ts.transpileModule(
+      readFileSync(new URL('./CommunityCard.tsx', import.meta.url), 'utf8'),
+      { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } },
+    ).outputText;
+    const dict = locale === 'en' ? en : hi;
+    const t = createTranslator(locale, dict);
+    const deps: Record<string, unknown> = {
+      'react/jsx-runtime': { Fragment, jsx, jsxs },
+      'next/link': { default: () => null },
+      '@/i18n/server': { getT: () => Promise.resolve(t) },
+      '@/lib/communities': {
+        roleLabel: () => undefined,
+        viewerStanding: () => undefined,
+        visibilityExplanation: () => '',
+        visibilityLabel: () => '',
+      },
+      '../Avatar': { Avatar: () => null },
+    };
+    const mod = {} as { CommunityCard: Card };
+    (
+      compileFunction(output, ['exports', 'require']) as (
+        m: typeof mod,
+        r: (path: string) => unknown,
+      ) => void
+    )(mod, (path) => {
+      if (!(path in deps)) throw Error('Unexpected card dependency');
+      return deps[path];
+    });
+    const community = {
+      ...ownCommunity,
+      category: 'Science & कला',
+      visibility: 'PUBLIC',
+      memberCount: 2,
+    } as Parameters<Card>[0]['community'];
+    const href = '/communities?category=' + encodeURIComponent(community.category!);
+    const linked = nodes(await mod.CommunityCard({ community, categoryHref: href }));
+    const plain = nodes(await mod.CommunityCard({ community }));
+    expect(
+      linked.filter(
+        (n) =>
+          n.type === 'a' &&
+          n.props.href === href &&
+          n.props['aria-label'] ===
+            t('communities.browseCategory', { category: 'Science & कला' }) &&
+          n.props.children === 'Science & कला',
+      ),
+    ).toHaveLength(1);
+    expect(plain.filter((n) => n.type === 'a' && n.props.href === href)).toHaveLength(0);
+  },
+);

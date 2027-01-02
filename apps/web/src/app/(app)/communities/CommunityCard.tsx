@@ -23,7 +23,13 @@ import { Avatar } from '../Avatar';
  * communities are invisible to non-members, restricted ones publish their shell and hide their contents. The
  * badge is short enough to scan and the tooltip carries the sentence that makes it accurate.
  */
-export async function CommunityCard({ community }: { community: CommunityView }) {
+export async function CommunityCard({
+  community,
+  categoryHref,
+}: {
+  community: CommunityView;
+  categoryHref?: string;
+}) {
   const t = await getT();
   const standing = viewerStanding(community);
   const role = roleLabel(community.viewerRole);
@@ -95,7 +101,17 @@ export async function CommunityCard({ community }: { community: CommunityView })
           {community.category ? (
             <>
               <span aria-hidden="true"> · </span>
-              {community.category}
+              {categoryHref ? (
+                <a
+                  href={categoryHref}
+                  aria-label={t('communities.browseCategory', { category: community.category })}
+                  className="nx-focusable inline-flex min-h-tap items-center rounded-sm text-accent-text underline"
+                >
+                  {community.category}
+                </a>
+              ) : (
+                community.category
+              )}
             </>
           ) : null}
         </p>

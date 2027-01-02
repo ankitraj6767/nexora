@@ -41,10 +41,16 @@ type MinePosition = string | string[] | undefined;
 function opaqueMineCursor(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
 }
-function directoryHref(cursor?: string, category?: string, mineCursor?: MinePosition): string {
+function directoryHref(
+  cursor?: string,
+  category?: string | string[],
+  mineCursor?: MinePosition,
+): string {
   const parts: string[] = [];
   if (cursor) parts.push(`cursor=${encodeURIComponent(cursor)}`);
-  if (category) parts.push(`category=${encodeURIComponent(category)}`);
+  if (category !== undefined)
+    for (const value of Array.isArray(category) ? category : [category])
+      parts.push(`category=${encodeURIComponent(value)}`);
   if (mineCursor !== undefined) {
     for (const value of Array.isArray(mineCursor) ? mineCursor : [mineCursor])
       parts.push(`mineCursor=${encodeURIComponent(value)}`);
@@ -101,11 +107,16 @@ export default async function CommunitiesPage({
   searchParams: Promise<{
     q?: string;
     cursor?: string;
-    category?: string;
+    category?: string | string[];
     mineCursor?: string | string[];
   }>;
 }) {
-  const { q, cursor, category, mineCursor } = await searchParams;
+  const { q, cursor, category: requestedCategory, mineCursor } = await searchParams;
+  const category =
+    typeof requestedCategory === 'string' && requestedCategory.trim()
+      ? requestedCategory
+      : undefined;
+  const invalidCategory = requestedCategory !== undefined && category === undefined;
   const query = (q ?? '').trim();
   const t = await getT();
 
@@ -171,16 +182,23 @@ export default async function CommunitiesPage({
   }
 
   const [discover, mine, invites] = await Promise.all([
-    api<Page<CommunityView>>(`/api/v1/communities?${discoverQuery}`).then(
-      (page) => ({ ok: true as const, page }),
-      (error: unknown) => ({ ok: false as const, error }),
-    ),
+    invalidCategory
+      ? Promise.resolve({ ok: false as const, error: null })
+      : api<Page<CommunityView>>(`/api/v1/communities?${discoverQuery}`).then(
+          (page) => ({ ok: true as const, page }),
+          (error: unknown) => ({ ok: false as const, error }),
+        ),
     // "Mine" and the invitation count are both allowed to fail alone: neither is the page, and a broken badge
     // must not take down discovery.
     loadMine(mineCursor),
     readCommunityInviteCount(),
   ]);
 
+  const invalidDiscoveryCursor =
+    !discover.ok &&
+    discover.error instanceof ApiError &&
+    discover.error.status === 400 &&
+    discover.error.code === 'INVALID_CURSOR';
   return (
     <section aria-labelledby="communities-heading" className="space-y-24">
       <Header />
@@ -209,7 +227,7 @@ export default async function CommunitiesPage({
               <a
                 href={directoryHref(
                   cursor,
-                  category,
+                  requestedCategory,
                   mine.kind === 'invalid' ? undefined : mineCursor,
                 )}
                 className="nx-btn-secondary mt-8"
@@ -243,13 +261,13 @@ export default async function CommunitiesPage({
                 className="flex flex-wrap justify-center gap-8"
               >
                 {mineCursor !== undefined ? (
-                  <a href={directoryHref(cursor, category)} className="nx-btn-secondary">
+                  <a href={directoryHref(cursor, requestedCategory)} className="nx-btn-secondary">
                     {t('communities.mineLatest')}
                   </a>
                 ) : null}
                 {mine.page.nextCursor ? (
                   <a
-                    href={directoryHref(cursor, category, mine.page.nextCursor)}
+                    href={directoryHref(cursor, requestedCategory, mine.page.nextCursor)}
                     className="nx-btn-secondary"
                   >
                     {t('communities.mineMore')}
@@ -268,25 +286,50 @@ export default async function CommunitiesPage({
           {category ? t('communities.inCategory', { category }) : t('communities.discover')}
         </h2>
 
-        {!discover.ok ? (
+        {category || invalidCategory ? (
+          <a href={directoryHref(undefined, undefined, mineCursor)} className="nx-btn-secondary">
+            {t('communities.clearCategory')}
+          </a>
+        ) : null}
+        {invalidCategory ? (
+          <p role="alert" className="nx-card p-16 text-sm text-text">
+            {t('communities.invalidCategory')}
+          </p>
+        ) : !discover.ok ? (
           <div role="alert" className="nx-card p-24 text-center">
-            <p className="text-sm text-text">{t('communities.loadError')}</p>
+            <p className="text-sm text-text">
+              {t(
+                category && invalidDiscoveryCursor
+                  ? 'communities.categoryCursorInvalid'
+                  : 'communities.loadError',
+              )}
+            </p>
             <Link
-              href={directoryHref(undefined, category, mineCursor)}
+              href={directoryHref(
+                category && !invalidDiscoveryCursor ? cursor : undefined,
+                category,
+                mineCursor,
+              )}
               prefetch={false}
               className="nx-btn-secondary mt-16"
             >
-              {t('common.retry')}
+              {t(category && invalidDiscoveryCursor ? 'communities.backToTop' : 'common.retry')}
             </Link>
           </div>
         ) : discover.page.items.length === 0 && !discover.page.nextCursor ? (
           <div className="nx-card p-24 text-center">
             <p className="text-sm font-medium text-text">
-              {cursor ? t('communities.noMore') : t('communities.none')}
+              {category
+                ? t('communities.categoryPageEmpty')
+                : cursor
+                  ? t('communities.noMore')
+                  : t('communities.none')}
             </p>
-            <p className="mt-4 text-xs text-text-muted">
-              {cursor ? t('communities.endReached') : t('communities.beFirst')}
-            </p>
+            {!category ? (
+              <p className="mt-4 text-xs text-text-muted">
+                {cursor ? t('communities.endReached') : t('communities.beFirst')}
+              </p>
+            ) : null}
             {cursor ? (
               <Link
                 href={directoryHref(undefined, category, mineCursor)}
@@ -295,11 +338,11 @@ export default async function CommunitiesPage({
               >
                 {t('communities.backToTop')}
               </Link>
-            ) : (
+            ) : !category ? (
               <Link href="/communities/new" className="nx-btn-primary mt-16">
                 {t('communities.createCommunity')}
               </Link>
-            )}
+            ) : null}
           </div>
         ) : (
           <>
@@ -307,10 +350,24 @@ export default async function CommunitiesPage({
               <ul className="nx-card divide-y divide-border">
                 {discover.page.items.map((community) => (
                   <li key={community.id}>
-                    <CommunityCard community={community} />
+                    <CommunityCard
+                      community={community}
+                      categoryHref={
+                        !category &&
+                        typeof community.category === 'string' &&
+                        community.category.trim() &&
+                        (community.visibility === 'PUBLIC' || community.visibility === 'RESTRICTED')
+                          ? directoryHref(undefined, community.category, mineCursor)
+                          : undefined
+                      }
+                    />
                   </li>
                 ))}
               </ul>
+            ) : category ? (
+              <p className="nx-card p-16 text-sm text-text-muted">
+                {t('communities.categoryPageEmpty')}
+              </p>
             ) : null}
 
             {/*

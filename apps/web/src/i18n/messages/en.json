@@ -2756,6 +2756,11 @@
     "send": "Send appeal"
   },
   "communities": {
+    "categoryCursorInvalid": "This page in the selected category is no longer valid. Open the first page in the category.",
+    "browseCategory": "Browse communities in {category}",
+    "clearCategory": "Clear category filter",
+    "invalidCategory": "This category filter is invalid. Clear it to browse all categories.",
+    "categoryPageEmpty": "No communities in this category are shown on this page.",
     "mineCursorInvalid": "This page of your communities is no longer valid. Open the latest page.",
     "mineDenied": "Your communities are unavailable.",
     "minePageEmpty": "No joined communities are shown on this page.",
