@@ -189,6 +189,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
             route: '/settings/privacy',
           ),
           _Row(
+            icon: Icons.comment_outlined,
+            label: l10n.commentControlsTitle,
+            subtitle: l10n.commentControlsSubtitle,
+            route: '/settings/comment-controls',
+          ),
+          _Row(
             icon: Icons.security,
             label: l10n.settingsSecurity,
             subtitle: l10n.settingsHubSecuritySubtitle,

@@ -73,6 +73,7 @@ import 'features/settings/muted_words_screen.dart';
 import 'features/settings/own_list_screen.dart';
 import 'features/settings/notification_settings_screen.dart';
 import 'features/settings/privacy_settings_screen.dart';
+import 'features/settings/comment_controls_screen.dart';
 import 'features/settings/security_screen.dart';
 import 'features/settings/sessions_screen.dart';
 import 'features/settings/standing_screen.dart';
@@ -584,6 +585,10 @@ GoRouter buildRouter(Services services) {
           GoRoute(
             path: 'privacy',
             builder: (context, state) => const PrivacySettingsScreen(),
+          ),
+          GoRoute(
+            path: 'comment-controls',
+            builder: (context, state) => const CommentControlsScreen(),
           ),
           GoRoute(
             path: 'security',

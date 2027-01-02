@@ -1,6 +1,7 @@
 import '../core/api_client.dart';
 import '../core/api_exception.dart';
 import '../models/comment.dart';
+import '../models/comment_controls.dart';
 import '../models/app_config.dart';
 import '../models/cursor_page.dart';
 
@@ -527,6 +528,42 @@ class CommentService {
     status: 409,
     code: 'COMMENT_MODERATION_UNCONFIRMED',
     message: 'Could not confirm the comment moderation action.',
+  );
+
+  /// Whole current own native receipt. No refresh or replay on this lane.
+  Future<CommentControls> controlsExact() async {
+    var complete = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/comments/controls',
+      fresh: true,
+      onHeaders: (headers) => complete = _freshWholeJson(headers),
+    );
+    final receipt = complete ? CommentControls.checked(raw) : null;
+    if (receipt == null) throw _controlsUnconfirmed();
+    return receipt;
+  }
+
+  Future<CommentControls> updateControlsExact(
+    Map<String, Object> changes,
+  ) async {
+    if (!CommentControls.validPatch(changes)) {
+      throw _controlsUnconfirmed();
+    }
+    var complete = false;
+    final raw = await _api.patchExactSession(
+      '/api/v1/comments/controls',
+      body: changes,
+      onHeaders: (headers) => complete = _freshWholeJson(headers),
+    );
+    final receipt = complete ? CommentControls.checked(raw) : null;
+    if (receipt == null) throw _controlsUnconfirmed();
+    return receipt;
+  }
+
+  static ApiException _controlsUnconfirmed() => ApiException(
+    status: 409,
+    code: 'COMMENT_CONTROLS_UNCONFIRMED',
+    message: 'Current comment controls could not be confirmed.',
   );
 
   /// The caller's own comment controls, e.g. which words are filtered.
