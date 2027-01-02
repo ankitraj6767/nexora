@@ -7,6 +7,7 @@ import ts from 'typescript';
 import { expect, it } from 'vitest';
 import { ApiError } from '@/lib/api';
 import * as format from '@/lib/format';
+import * as engagementReceipt from '@/lib/engagement-receipt';
 import { ownAuthorId } from '../post-receipt';
 import * as receipt from './archive-receipt';
 import { checkedPublishablePages } from '../publishable-pages';
@@ -142,6 +143,7 @@ it('offers the existing Content screen an explicit private archive link without 
       '@/components/ui': ui,
       '@/components/EngagementPanel': { EngagementPanel: () => null },
       '@/lib/engagement-receipt': {
+        ...engagementReceipt,
         readEngagementSeries: () => Promise.resolve({ status: 'denied' }),
       },
       './own-post-list': { readOwnContent: () => Promise.resolve({ status: 'ready', rows: [] }) },
@@ -167,7 +169,7 @@ it('offers the existing Content screen an explicit private archive link without 
       './PostRow': { CreatorPostRow: () => null },
     },
   );
-  const html = renderToStaticMarkup(await Route());
+  const html = renderToStaticMarkup(await Route({ searchParams: Promise.resolve({}) }));
   expect(html).toContain('<h1 class="text-2xl">Content</h1>');
   expect(links).toContainEqual(
     expect.objectContaining({ href: archive, prefetch: false, children: 'Archived posts' }),
@@ -327,7 +329,10 @@ it.each([
         '@/components/EngagementPanel': {
           EngagementPanel: () => createElement('p', null, 'Verified details chart'),
         },
-        '@/lib/engagement-receipt': { readEngagementSeries: () => Promise.resolve(engagement) },
+        '@/lib/engagement-receipt': {
+          ...engagementReceipt,
+          readEngagementSeries: () => Promise.resolve(engagement),
+        },
         './own-post-list': { readOwnContent: () => Promise.resolve({ status: 'ready', rows: [] }) },
         './post-receipt': { ownAuthorId },
         './publishable-pages': { readPublishablePages: publishableFixture },
@@ -344,7 +349,7 @@ it.each([
         './PostRow': { CreatorPostRow: () => null },
       },
     );
-    const html = renderToStaticMarkup(await Route());
+    const html = renderToStaticMarkup(await Route({ searchParams: Promise.resolve({}) }));
     expect(html).toContain('Archived posts');
     if (engagement.status === 'ready') expect(html).toContain('Verified details chart');
     else {

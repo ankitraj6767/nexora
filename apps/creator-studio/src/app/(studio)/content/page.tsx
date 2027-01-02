@@ -9,7 +9,12 @@ import { ownAuthorId } from './post-receipt';
 import { CreatorPostRow } from './PostRow';
 import { relativeTime } from '@/lib/format';
 import { EngagementPanel } from '@/components/EngagementPanel';
-import { readEngagementSeries } from '@/lib/engagement-receipt';
+import {
+  ENGAGEMENT_WINDOW,
+  ENGAGEMENT_WINDOWS,
+  readEngagementSeries,
+  selectedEngagementWindow,
+} from '@/lib/engagement-receipt';
 import type { MetaConfig, OwnProfileView } from '@/lib/types';
 
 export const metadata: Metadata = { title: 'Content' };
@@ -22,7 +27,12 @@ export const metadata: Metadata = { title: 'Content' };
  * community's approval are shown in their own section so an author can tell "under review" from "lost",
  * which is the honest distinction the API's `pendingApproval` flag exists to draw.
  */
-export default async function ContentPage() {
+export default async function ContentPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ days?: string | string[] }>;
+}) {
+  const days = selectedEngagementWindow((await searchParams).days);
   // The composer needs the server's real character limit to count against.
   const config = await api<MetaConfig>('/api/v1/meta/config', { anonymous: true });
 
@@ -48,8 +58,8 @@ export default async function ContentPage() {
   const canSchedule = me.canSchedulePosts === true;
 
   // Daily engagement across these posts, counted on the day it happened. Absent (403) for a personal account.
-  const engagement = await readEngagementSeries();
-  const engagementSeries = engagement.status === 'ready' ? engagement.series : null;
+  const engagement = days === null ? null : await readEngagementSeries(days);
+  const engagementSeries = engagement?.status === 'ready' ? engagement.series : null;
 
   return (
     <>
@@ -114,9 +124,37 @@ export default async function ContentPage() {
         </section>
       ) : null}
 
-      {engagementSeries ? (
+      {engagement?.status !== 'denied' ? (
+        <form action="/content" method="get" className="mb-12 flex flex-wrap items-end gap-8">
+          <label className="flex flex-col gap-4 text-sm">
+            Daily engagement period (UTC)
+            <select
+              name="days"
+              defaultValue={String(days ?? ENGAGEMENT_WINDOW)}
+              className="nx-input"
+            >
+              {ENGAGEMENT_WINDOWS.map((window) => (
+                <option key={window} value={window}>
+                  Last {window} days
+                </option>
+              ))}
+            </select>
+          </label>
+          <button type="submit" className="nx-btn-secondary">
+            Apply period
+          </button>
+        </form>
+      ) : null}
+      {days === null ? (
+        <div className="mb-24">
+          <ErrorNote message="Choose a supported daily engagement period." />
+          <Link href="/content" prefetch={false} className="nx-btn-secondary">
+            Return to last 30 days
+          </Link>
+        </div>
+      ) : engagementSeries ? (
         <EngagementPanel series={engagementSeries} compact />
-      ) : engagement.status === 'unavailable' ? (
+      ) : engagement?.status === 'unavailable' ? (
         <ErrorNote message="Daily engagement could not be confirmed right now." />
       ) : (
         <p className="mb-24 text-sm text-text-muted">
