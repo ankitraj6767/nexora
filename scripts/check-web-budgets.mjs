@@ -66,7 +66,10 @@ function readJson(path) {
 
 /** Every layout key that wraps a page key: "/(auth)/login/page" → "/layout", "/(auth)/layout", … */
 export function layoutsFor(pageKey) {
-  const segments = pageKey.replace(/\/page$/, '').split('/').filter(Boolean);
+  const segments = pageKey
+    .replace(/\/page$/, '')
+    .split('/')
+    .filter(Boolean);
   const layouts = ['/layout'];
   for (let i = 1; i <= segments.length; i += 1) {
     layouts.push(`/${segments.slice(0, i).join('/')}/layout`);
@@ -119,7 +122,8 @@ export function measure(nextDir) {
     if (!pageKey.endsWith('/page')) continue;
     // Next emits bootstrap scripts from the build manifest independently of route/layout entries.
     // A route-specific bootstrap list replaces the default list (as in getRequiredScripts).
-    const bootstrap = buildManifest.rootMainFilesTree?.[pageKey] ?? buildManifest.rootMainFiles ?? [];
+    const bootstrap =
+      buildManifest.rootMainFilesTree?.[pageKey] ?? buildManifest.rootMainFiles ?? [];
     const files = new Set(bootstrap.filter((f) => f.endsWith('.js')));
     for (const key of [...layoutsFor(pageKey), pageKey]) {
       for (const f of pages[key] ?? []) if (f.endsWith('.js')) files.add(f);
@@ -136,6 +140,27 @@ export function measure(nextDir) {
 // ------------------------------------------------------------------------------------------ checking
 
 const kb = (bytes) => Math.round((bytes / 1024) * 10) / 10;
+
+/** A production CLI app budget must explicitly define every ceiling. */
+function validateBudget(app, budget) {
+  const validLimit = (value) => typeof value === 'number' && Number.isFinite(value) && value > 0;
+  if (!budget || typeof budget !== 'object' || Array.isArray(budget)) {
+    throw new InputError(`invalid budget for ${app}`);
+  }
+  for (const key of ['maxSharedJsKb', 'maxTotalCssKb', 'maxRouteFirstLoadJsKb']) {
+    if (!validLimit(budget[key]))
+      throw new InputError(`${app}.${key} must be a finite positive number`);
+  }
+  if (budget.routes !== undefined) {
+    if (!budget.routes || typeof budget.routes !== 'object' || Array.isArray(budget.routes)) {
+      throw new InputError(`${app}.routes must be an object`);
+    }
+    for (const [route, limit] of Object.entries(budget.routes)) {
+      if (!validLimit(limit))
+        throw new InputError(`${app}.routes[${route}] must be a finite positive number`);
+    }
+  }
+}
 
 /** Compares one app's measurements with its budget. Returns rows and the list of breaches. */
 export function check(measured, budget) {
@@ -166,7 +191,9 @@ function report(app, rows) {
   const lines = [`\n${app}`];
   for (const r of rows) {
     const limit = r.limitKb === undefined ? '—' : `${r.limitKb} kB`;
-    lines.push(`  ${r.ok ? '✓' : '✗'} ${r.subject.padEnd(48)} ${String(r.kb).padStart(8)} kB  / ${limit}`);
+    lines.push(
+      `  ${r.ok ? '✓' : '✗'} ${r.subject.padEnd(48)} ${String(r.kb).padStart(8)} kB  / ${limit}`,
+    );
   }
   console.log(lines.join('\n'));
 
@@ -176,7 +203,9 @@ function report(app, rows) {
       '',
       '| | Subject | gzip kB | Budget kB |',
       '|---|---|---:|---:|',
-      ...rows.map((r) => `| ${r.ok ? '✅' : '❌'} | \`${r.subject}\` | ${r.kb} | ${r.limitKb ?? '—'} |`),
+      ...rows.map(
+        (r) => `| ${r.ok ? '✅' : '❌'} | \`${r.subject}\` | ${r.kb} | ${r.limitKb ?? '—'} |`,
+      ),
       '',
     ];
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${md.join('\n')}\n`);
@@ -230,7 +259,9 @@ function selfTest() {
       JSON.stringify({
         polyfillFiles: [],
         rootMainFiles: [...root, 'static/chunks/root-only-bootstrap.js'],
-        rootMainFilesTree: { '/feed/page': [root[0], 'static/chunks/feed-only-bootstrap.js'] },
+        rootMainFilesTree: {
+          '/feed/page': [root[0], 'static/chunks/feed-only-bootstrap.js'],
+        },
         pages: { '/_app': [] },
       }),
     );
@@ -262,19 +293,63 @@ function selfTest() {
     expect(
       '/login = shared + root layout + group layout + page, each counted once',
       login?.js ===
-        shared + layout + g('static/chunks/app/(auth)/layout-ddd.js') + g('static/chunks/app/(auth)/login/page-eee.js'),
+        shared +
+          layout +
+          g('static/chunks/app/(auth)/layout-ddd.js') +
+          g('static/chunks/app/(auth)/login/page-eee.js'),
     );
     const feed = m.routes.find((r) => r.route === '/feed');
     expect(
       '/feed uses its specific bootstrap, not the default-only chunk or the (auth) layout',
-      feed?.js === bundledRoot + layout + g('static/chunks/app/feed/page-fff.js') +
-        g('static/chunks/feed-only-bootstrap.js'),
+      feed?.js ===
+        bundledRoot +
+          layout +
+          g('static/chunks/app/feed/page-fff.js') +
+          g('static/chunks/feed-only-bootstrap.js'),
     );
 
-    const generous = check(m, { maxSharedJsKb: 1000, maxTotalCssKb: 1000, maxRouteFirstLoadJsKb: 1000 });
+    const validBudget = {
+      maxSharedJsKb: 1000,
+      maxTotalCssKb: 1000,
+      maxRouteFirstLoadJsKb: 1000,
+    };
+    validateBudget('fixture', validBudget);
+    validateBudget('fixture', { ...validBudget, routes: { '/feed': 1 } });
+    const rejectsBudget = (budget) => {
+      try {
+        validateBudget('fixture', budget);
+        return false;
+      } catch (error) {
+        return error instanceof InputError;
+      }
+    };
+    for (const key of Object.keys(validBudget)) {
+      for (const value of [undefined, null, '1000', 0, -1, Infinity, NaN]) {
+        expect(
+          `invalid ${key}: ${String(value)} is rejected`,
+          rejectsBudget({ ...validBudget, [key]: value }),
+        );
+      }
+    }
+    expect('empty app budget is rejected', rejectsBudget({}));
+    expect(
+      'malformed overrides are rejected',
+      [null, [], 'none'].every((routes) => rejectsBudget({ ...validBudget, routes })),
+    );
+    expect(
+      'invalid route override is rejected',
+      [null, '1', 0, -1, Infinity, NaN].every((limit) =>
+        rejectsBudget({ ...validBudget, routes: { '/feed': limit } }),
+      ),
+    );
+
+    const generous = check(m, validBudget);
     expect('a generous budget passes', generous.breaches.length === 0);
 
-    const tight = check(m, { maxRouteFirstLoadJsKb: 1000, routes: { '/feed': kb(feed.js) - 1 } });
+    const tight = check(m, {
+      maxRouteFirstLoadJsKb: 1000,
+      routes: { '/feed': kb(feed.js) - 1 },
+    });
     expect(
       'a per-route override below the measured size fails, naming the route',
       tight.breaches.length === 1 && tight.breaches[0].startsWith('/feed first-load JS'),
@@ -282,10 +357,16 @@ function selfTest() {
 
     const boundary = (bytes) => check({ shared: bytes, css: 0, routes: [] }, { maxSharedJsKb: 1 });
     expect('the exact byte limit passes', boundary(1024).breaches.length === 0);
-    expect('one byte above the limit fails even if display rounds down', boundary(1025).breaches.length === 1);
+    expect(
+      'one byte above the limit fails even if display rounds down',
+      boundary(1025).breaches.length === 1,
+    );
 
     const stale = check(m, { routes: { '/gone': 100 } });
-    expect('an override for a route that no longer exists fails', stale.breaches.some((b) => b.includes('/gone')));
+    expect(
+      'an override for a route that no longer exists fails',
+      stale.breaches.some((b) => b.includes('/gone')),
+    );
 
     let missing = false;
     try {
@@ -308,7 +389,12 @@ function selfTest() {
 // ------------------------------------------------------------------------------------------ main
 
 function parseArgs(argv) {
-  const args = { budgets: DEFAULT_BUDGETS, app: undefined, dir: undefined, selfTest: false };
+  const args = {
+    budgets: DEFAULT_BUDGETS,
+    app: undefined,
+    dir: undefined,
+    selfTest: false,
+  };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--self-test') args.selfTest = true;
@@ -336,6 +422,7 @@ function main() {
   for (const app of apps) {
     const budget = config.apps?.[app];
     if (!budget) throw new InputError(`${args.budgets} has no budget for ${app}`);
+    validateBudget(app, budget);
     const dir = args.dir ?? join(REPO_ROOT, 'apps', app, '.next');
     const { rows, breaches: appBreaches } = check(measure(dir), budget);
     report(app, rows);
@@ -348,7 +435,9 @@ function main() {
       console.error(`  ${b}`);
       if (process.env.GITHUB_ACTIONS) console.log(`::error title=web budget::${b}`);
     }
-    console.error('\nShrink the route, or raise its budget in scripts/web-budgets.json with a reason.');
+    console.error(
+      '\nShrink the route, or raise its budget in scripts/web-budgets.json with a reason.',
+    );
     process.exit(1);
   }
   console.log('\nevery route is within budget');
