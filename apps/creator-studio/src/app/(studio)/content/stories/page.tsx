@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import Link from 'next/link';
 import { AccessNotice, EmptyState, ErrorNote, PageHeader } from '@/components/ui';
 import { exactCount } from '@/lib/format';
 import { readOwnStoryHistory, storyLifeState, type StoryHistoryRow } from './story-history-read';
@@ -88,11 +89,18 @@ export default async function StoryHistoryPage({
         title="Story history"
         description="Your own current, expired and archived stories, newest first. This read-only history does not play or change stories."
         action={
-          <form action="/content" method="get">
-            <button type="submit" className="nx-btn-secondary">
-              Back to content
-            </button>
-          </form>
+          <div className="flex flex-wrap gap-8">
+            {result.status === 'ready' ? (
+              <Link href="/content/stories/new" prefetch={false} className="nx-btn-primary">
+                Create text story
+              </Link>
+            ) : null}
+            <form action="/content" method="get">
+              <button type="submit" className="nx-btn-secondary">
+                Back to content
+              </button>
+            </form>
+          </div>
         }
       />
       {result.status === 'invalid' ? (

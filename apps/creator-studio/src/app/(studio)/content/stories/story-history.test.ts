@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { compileFunction } from 'node:vm';
+import type { ReactNode } from 'react';
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
@@ -102,6 +103,17 @@ const { default: Route } = component<typeof import('./page')>(
     '@/components/ui': ui,
     '@/lib/format': format,
     './story-history-read': history,
+    'next/link': {
+      default: ({
+        href,
+        children,
+        prefetch,
+      }: {
+        href: string;
+        children: ReactNode;
+        prefetch?: boolean;
+      }) => jsx('a', { href, children, 'data-prefetch': String(prefetch) }),
+    },
   },
 );
 async function render(cursor?: string | string[]) {
@@ -276,4 +288,11 @@ it('retains exact equal-time UUID tie and native strict expiry boundary without 
   );
   expect(history.storyLifeState(row, now + 1)).toBe('Expired');
   expect(JSON.stringify(result)).not.toContain('fixture.invalid');
+});
+it('offers explicit text story creation only after current own history receipt', async () => {
+  response(page([]));
+  const html = await render();
+  expect(html).toContain('Create text story');
+  expect(html).toContain('href="/content/stories/new" data-prefetch="false"');
+  expect(api).toHaveBeenCalledTimes(3);
 });
