@@ -2589,5 +2589,12 @@
   "searchPeopleRestart": "खोज फिर शुरू करें",
   "searchPeopleRestartRequired": "खोज का यह परिणाम सत्र अब वर्तमान नहीं है। नए परिणाम पाने के लिए खोज फिर शुरू करें।",
   "searchPeopleRetainedLimit": "खोज का यह परिणाम सत्र अपनी सीमा तक पहुँच गया है। अधिक परिणामों के लिए खोज को और सटीक करें।",
-  "searchPeopleExhausted": "इस खोज सत्र में और परिणाम नहीं हैं।"
+  "searchPeopleExhausted": "इस खोज सत्र में और परिणाम नहीं हैं।",
+  "messageRequestsBulkSelect": "अनुरोध चुनें",
+  "messageRequestsBulkSelected": "चुने गए अनुरोध: {count}",
+  "messageRequestsBulkDecline": "चुने गए अनुरोध अस्वीकार करें",
+  "messageRequestsBulkConfirmTitle": "चुने गए अनुरोध अस्वीकार करें?",
+  "messageRequestsBulkConfirmBody": "चुने गए अनुरोध: {count}। अस्वीकार किए गए अनुरोध फिर नहीं दिखेंगे और भेजने वालों को बताया नहीं जाएगा। यह वापस नहीं किया जा सकता। अनुरोध एक-एक करके अस्वीकार होंगे; किसी परिणाम की पुष्टि न होने पर हम रुक जाएंगे।",
+  "messageRequestsBulkResult": "अस्वीकार की पुष्टि: {confirmed}। अपुष्ट: {unknown}। अस्वीकार का प्रयास नहीं हुआ: {unsent}।",
+  "messageRequestsBulkReviewRow": "अस्वीकार करने का प्रयास किया गया। समीक्षा के लिए सूची रीफ़्रेश करें; यह कार्रवाई यहाँ दोबारा नहीं भेजी जाएगी।"
 }

@@ -4692,5 +4692,15 @@
   "searchPeopleRestart": "Restart search",
   "searchPeopleRestartRequired": "This search window is no longer current. Restart to load fresh results.",
   "searchPeopleRetainedLimit": "This search window reached its limit. Refine your search for more results.",
-  "searchPeopleExhausted": "No more results in this search window."
+  "searchPeopleExhausted": "No more results in this search window.",
+  "messageRequestsBulkSelect": "Select requests",
+  "messageRequestsBulkSelected": "Selected requests: {count}",
+  "@messageRequestsBulkSelected": {"placeholders": {"count": {"type": "int"}}},
+  "messageRequestsBulkDecline": "Decline selected",
+  "messageRequestsBulkConfirmTitle": "Decline selected requests?",
+  "messageRequestsBulkConfirmBody": "Selected requests: {count}. You won’t see declined requests again, and the senders won’t be told. This can’t be undone. Requests are declined one at a time; we stop if an outcome cannot be confirmed.",
+  "@messageRequestsBulkConfirmBody": {"placeholders": {"count": {"type": "int"}}},
+  "messageRequestsBulkResult": "Confirmed declined: {confirmed}. Unconfirmed: {unknown}. Declines not attempted: {unsent}.",
+  "@messageRequestsBulkResult": {"placeholders": {"confirmed": {"type": "int"}, "unknown": {"type": "int"}, "unsent": {"type": "int"}}},
+  "messageRequestsBulkReviewRow": "Decline attempted. Refresh the list to review; this action won’t be sent again here."
 }

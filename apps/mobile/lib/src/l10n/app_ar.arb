@@ -2588,5 +2588,12 @@
   "searchPeopleRestart": "إعادة بدء البحث",
   "searchPeopleRestartRequired": "لم تعد نافذة البحث هذه حديثة. أعد بدء البحث لتحميل نتائج جديدة.",
   "searchPeopleRetainedLimit": "بلغت نافذة البحث هذه حدها. ضيّق البحث للحصول على نتائج أخرى.",
-  "searchPeopleExhausted": "لا توجد نتائج أخرى في نافذة البحث هذه."
+  "searchPeopleExhausted": "لا توجد نتائج أخرى في نافذة البحث هذه.",
+  "messageRequestsBulkSelect": "تحديد الطلبات",
+  "messageRequestsBulkSelected": "الطلبات المحددة: {count}",
+  "messageRequestsBulkDecline": "رفض الطلبات المحددة",
+  "messageRequestsBulkConfirmTitle": "هل تريد رفض الطلبات المحددة؟",
+  "messageRequestsBulkConfirmBody": "الطلبات المحددة: {count}. لن ترى الطلبات المرفوضة مجددًا ولن يُبلّغ مرسلوها. لا يمكن التراجع عن ذلك. تُرفض الطلبات واحدًا تلو الآخر، ونتوقف إذا تعذر تأكيد نتيجة.",
+  "messageRequestsBulkResult": "تم تأكيد الرفض: {confirmed}. غير مؤكد: {unknown}. لم تتم محاولة الرفض: {unsent}.",
+  "messageRequestsBulkReviewRow": "تمت محاولة الرفض. حدّث القائمة للمراجعة؛ لن يُرسل هذا الإجراء مرة أخرى هنا."
 }
