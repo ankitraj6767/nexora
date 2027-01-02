@@ -296,3 +296,10 @@ it('offers explicit text story creation only after current own history receipt',
   expect(html).toContain('href="/content/stories/new" data-prefetch="false"');
   expect(api).toHaveBeenCalledTimes(3);
 });
+it('offers explicit own highlight management after exact current story history', async () => {
+  response(page([]));
+  const html = await render();
+  expect(html).toContain('href="/content/stories/highlights" data-prefetch="false"');
+  expect(html).toContain('Manage highlights');
+  expect(api).toHaveBeenCalledTimes(3);
+});

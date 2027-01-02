@@ -95,6 +95,15 @@ export default async function StoryHistoryPage({
                 Create text story
               </Link>
             ) : null}
+            {result.status === 'ready' ? (
+              <Link
+                href="/content/stories/highlights"
+                prefetch={false}
+                className="nx-btn-secondary"
+              >
+                Manage highlights
+              </Link>
+            ) : null}
             <form action="/content" method="get">
               <button type="submit" className="nx-btn-secondary">
                 Back to content
