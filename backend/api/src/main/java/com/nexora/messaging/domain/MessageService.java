@@ -414,13 +414,17 @@ public class MessageService {
                 attached.stream().map(requestedKinds::get).filter(java.util.Objects::nonNull).toList(),
                 attachmentLimits.maxPerMessage());
         UUID legacyAsset = attached.isEmpty() ? null : attached.getFirst();
+        // PostgreSQL stores message timestamps at microsecond precision. Match its nearest-microsecond
+        // rounding (including second carry) in the initial receipt and persisted sort key, while keeping
+        // the raw operation clock for timing decisions and the domain event's occurredAt.
+        Instant sentAt = now.plusNanos(500).truncatedTo(java.time.temporal.ChronoUnit.MICROS);
         MessageEntity message = storyId != null
-                ? MessageEntity.storyReply(messageId, conversationId, senderId, text, storyId, clientId, simhash, now)
+                ? MessageEntity.storyReply(messageId, conversationId, senderId, text, storyId, clientId, simhash, sentAt)
                 : forwardedFromMessageId == null
                 ? MessageEntity.of(messageId, conversationId, senderId, resolvedKind, text, replyTo, legacyAsset,
-                        clientId, simhash, now)
+                        clientId, simhash, sentAt)
                 : MessageEntity.forwarded(messageId, conversationId, senderId, resolvedKind, text, legacyAsset,
-                        forwardedFromMessageId, simhash, now);
+                        forwardedFromMessageId, simhash, sentAt);
         if (storyId != null) {
             resolvedKind = MessageEntity.Kind.STORY_REPLY;
         }
@@ -436,7 +440,7 @@ public class MessageService {
             attachments.insert(conversationId, messageId, attached);
         }
 
-        if (conversations.appendMessageReceipt(conversationId, messageId, now) != 1) {
+        if (conversations.appendMessageReceipt(conversationId, messageId, sentAt) != 1) {
             throw NexoraException.notFound(ErrorCode.CONVERSATION_NOT_FOUND);
         }
 
@@ -471,7 +475,7 @@ public class MessageService {
         if (deliverability.deliverable()) {
             events.publish(new MessagingEvents.MessageSent(
                     Uuid7.generate(), messageId, conversationId, senderId, recipientIds,
-                    resolvedKind.name(), conversation.isGroup(), replyTo, now, now));
+                    resolvedKind.name(), conversation.isGroup(), replyTo, sentAt, now));
         } else {
             log.info("Message {} stored pending request {} — not delivered",
                     messageId, deliverability.requestId());
