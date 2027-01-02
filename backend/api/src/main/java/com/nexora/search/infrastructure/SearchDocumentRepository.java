@@ -118,6 +118,63 @@ public interface SearchDocumentRepository
                                                 @Param("kind") String kind,
                                                 @Param("candidates") int candidates);
 
+    /** Exact existing ranking, with a deterministic complete tie and optional current membership recheck. */
+    @Query(value = """
+            SELECT * FROM search_document d
+            WHERE d.entity_type = 'USER'
+              AND (
+                    d.search_vector @@ plainto_tsquery('simple', :term)
+                 OR d.handle LIKE :prefix
+                 OR (length(:term) >= 3 AND similarity(d.handle, :term) > 0.3)
+              )
+              AND (:excludeOwner IS NULL OR d.owner_id <> CAST(:excludeOwner AS uuid))
+              AND (:restrictIds = false OR d.entity_id IN (:ids))
+              AND (:verifiedOnly = false OR d.verified)
+              AND (:kind = 'ANY'
+                   OR (:kind = 'PROFESSIONAL' AND d.account_kind IS NOT NULL)
+                   OR d.account_kind = :kind)
+            ORDER BY
+                (d.handle = lower(:term)) DESC,
+                (d.handle LIKE :prefix) DESC,
+                ts_rank(d.search_vector, plainto_tsquery('simple', :term)) DESC,
+                d.popularity DESC,
+                d.created_at DESC, d.entity_id DESC
+            LIMIT :candidates
+            """, nativeQuery = true)
+    List<SearchDocumentEntity> searchUsersSnapshot(@Param("term") String term,
+                                           @Param("prefix") String handlePrefix,
+                                           @Param("excludeOwner") String excludeOwnerId,
+                                           @Param("verifiedOnly") boolean verifiedOnly,
+                                           @Param("kind") String kind,
+                                           @Param("restrictIds") boolean restrictIds,
+                                           @Param("ids") Collection<UUID> ids,
+                                           @Param("candidates") int candidates);
+
+    @Query(value = """
+            SELECT * FROM search_document d
+            WHERE d.entity_type = 'USER'
+              AND (d.title % :term OR d.handle % :term)
+              AND (:excludeOwner IS NULL OR d.owner_id <> CAST(:excludeOwner AS uuid))
+              AND (:restrictIds = false OR d.entity_id IN (:ids))
+              AND (:verifiedOnly = false OR d.verified)
+              AND (:kind = 'ANY'
+                   OR (:kind = 'PROFESSIONAL' AND d.account_kind IS NOT NULL)
+                   OR d.account_kind = :kind)
+            ORDER BY
+                greatest(similarity(coalesce(d.title, ''), :term),
+                         similarity(coalesce(d.handle, ''), :term)) DESC,
+                d.popularity DESC,
+                d.entity_id DESC
+            LIMIT :candidates
+            """, nativeQuery = true)
+    List<SearchDocumentEntity> searchUsersFuzzySnapshot(@Param("term") String term,
+                                                @Param("excludeOwner") String excludeOwnerId,
+                                                @Param("verifiedOnly") boolean verifiedOnly,
+                                                @Param("kind") String kind,
+                                                @Param("restrictIds") boolean restrictIds,
+                                           @Param("ids") Collection<UUID> ids,
+                                           @Param("candidates") int candidates);
+
     /**
      * Full-text search across posts.
      *

@@ -132,6 +132,6 @@ class KeyedMessageReplayCapabilityTest {
         var effective=mock(EffectiveLimits.class);
         when(effective.current()).thenReturn(props.limits());
         return new MetaController(effective,props,mock(JdbcTemplate.class),mock(StringRedisTemplate.class),
-                Clock.systemUTC(),mock(),mock(),mock(),mock(),mock(),mock(),mock(),capability, textCapability, () -> false, gifCapability, () -> false);
+                Clock.systemUTC(),mock(),mock(),mock(),mock(),mock(),mock(),mock(),capability, textCapability, () -> false, gifCapability, () -> false, () -> false);
     }
 }

@@ -53,7 +53,7 @@ class RankedHomeContinuationCapabilityTest {
                 var controller = new MetaController(effective, properties, mock(JdbcTemplate.class),
                         mock(StringRedisTemplate.class), Clock.systemUTC(), mock(), mock(), mock(), mock(),
                         mock(), mock(), mock(), new KeyedMessageReplayCapability(false, mock(JdbcTemplate.class)),
-                        () -> false, () -> false, () -> false, capability);
+                        () -> false, () -> false, () -> false, capability, () -> false);
                 var json = new PlatformConfiguration().nexoraObjectMapper().valueToTree(controller.config().getBody());
                 assertThat(json.path("capabilities").path("rankedHomeContinuation").isBoolean()).isTrue();
                 assertThat(json.path("capabilities").path("rankedHomeContinuation").booleanValue()).isEqualTo(enabled);

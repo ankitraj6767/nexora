@@ -617,12 +617,14 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 |        | **`search`**                                                            |                                                                      |
 | GET    | `/api/v1/search`                                                        | _anonymous_                                                          |
 | GET    | `/api/v1/search/creators`                                               | _anonymous_                                                          |
+| GET    | `/api/v1/search/creators/page`                                          | `users:profile:read:public`                                          |
 | GET    | `/api/v1/search/hashtags`                                               | _anonymous_                                                          |
 | GET    | `/api/v1/search/posts`                                                  | _anonymous_                                                          |
 | DELETE | `/api/v1/search/recent`                                                 | `users:search-history:clear:own`                                     |
 | GET    | `/api/v1/search/recent`                                                 | `users:search-history:read:own`                                      |
 | GET    | `/api/v1/search/trending`                                               | _anonymous_                                                          |
 | GET    | `/api/v1/search/users`                                                  | _anonymous_                                                          |
+| GET    | `/api/v1/search/users/page`                                             | `users:profile:read:public`                                          |
 | GET    | `/api/v1/search/users/suggest`                                          | _anonymous_                                                          |
 | GET    | `/api/v1/search/videos`                                                 | _anonymous_                                                          |
 |        | **`security`**                                                          |                                                                      |
@@ -732,7 +734,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/users/me/preferences`                                          | `users:account:read:own`                                             |
 | PATCH  | `/api/v1/users/me/preferences`                                          | `users:profile:write:own`                                            |
 
-**505 routes.** Regenerate with `scripts/list-routes.sh`.
+**507 routes.** Regenerate with `scripts/list-routes.sh`.
 
 <!-- END GENERATED ROUTES -->
 
@@ -1473,7 +1475,23 @@ no longer matches the live records is withheld.
   posts are not searchable, as before.
 - `GET /search/users` and `GET /search/creators`: `verified=true` (only verified profiles), `kind=creator|business`.
   `/search/creators` is people search restricted to `CREATOR`/`BUSINESS` accounts (live role grant, else
-  `account_type`). Hits carry `verified` and `accountKind`. Not cursor-paged (`hasMore` only).
+  `account_type`). Hits carry `verified` and `accountKind`. These legacy routes remain unchanged and are not
+  cursor-paged (`hasMore` only).
+- `GET /search/users/page?q=&limit=&verified=&kind=&cursor=` and
+  `GET /search/creators/page?q=&limit=&verified=&kind=&cursor=`: additive authenticated, bounded People/Creators
+  continuation, using the same existing profile-read permission and filters. Disabled by default
+  (`NEXORA_SEARCH_PEOPLE_CONTINUATION_ENABLED=false`); clients may use it only when
+  `/meta/config.capabilities.peopleSearchContinuation` is explicitly true. Its `PeopleSearchPage` returns
+  `results` (existing hit shape), required `nextCursor` (opaque or null), and `continuation`:
+  `MORE` (follow the cursor, even on an empty visible page), `EXHAUSTED` (retained result exhausted), or
+  `RETAINED_LIMIT` (candidate cap reached; not a claim that all matches were exhausted).
+  The bounded snapshot retains at most 500 candidates, preserves the selected order and fallback mode, and
+  rechecks current query/filter/visibility on continuation. The cursor is bound to the current account,
+  endpoint, normalised query, filters and effective limit; the absolute lifetime is 10 minutes.
+  Changed, retired or expired cursors return `400 INVALID_CURSOR`; explicitly restart without a cursor.
+  A maximum of three retained sessions is enforced per account; an unavailable slot gives `429 RATE_LIMITED`.
+  Disabled/unavailable continuation gives `503 DEPENDENCY_UNAVAILABLE`. Never silently mix legacy and
+  continued results in one chain.
 - Typo tolerance: when people search finds nothing, display names are matched by trigram similarity; when a
   hashtag prefix finds nothing, tags are matched by similarity. Only as a fallback, and only for queries of 3+
   characters.

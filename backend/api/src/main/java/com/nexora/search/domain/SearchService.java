@@ -251,6 +251,24 @@ public class SearchService {
         return results;
     }
 
+    /** The ranked snapshot and current membership recheck use the same primary/fuzzy predicates. */
+    List<SearchDocumentEntity> peopleSnapshotCandidates(NexoraPrincipal viewer, String term,
+            SearchFilters.PeopleFilters filters, boolean fuzzy, int count, List<UUID> retainedIds) {
+        boolean restricted = retainedIds != null;
+        if (restricted && retainedIds.isEmpty()) {
+            return List.of();
+        }
+        List<UUID> ids = restricted ? retainedIds : List.of(new UUID(0, 0));
+        return fuzzy ? index(() -> documents.searchUsersFuzzySnapshot(term, viewerIdOrNull(viewer),
+                filters.verifiedOnly(), filters.kind().name(), restricted, ids, count))
+                : index(() -> documents.searchUsersSnapshot(term, likePrefix(term), viewerIdOrNull(viewer),
+                filters.verifiedOnly(), filters.kind().name(), restricted, ids, count));
+    }
+
+    static int unpagedPeopleCandidateLimit(int pageSize) {
+        return pageSize * CANDIDATE_MULTIPLIER;
+    }
+
     /**
      * Handle autocomplete.
      *
@@ -645,7 +663,7 @@ public class SearchService {
      * relationship batch. Calling the gate per candidate would be four queries each, which for a 4x
      * over-fetched page of twenty is 320 queries for one search.
      */
-    private List<SearchResults.Hit> gateUsers(NexoraPrincipal viewer,
+    List<SearchResults.Hit> gateUsers(NexoraPrincipal viewer,
                                               List<SearchDocumentEntity> candidates,
                                               int wanted,
                                               String term,
@@ -869,7 +887,7 @@ public class SearchService {
      * is what the person typed, and rewriting it means the results answer a different question. Length is
      * counted in code points, so a query of emoji is not mistaken for one four times longer.
      */
-    private static String normalise(String raw) {
+    static String normalise(String raw) {
         if (raw == null) {
             throw NexoraException.validation("q", "REQUIRED", "Type something to search for.");
         }
@@ -916,7 +934,7 @@ public class SearchService {
         return collapsed.substring(0, cut < 80 ? 160 : cut) + "…";
     }
 
-    private int cappedPageSize(int requested) {
+    int cappedPageSize(int requested) {
         if (requested <= 0) {
             return limits.pageSizeDefault();
         }
@@ -934,7 +952,7 @@ public class SearchService {
      * <p>Anonymous callers share one bucket. That is coarse and intentional — an anonymous caller has no
      * identity to charge, and the alternative (per-IP only) is defeated by any proxy pool.
      */
-    private void consumeBudget(NexoraPrincipal viewer) {
+    void consumeBudget(NexoraPrincipal viewer) {
         rateLimiter.consumeOrThrow(RateLimitPolicy.SEARCH,
                 viewer == null || viewer.isAnonymous()
                         ? RateLimiter.accountKey("anonymous")
@@ -952,7 +970,7 @@ public class SearchService {
      * <p>Anonymous searches are logged in aggregate and never recorded as history, because there is nobody to
      * show it to.
      */
-    private void recordQuery(NexoraPrincipal viewer, String term, String searchType,
+    void recordQuery(NexoraPrincipal viewer, String term, String searchType,
                              int resultCount, long startedAtNanos) {
         int latencyMs = (int) ((System.nanoTime() - startedAtNanos) / 1_000_000L);
 

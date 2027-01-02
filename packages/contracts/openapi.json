@@ -741,6 +741,9 @@
           "passkeySignIn": {
             "type": "boolean"
           },
+          "peopleSearchContinuation": {
+            "type": "boolean"
+          },
           "phoneSignIn": {
             "type": "boolean"
           },
@@ -7063,6 +7066,34 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "PeopleSearchPage": {
+        "properties": {
+          "continuation": {
+            "enum": [
+              "MORE",
+              "EXHAUSTED",
+              "RETAINED_LIMIT"
+            ],
+            "type": "string"
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/Hit"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "nextCursor"
+        ],
         "type": "object"
       },
       "Performance": {
@@ -27311,6 +27342,70 @@
         ]
       }
     },
+    "/api/v1/search/creators/page": {
+      "get": {
+        "operationId": "creatorSearchPage",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "q",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "verified",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PeopleSearchPage"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "people-search-page-controller"
+        ]
+      }
+    },
     "/api/v1/search/hashtags": {
       "get": {
         "operationId": "searchHashtags",
@@ -27558,6 +27653,70 @@
         },
         "tags": [
           "search-controller"
+        ]
+      }
+    },
+    "/api/v1/search/users/page": {
+      "get": {
+        "operationId": "peopleSearchPage",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "q",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "verified",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PeopleSearchPage"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "people-search-page-controller"
         ]
       }
     },

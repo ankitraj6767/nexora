@@ -63,6 +63,7 @@ public class MetaController {
     private final com.nexora.moderation.api.CommunityQuarantineCapability communityQuarantine;
     private final com.nexora.comments.api.CommentGifCapability commentGifs;
     private final com.nexora.feed.api.RankedHomeContinuationCapability rankedHomeContinuation;
+    private final com.nexora.search.api.PeopleSearchContinuationCapability peopleSearchContinuation;
 
     public MetaController(com.nexora.platform.config.EffectiveLimits effectiveLimits,
                           NexoraProperties properties,
@@ -82,7 +83,8 @@ public class MetaController {
                           com.nexora.posts.api.KeyedTextPostCreateCapability keyedTextPostCreate,
                           com.nexora.moderation.api.CommunityQuarantineCapability communityQuarantine,
                           com.nexora.comments.api.CommentGifCapability commentGifs,
-                          com.nexora.feed.api.RankedHomeContinuationCapability rankedHomeContinuation) {
+                          com.nexora.feed.api.RankedHomeContinuationCapability rankedHomeContinuation,
+                          com.nexora.search.api.PeopleSearchContinuationCapability peopleSearchContinuation) {
         this.search = search;
         this.gifs = gifs;
         this.translation = translation;
@@ -91,6 +93,7 @@ public class MetaController {
         this.communityQuarantine = communityQuarantine;
         this.commentGifs = commentGifs;
         this.rankedHomeContinuation = rankedHomeContinuation;
+        this.peopleSearchContinuation = peopleSearchContinuation;
         this.effectiveLimits = effectiveLimits;
         this.attachments = attachments;
         this.properties = properties;
@@ -227,7 +230,7 @@ public class MetaController {
                         properties.webauthn() != null && properties.webauthn().configured(),
                         translationProvider() != null, keyedMessageReplay.available(),
                         keyedTextPostCreate.available(), communityQuarantine.available(), commentGifs.available(),
-                        rankedHomeContinuation.available()),
+                        rankedHomeContinuation.available(), peopleSearchContinuation.available()),
                 new AttachmentConfig(
                         attachments.maxPerMessage(),
                         attachments.allowedAudioTypes(),
@@ -419,7 +422,8 @@ public class MetaController {
                                boolean keyedTextPostCreate,
                                boolean communityQuarantine,
                                boolean gifComments,
-                               boolean rankedHomeContinuation) {
+                               boolean rankedHomeContinuation,
+                               boolean peopleSearchContinuation) {
     }
 
     public record ReactionType(String key, String iconKey, int sortOrder) {

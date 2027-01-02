@@ -5940,6 +5940,22 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/api/v1/search/creators/page": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["creatorSearchPage"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/api/v1/search/hashtags": {
         readonly parameters: {
             readonly query?: never;
@@ -6012,6 +6028,22 @@ export interface paths {
             readonly cookie?: never;
         };
         readonly get: operations["searchUsers"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/search/users/page": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["peopleSearchPage"];
         readonly put?: never;
         readonly post?: never;
         readonly delete?: never;
@@ -7024,6 +7056,7 @@ export interface components {
             readonly keyedMessageReplay?: boolean;
             readonly keyedTextPostCreate?: boolean;
             readonly passkeySignIn?: boolean;
+            readonly peopleSearchContinuation?: boolean;
             readonly phoneSignIn?: boolean;
             readonly rankedHomeContinuation?: boolean;
             readonly translation?: boolean;
@@ -9229,6 +9262,12 @@ export interface components {
             /** Format: uuid */
             readonly userId?: string;
         };
+        readonly PeopleSearchPage: {
+            /** @enum {string} */
+            readonly continuation?: "MORE" | "EXHAUSTED" | "RETAINED_LIMIT";
+            readonly nextCursor: string | null;
+            readonly results?: readonly components["schemas"]["Hit"][];
+        };
         readonly Performance: {
             /** Format: int64 */
             readonly comments?: number;
@@ -10983,6 +11022,7 @@ export type SchemaPasswordRequest = components['schemas']['PasswordRequest'];
 export type SchemaPending = components['schemas']['Pending'];
 export type SchemaPendingCountResponse = components['schemas']['PendingCountResponse'];
 export type SchemaPendingFollowView = components['schemas']['PendingFollowView'];
+export type SchemaPeopleSearchPage = components['schemas']['PeopleSearchPage'];
 export type SchemaPerformance = components['schemas']['Performance'];
 export type SchemaPhonePasswordForgotRequest = components['schemas']['PhonePasswordForgotRequest'];
 export type SchemaPhonePasswordResetRequest = components['schemas']['PhonePasswordResetRequest'];
@@ -21360,6 +21400,32 @@ export interface operations {
             };
         };
     };
+    readonly creatorSearchPage: {
+        readonly parameters: {
+            readonly query: {
+                readonly q: string;
+                readonly limit?: number;
+                readonly verified?: boolean;
+                readonly kind?: string;
+                readonly cursor?: string;
+            };
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["PeopleSearchPage"];
+                };
+            };
+        };
+    };
     readonly searchHashtags: {
         readonly parameters: {
             readonly query: {
@@ -21493,6 +21559,32 @@ export interface operations {
                 };
                 content: {
                     readonly "*/*": components["schemas"]["SearchResults"];
+                };
+            };
+        };
+    };
+    readonly peopleSearchPage: {
+        readonly parameters: {
+            readonly query: {
+                readonly q: string;
+                readonly limit?: number;
+                readonly verified?: boolean;
+                readonly kind?: string;
+                readonly cursor?: string;
+            };
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["PeopleSearchPage"];
                 };
             };
         };
