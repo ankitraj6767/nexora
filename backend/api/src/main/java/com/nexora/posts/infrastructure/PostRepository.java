@@ -135,6 +135,23 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
                 : findAuthorTimelineAfter(authorId, before, limit);
     }
 
+    /** Additive author timeline keyset, preserving the legacy selection and the full native tuple. */
+    @Query(value = """
+            SELECT p.* FROM posts_post p WHERE p.author_id=:authorId
+              AND p.deleted_at IS NULL AND p.state='PUBLISHED' AND p.archived_at IS NULL
+            ORDER BY p.created_at DESC,p.id DESC LIMIT :size
+            """, nativeQuery = true)
+    List<PostEntity> findAuthorTimelineKeysetFirst(@Param("authorId") UUID authorId, @Param("size") int size);
+
+    @Query(value = """
+            SELECT p.* FROM posts_post p WHERE p.author_id=:authorId
+              AND p.deleted_at IS NULL AND p.state='PUBLISHED' AND p.archived_at IS NULL
+              AND (p.created_at,p.id)<(:before,:beforeId)
+            ORDER BY p.created_at DESC,p.id DESC LIMIT :size
+            """, nativeQuery = true)
+    List<PostEntity> findAuthorTimelineKeysetAfter(@Param("authorId") UUID authorId,
+            @Param("before") Instant before, @Param("beforeId") UUID beforeId, @Param("size") int size);
+
     // ------------------------------------------------------------------ page posts
 
     /**

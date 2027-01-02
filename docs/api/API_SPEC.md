@@ -559,6 +559,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/posts/archived`                                                | `posts:post:read`                                                    |
 | GET    | `/api/v1/posts/by/{authorId}`                                           | _anonymous_                                                          |
 | GET    | `/api/v1/posts/by/{authorId}/media`                                     | _anonymous_                                                          |
+| GET    | `/api/v1/posts/by/{authorId}/page`                                      | _anonymous_                                                          |
 | GET    | `/api/v1/posts/community/{communityId}`                                 | _anonymous_                                                          |
 | GET    | `/api/v1/posts/community/{communityId}/page`                            | _anonymous_                                                          |
 | GET    | `/api/v1/posts/community/{communityId}/pending`                         | `posts:post:read`                                                    |
@@ -566,6 +567,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | POST   | `/api/v1/posts/community/{communityId}/pending/{postId}/reject`         | `posts:post:read`                                                    |
 | POST   | `/api/v1/posts/create-once`                                             | `posts:post:create`                                                  |
 | GET    | `/api/v1/posts/mine`                                                    | `posts:post:read`                                                    |
+| GET    | `/api/v1/posts/mine/page`                                               | `posts:post:read`                                                    |
 | GET    | `/api/v1/posts/mine/pending`                                            | `posts:post:read`                                                    |
 | GET    | `/api/v1/posts/page/{pageId}`                                           | _anonymous_                                                          |
 | GET    | `/api/v1/posts/page/{pageId}/page`                                      | _anonymous_                                                          |
@@ -741,7 +743,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/users/me/preferences`                                          | `users:account:read:own`                                             |
 | PATCH  | `/api/v1/users/me/preferences`                                          | `users:profile:write:own`                                            |
 
-**514 routes.** Regenerate with `scripts/list-routes.sh`.
+**516 routes.** Regenerate with `scripts/list-routes.sh`.
 
 <!-- END GENERATED ROUTES -->
 
@@ -1114,6 +1116,28 @@ A bounded visibility scan can produce a short or terminal empty page.
 the same ordinary-reader rules for comment state, bidirectional blocks, safety labels and visible ancestors,
 after the post audience gate. An unreadable target is not found. Privileged post-owner review controls and
 a comment author's own deletion remain separate; held comments visible to their author are not reactable.
+
+#### Signed author and own published timelines
+
+`GET /posts/by/{authorId}/page` is an additive signed continuation for the current visible
+author timeline, with the existing profile and per-post visibility gates (including eligible anonymous
+reads). `GET /posts/mine/page` is the authenticated caller’s own published timeline under
+`posts:post:read`, including their permitted Page posts. As with the legacy reads, Page identity
+and `isOwn` are native projections; personal operator identity is not substituted for Page bylines.
+
+Both take optional `limit` (default 20 within the configured bound) and opaque `cursor`, returning
+the ordinary `Page<PostView>` envelope with `items`, `nextCursor: string|null`, and
+`totalCount: null`. The existing `empty` flag describes only returned items. Ordering is newest
+first by the full persisted timestamp and post UUID. Each cursor binds its endpoint, author
+and current viewer, including anonymous on the author route. Do not reuse an author cursor on
+the own endpoint or vice versa: malformed, expired or incompatible cursors return
+`400 INVALID_CURSOR` and require deliberate restart.
+
+The bounded scan considers up to 500 candidates per request and anchors continuation only to the
+last returned visible post. A short page can continue; if the bound is reached without a visible
+anchor or established exhaustion, return `503 DEPENDENCY_UNAVAILABLE`, not a false empty end.
+A null cursor denotes exhaustion of the current visible timeline, not an exact count or immutable
+snapshot. The existing legacy author/own arrays, author media, pending and archive routes are unchanged.
 
 #### Post insights — `GET /posts/{postId}/insights`
 

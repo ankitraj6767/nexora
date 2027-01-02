@@ -362,6 +362,17 @@ public class PostController {
         return posts.authorTimeline(CurrentPrincipal.get(), authorId, before, limit);
     }
 
+    /** Signed continuation of the existing profile Posts tab. */
+    @GetMapping("/by/{authorId}/page")
+    @PermitAnonymous(reason = "The same existing public profile and per-post gates as the author timeline, "
+            + "with signed continuation.", enrichedWhenAuthenticated = true)
+    public com.nexora.platform.pagination.Page<PostView> authorTimelinePage(
+            @PathVariable UUID authorId,
+            @RequestParam(name = "cursor", required = false) String cursor,
+            @RequestParam(name = "limit", defaultValue = "20") int limit) {
+        return posts.authorTimelinePage(CurrentPrincipal.get(), authorId, cursor, limit);
+    }
+
     /**
      * Recent public posts.
      *
@@ -386,6 +397,15 @@ public class PostController {
             @RequestParam(name = "limit", defaultValue = "20") int limit) {
         NexoraPrincipal actor = CurrentPrincipal.require();
         return posts.authorTimeline(actor, actor.userId(), before, limit);
+    }
+
+    /** Signed continuation of the caller's own published content. */
+    @GetMapping("/mine/page")
+    @RequiresPermission(Permission.POSTS_POST_READ)
+    public com.nexora.platform.pagination.Page<PostView> ownTimelinePage(
+            @RequestParam(name = "cursor", required = false) String cursor,
+            @RequestParam(name = "limit", defaultValue = "20") int limit) {
+        return posts.ownTimelinePage(CurrentPrincipal.require(), cursor, limit);
     }
 
     @PatchMapping("/{postId}")

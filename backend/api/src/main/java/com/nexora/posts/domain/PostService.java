@@ -1231,6 +1231,78 @@ public class PostService implements com.nexora.posts.api.PostComposition,
         return project(viewer, page);
     }
 
+    private static final String AUTHOR_TIMELINE_ENDPOINT = "posts.author.timeline.v1";
+    private static final String OWN_TIMELINE_ENDPOINT = "posts.own.timeline.v1";
+    static final int AUTHOR_TIMELINE_SCAN_MAX = 500;
+    private static final int AUTHOR_TIMELINE_SCAN_BATCH = 50;
+
+    /** Signed public/enriched profile timeline with exactly the legacy profile and post gates. */
+    @Transactional(readOnly = true)
+    public com.nexora.platform.pagination.Page<PostView> authorTimelinePage(
+            NexoraPrincipal viewer, UUID authorId, String cursor, int limit) {
+        return authorTimelinePage(viewer, authorId, cursor, limit, AUTHOR_TIMELINE_ENDPOINT);
+    }
+
+    /** The caller's own published content, including their published Page posts, with an independent cursor. */
+    @Transactional(readOnly = true)
+    public com.nexora.platform.pagination.Page<PostView> ownTimelinePage(
+            NexoraPrincipal actor, String cursor, int limit) {
+        return authorTimelinePage(actor, actor.userId(), cursor, limit, OWN_TIMELINE_ENDPOINT);
+    }
+
+    private com.nexora.platform.pagination.Page<PostView> authorTimelinePage(
+            NexoraPrincipal viewer, UUID authorId, String cursor, int limit, String endpoint) {
+        PrivacyDecision profileGate = privacy.canViewProfile(viewer, authorId);
+        if (profileGate.isDenied()) {
+            profileGate.enforce();
+        }
+        consumeListBudget(viewer);
+        int size = Math.min(Math.max(limit, 1), limits().pageSizeMax());
+        UUID viewerId = viewerIdOf(viewer);
+        String filter = com.nexora.platform.pagination.SignedCursor.filterHash(authorId);
+        var after = cursors.decode(cursor, viewerId, endpoint, filter);
+        Instant scanAt = after.map(value -> com.nexora.platform.pagination.CursorKeys.instant(value.sortKey())).orElse(null);
+        UUID scanId = after.map(com.nexora.platform.pagination.Cursor::lastId).orElse(null);
+        List<PostView> visible = new ArrayList<>(size + 1);
+        int scanned = 0;
+        while (scanned < AUTHOR_TIMELINE_SCAN_MAX) {
+            int take = Math.min(AUTHOR_TIMELINE_SCAN_BATCH, AUTHOR_TIMELINE_SCAN_MAX - scanned);
+            List<PostEntity> fetched = scanId == null
+                    ? posts.findAuthorTimelineKeysetFirst(authorId, take + 1)
+                    : posts.findAuthorTimelineKeysetAfter(authorId, scanAt, scanId, take + 1);
+            boolean more = fetched.size() > take;
+            List<PostEntity> window = more ? fetched.subList(0, take) : fetched;
+            if (window.isEmpty()) {
+                return com.nexora.platform.pagination.Page.last(visible);
+            }
+            // Preserve the existing projection, including Page bylines and isOwn for the operator.
+            visible.addAll(project(viewer, window));
+            if (visible.size() > size) {
+                return authorTimelineContinuation(visible.subList(0, size), viewerId, filter, endpoint);
+            }
+            if (!more) {
+                return com.nexora.platform.pagination.Page.last(visible);
+            }
+            PostEntity last = window.getLast();
+            scanAt = last.getCreatedAt();
+            scanId = last.getId();
+            scanned += window.size();
+        }
+        if (visible.isEmpty()) {
+            throw new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+        }
+        return authorTimelineContinuation(visible, viewerId, filter, endpoint);
+    }
+
+    private com.nexora.platform.pagination.Page<PostView> authorTimelineContinuation(
+            List<PostView> items, UUID viewerId, String filter, String endpoint) {
+        // Raw scan positions remain internal; only a returned visible row anchors a client cursor.
+        PostView last = items.getLast();
+        return com.nexora.platform.pagination.Page.of(items, cursors.encode(
+                new com.nexora.platform.pagination.Cursor(last.createdAt().toString(), last.id(),
+                        viewerId, endpoint, filter, clock.instant())));
+    }
+
     /** Recent public posts. The signed-out discover surface. */
     @Transactional(readOnly = true)
     public List<PostView> publicRecent(NexoraPrincipal viewer, Instant before, int limit) {

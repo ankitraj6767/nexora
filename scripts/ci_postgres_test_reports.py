@@ -129,6 +129,7 @@ REQUIRED = {
     "com.nexora.posts.domain.OrdinaryPostWriteDbTest": 2,
     "com.nexora.posts.domain.PageTimelineCursorDbTest": 4,
     "com.nexora.posts.domain.CommunityTimelineCursorDbTest": 7,
+    "com.nexora.posts.domain.AuthorTimelineCursorDbTest": 9,
     "com.nexora.posts.domain.PlainRepostLifecycleDbTest": 6,
     "com.nexora.posts.domain.PollCreationPrecisionDbTest": 3,
     "com.nexora.posts.domain.PollLifecycleDbTest": 8,
