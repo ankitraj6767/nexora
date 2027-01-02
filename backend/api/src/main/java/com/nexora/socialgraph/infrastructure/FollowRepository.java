@@ -193,6 +193,28 @@ public interface FollowRepository extends JpaRepository<FollowEntity, UUID> {
                 : findPendingFollowersAfter(followeeId, after, limit);
     }
 
+    /** Stable own pending follow queue; keep the literal state for the existing partial index. */
+    @Query(value = """
+            SELECT * FROM socialgraph_follow
+             WHERE followee_id = :userId AND state = 'PENDING'
+             ORDER BY created_at DESC, id DESC
+             LIMIT :max
+            """, nativeQuery = true)
+    List<FollowEntity> findPendingKeysetFirst(@Param("userId") UUID userId,
+                                             @Param("max") int max);
+
+    @Query(value = """
+            SELECT * FROM socialgraph_follow
+             WHERE followee_id = :userId AND state = 'PENDING'
+               AND (created_at, id) < (:after, :afterId)
+             ORDER BY created_at DESC, id DESC
+             LIMIT :max
+            """, nativeQuery = true)
+    List<FollowEntity> findPendingKeysetAfter(@Param("userId") UUID userId,
+                                             @Param("after") Instant after,
+                                             @Param("afterId") UUID afterId,
+                                             @Param("max") int max);
+
     /**
      * One pending edge, addressed to this account.
      *

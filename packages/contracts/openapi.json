@@ -6740,6 +6740,27 @@
         },
         "type": "object"
       },
+      "PagePendingFollowView": {
+        "properties": {
+          "empty": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PendingFollowView"
+            },
+            "type": "array"
+          },
+          "nextCursor": {
+            "type": "string"
+          },
+          "totalCount": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "PagePostView": {
         "properties": {
           "empty": {
@@ -20923,6 +20944,46 @@
         },
         "tags": [
           "graph-controller"
+        ]
+      }
+    },
+    "/api/v1/graph/follow-requests/page": {
+      "get": {
+        "operationId": "pendingFollowRequestsPage",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PagePendingFollowView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "pending-follow-request-page-controller"
         ]
       }
     },

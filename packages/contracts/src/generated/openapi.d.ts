@@ -3636,6 +3636,22 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/api/v1/graph/follow-requests/page": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["pendingFollowRequestsPage"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/api/v1/graph/follow-requests/{followId}": {
         readonly parameters: {
             readonly query?: never;
@@ -9218,6 +9234,13 @@ export interface components {
             /** Format: int64 */
             readonly totalCount?: number;
         };
+        readonly PagePendingFollowView: {
+            readonly empty?: boolean;
+            readonly items?: readonly components["schemas"]["PendingFollowView"][];
+            readonly nextCursor?: string;
+            /** Format: int64 */
+            readonly totalCount?: number;
+        };
         readonly PagePostView: {
             readonly empty?: boolean;
             readonly items?: readonly components["schemas"]["PostView"][];
@@ -11114,6 +11137,7 @@ export type SchemaPageMessageView = components['schemas']['PageMessageView'];
 export type SchemaPageNoteView = components['schemas']['PageNoteView'];
 export type SchemaPageNotificationView = components['schemas']['PageNotificationView'];
 export type SchemaPagePageView = components['schemas']['PagePageView'];
+export type SchemaPagePendingFollowView = components['schemas']['PagePendingFollowView'];
 export type SchemaPagePostView = components['schemas']['PagePostView'];
 export type SchemaPagePublicSummary = components['schemas']['PagePublicSummary'];
 export type SchemaPageReactionActor = components['schemas']['PageReactionActor'];
@@ -17465,6 +17489,29 @@ export interface operations {
                 };
                 content: {
                     readonly "*/*": components["schemas"]["CountResponse"];
+                };
+            };
+        };
+    };
+    readonly pendingFollowRequestsPage: {
+        readonly parameters: {
+            readonly query?: {
+                readonly cursor?: string;
+                readonly limit?: number;
+            };
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["PagePendingFollowView"];
                 };
             };
         };
