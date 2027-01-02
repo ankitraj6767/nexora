@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { api, ApiError } from '@/lib/api';
+import { getViewer } from '@/lib/viewer';
 import type { ProfileView } from '@/lib/types';
 import { getT } from '@/i18n/server';
 import type { Translator } from '@/i18n/translate';
@@ -117,6 +118,9 @@ export async function GraphListPage({ handle, list }: { handle: string; list: Gr
     }
   }
 
+  // The layout already resolves this request's viewer; getViewer is request-cached.
+  const viewer = page?.rows.length ? await getViewer().catch(() => null) : null;
+  const viewerId = viewer?.kind === 'signed-in' ? viewer.me.userId : undefined;
   const displayName = profile.displayName ?? handle;
 
   return (
@@ -168,9 +172,11 @@ export async function GraphListPage({ handle, list }: { handle: string; list: Gr
         <GraphListRows
           // Keyed by list and account so a client navigation between two lists starts from the new
           // first page rather than carrying the previous list's appended rows.
-          key={`${list}:${userId}`}
+          key={`${viewerId ?? 'unknown'}:${list}:${userId}`}
           list={list}
           userId={userId}
+          viewerId={viewerId}
+          reviewHref={`/u/${encodeURIComponent(handle)}/${list}`}
           initialRows={page.rows}
           initialNext={page.next}
           initialProbeUnavailable={page.probeUnavailable === true}

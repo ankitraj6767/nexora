@@ -2099,6 +2099,14 @@
     "MISSING_SOMEONE": "किसी की याद में"
   },
   "graphList": {
+    "relationshipChanged": "समीक्षा के बाद यह संबंध बदल गया है। फिर से चुनने से पहले इसकी समीक्षा करें।",
+    "followOptions": "फ़ॉलो के विकल्प",
+    "reviewRelationship": "संबंध की समीक्षा करें",
+    "relationshipReview": "संबंध की पुष्टि नहीं हो सकी। फिर से चुनने से पहले उसकी समीक्षा करें।",
+    "unfollow": "अनफ़ॉलो करें",
+    "withdrawFollow": "फ़ॉलो अनुरोध वापस लें",
+    "reviewFollowing": "बदलाव की पुष्टि हुई। सूची देखें",
+    "followControlFor": "{name} के लिए {action}",
     "loadMore": "और लोड करें",
     "loadMoreFailed": "हम इस सूची का और हिस्सा लोड नहीं कर सके। फिर से कोशिश करें।",
     "loaded": {

@@ -24,6 +24,7 @@ const dependencies: Record<string, unknown> = {
     PersonRow: () => react.createElement('span', null, 'Known visible fixture row'),
   },
   './graph-list-actions': { loadGraphPage: vi.fn() },
+  './GraphInlineFollow': { GraphInlineFollow: () => null },
 };
 (
   compileFunction(source, ['exports', 'require']) as (

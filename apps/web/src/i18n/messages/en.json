@@ -2099,6 +2099,14 @@
     "MISSING_SOMEONE": "like missing someone"
   },
   "graphList": {
+    "relationshipChanged": "This relationship changed since you reviewed it. Review it again before choosing.",
+    "followOptions": "Follow options",
+    "reviewRelationship": "Review relationship",
+    "relationshipReview": "Could not confirm the relationship. Review it before choosing again.",
+    "unfollow": "Unfollow",
+    "withdrawFollow": "Withdraw follow request",
+    "reviewFollowing": "Change confirmed. Review list",
+    "followControlFor": "{action} for {name}",
     "loadMore": "Load more",
     "loadMoreFailed": "We could not load more of this list. Try again.",
     "loaded": {

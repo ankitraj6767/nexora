@@ -5,6 +5,7 @@ import { useT } from '@/i18n/client';
 import { PersonRow } from '../../PersonRow';
 import type { GraphCursor, GraphListKind, GraphRow } from './graph-list';
 import { loadGraphPage } from './graph-list-actions';
+import { GraphInlineFollow } from './GraphInlineFollow';
 
 /**
  * The rows of a graph list, and "Load more" beneath them.
@@ -21,6 +22,8 @@ import { loadGraphPage } from './graph-list-actions';
 export function GraphListRows({
   list,
   userId,
+  viewerId,
+  reviewHref,
   initialRows,
   initialNext,
   initialProbeUnavailable = false,
@@ -28,6 +31,8 @@ export function GraphListRows({
 }: {
   list: GraphListKind;
   userId: string;
+  viewerId?: string;
+  reviewHref?: string;
   initialRows: GraphRow[];
   initialNext: GraphCursor | null;
   initialProbeUnavailable?: boolean;
@@ -95,7 +100,32 @@ export function GraphListRows({
       <ul ref={listRef} className="nx-card divide-y divide-border">
         {rows.map((row) => (
           <li key={row.userId} tabIndex={-1} className="nx-focusable">
-            <PersonRow summary={row.summary} since={row.since} sinceLabel={sinceLabel} />
+            <PersonRow
+              summary={row.summary}
+              since={row.since}
+              sinceLabel={sinceLabel}
+              stackActionOnMobile={Boolean(
+                viewerId &&
+                  reviewHref &&
+                  row.summary?.userId === row.userId &&
+                  row.userId !== viewerId,
+              )}
+              action={
+                viewerId &&
+                reviewHref &&
+                row.summary?.userId === row.userId &&
+                row.userId !== viewerId ? (
+                  <GraphInlineFollow
+                    owner={viewerId}
+                    targetId={row.userId}
+                    listOwnerId={userId}
+                    list={list}
+                    reviewHref={reviewHref}
+                    personLabel={row.summary.displayName ?? row.summary.handle}
+                  />
+                ) : undefined
+              }
+            />
           </li>
         ))}
       </ul>
