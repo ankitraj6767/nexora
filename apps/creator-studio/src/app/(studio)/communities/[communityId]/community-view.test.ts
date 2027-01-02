@@ -23,11 +23,22 @@ const load = compileFunction(source, ['exports', 'require']) as (
 ) => void;
 async function render(result: CommunityRead, joinCursor?: string) {
   const read = vi.fn().mockResolvedValue(result);
+  const links: { href: string; prefetch?: boolean }[] = [];
   const deps: Record<string, unknown> = {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
     'next/link': {
-      default: ({ href, children }: { href: string; children: ReactNode }) =>
-        createElement('a', { href }, children),
+      default: ({
+        href,
+        children,
+        prefetch,
+      }: {
+        href: string;
+        children: ReactNode;
+        prefetch?: boolean;
+      }) => {
+        links.push({ href, prefetch });
+        return createElement('a', { href }, children);
+      },
     },
     './community-read': { readCommunity: read },
     './presentation-receipt': { communityDisplayName },
@@ -87,6 +98,7 @@ async function render(result: CommunityRead, joinCursor?: string) {
   });
   return {
     read,
+    links,
     html: renderToStaticMarkup(
       await out.default({
         params: Promise.resolve({ communityId: id }),
@@ -278,4 +290,18 @@ it('visually blank native community name has a display-only slug heading', async
   });
   expect(result.html).toContain(`<h1>c/${community.slug}</h1>`);
   expect(result.html).toContain('Owner edit: ' + name);
+});
+
+it('current management page exposes explicit no-prefetch rules/announcements context without invoking context reads', async () => {
+  const result = await render({
+    status: 'ready',
+    community,
+    requests: { status: 'ready', value: { items: [], nextCursor: null } },
+    pending: { status: 'ready', value: [] },
+  });
+  expect(result.html).toContain('Rules and announcements');
+  expect(result.links).toContainEqual({ href: `/communities/${id}/context`, prefetch: false });
+  expect(result.read).toHaveBeenCalledExactlyOnceWith(id, undefined);
+  const denied = await render({ status: 'denied' });
+  expect(denied.html).not.toContain('Rules and announcements');
 });
