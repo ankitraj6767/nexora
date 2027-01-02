@@ -4108,6 +4108,9 @@
     "unavailableBody": "This account is private, blocked, or no longer here."
   },
   "requests": {
+    "followPageEmpty": "No incoming follow requests on this page.",
+    "followFirstPage": "Review latest follow requests",
+    "followCursorInvalid": "This follow request page is no longer available. Review the latest requests to continue.",
     "outgoingPageEmpty": "No sent friend requests on this page.",
     "outgoingFirstPage": "Review latest sent requests",
     "outgoingCursorInvalid": "This sent request page is no longer available. Review the latest requests to continue.",

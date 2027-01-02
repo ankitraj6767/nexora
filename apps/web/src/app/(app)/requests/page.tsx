@@ -38,31 +38,28 @@ export async function generateMetadata(): Promise<Metadata> {
 
 const LIMIT = 50;
 
-/** A failed or non-array response is unavailable, not an empty request list. */
-async function requestList<T>(result: Promise<T[]>): Promise<T[] | null> {
-  try {
-    const rows = await result;
-    return Array.isArray(rows) ? rows : null;
-  } catch {
-    return null;
-  }
-}
-
-type FriendPage =
-  | { kind: 'ready'; items: FriendRequestView[]; nextCursor: string | null }
+type QueuePage<T> =
+  | { kind: 'ready'; items: T[]; nextCursor: string | null }
   | { kind: 'invalid' | 'unavailable' };
+type FriendPage = QueuePage<FriendRequestView>;
 const requestUuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const opaque = (value: unknown): value is string =>
   typeof value === 'string' && value.trim() !== '';
 // Preserve the independent browser position, including an invalid selection awaiting its own review.
-function requestsHref(incoming?: string | string[], outgoing?: string | string[]) {
+function requestsHref(
+  incoming?: string | string[],
+  outgoing?: string | string[],
+  follow?: string | string[],
+) {
   const pairs = (key: string, raw?: string | string[]) =>
     raw === undefined
       ? []
       : (Array.isArray(raw) ? raw : [raw]).map((v) => `${key}=${encodeURIComponent(v)}`);
-  const query = [...pairs('incomingCursor', incoming), ...pairs('outgoingCursor', outgoing)].join(
-    '&',
-  );
+  const query = [
+    ...pairs('incomingCursor', incoming),
+    ...pairs('outgoingCursor', outgoing),
+    ...pairs('followCursor', follow),
+  ].join('&');
   return query ? `/requests?${query}` : '/requests';
 }
 // Compare the native PostgreSQL microsecond tuple without rounding it to JS milliseconds.
@@ -127,6 +124,75 @@ function exactFriendPage(
   }
   return true;
 }
+function exactFollowPage(
+  value: unknown,
+  current?: string,
+  owner?: string,
+): value is {
+  items: PendingFollowView[];
+  nextCursor: string | null;
+} {
+  if (!value || typeof value !== 'object') return false;
+  const page = value as {
+    items?: PendingFollowView[];
+    empty?: unknown;
+    totalCount?: unknown;
+    nextCursor?: unknown;
+  };
+  if (
+    !Array.isArray(page.items) ||
+    page.items.length > LIMIT ||
+    page.empty !== (page.items.length === 0) ||
+    page.totalCount !== null ||
+    !(page.nextCursor === null || (opaque(page.nextCursor) && page.nextCursor !== current))
+  )
+    return false;
+  const ids = new Set<string>(),
+    users = new Set<string>();
+  let previous: { when: string; id: string } | null = null;
+  for (const row of page.items) {
+    const when = instantKey(row?.requestedAt);
+    if (
+      typeof row?.followId !== 'string' ||
+      !requestUuid.test(row.followId) ||
+      typeof row.userId !== 'string' ||
+      !requestUuid.test(row.userId) ||
+      row.userId === owner ||
+      ids.has(row.followId) ||
+      users.has(row.userId) ||
+      !when ||
+      (previous !== null &&
+        (when > previous.when || (when === previous.when && row.followId >= previous.id)))
+    )
+      return false;
+    ids.add(row.followId);
+    users.add(row.userId);
+    previous = { when, id: row.followId };
+  }
+  return true;
+}
+async function loadFollowPage(
+  raw: string | string[] | undefined,
+  owner?: string,
+): Promise<QueuePage<PendingFollowView>> {
+  if (raw !== undefined && !opaque(raw)) return { kind: 'invalid' };
+  try {
+    const query = new URLSearchParams({ limit: String(LIMIT) });
+    if (raw !== undefined) query.set('cursor', raw);
+    const result = await api<unknown>(`/api/v1/graph/follow-requests/page?${query}`, {
+      expectedStatus: 200,
+      noRetry: true,
+      rejectRedirect: true,
+    });
+    return exactFollowPage(result, raw, owner)
+      ? { kind: 'ready', items: result.items, nextCursor: result.nextCursor }
+      : { kind: 'unavailable' };
+  } catch (error) {
+    return error instanceof ApiError && error.status === 400 && error.code === 'INVALID_CURSOR'
+      ? { kind: 'invalid' }
+      : { kind: 'unavailable' };
+  }
+}
 async function loadFriendPage(
   direction: 'incoming' | 'outgoing',
   raw: string | string[] | undefined,
@@ -158,12 +224,21 @@ async function loadFriendPage(
 export default async function RequestsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ incomingCursor?: string | string[]; outgoingCursor?: string | string[] }>;
+  searchParams: Promise<{
+    incomingCursor?: string | string[];
+    outgoingCursor?: string | string[];
+    followCursor?: string | string[];
+  }>;
 }) {
   const t = await getT();
-  const { incomingCursor: raw, outgoingCursor: outgoingRaw } = await searchParams;
+  const {
+    incomingCursor: raw,
+    outgoingCursor: outgoingRaw,
+    followCursor: followRaw,
+  } = await searchParams;
   const cursor = opaque(raw) ? raw : undefined;
   const outgoingCursor = opaque(outgoingRaw) ? outgoingRaw : undefined;
+  const followCursor = opaque(followRaw) ? followRaw : undefined;
   // Reuse the layout's request-cached exact actor; an unavailable identity is not inferred.
   const viewer = await getViewer().catch(() => null);
   const owner =
@@ -178,10 +253,10 @@ export default async function RequestsPage({
    * The follow-request list is the one most likely to be empty: it only ever has rows when the viewer
    * has follow approval switched on, which most accounts will not.
    */
-  const [incomingReceipt, outgoingReceipt, followRequests] = await Promise.all([
+  const [incomingReceipt, outgoingReceipt, followPage] = await Promise.all([
     loadFriendPage('incoming', raw, owner),
     loadFriendPage('outgoing', outgoingRaw, owner),
-    requestList(api<PendingFollowView[]>(`/api/v1/graph/follow-requests?limit=${LIMIT}`)),
+    loadFollowPage(followRaw, owner),
   ]);
 
   // A counterpart cannot be pending in both directions at once. Separate reads can cross a change;
@@ -201,10 +276,22 @@ export default async function RequestsPage({
   const next = incomingPage.kind === 'ready' ? incomingPage.nextCursor : null;
   const outgoing = outgoingPage.kind === 'ready' ? outgoingPage.items : null;
   const outgoingNext = outgoingPage.kind === 'ready' ? outgoingPage.nextCursor : null;
-  const retryHref = requestsHref(incomingPage.kind === 'invalid' ? undefined : cursor, outgoingRaw);
+  const followRequests = followPage.kind === 'ready' ? followPage.items : null;
+  const followNext = followPage.kind === 'ready' ? followPage.nextCursor : null;
+  const followRetryHref = requestsHref(
+    raw,
+    outgoingRaw,
+    followPage.kind === 'invalid' ? undefined : followCursor,
+  );
+  const retryHref = requestsHref(
+    incomingPage.kind === 'invalid' ? undefined : cursor,
+    outgoingRaw,
+    followRaw,
+  );
   const outgoingRetryHref = requestsHref(
     raw,
     outgoingPage.kind === 'invalid' ? undefined : outgoingCursor,
+    followRaw,
   );
 
   // One hydration call for every id on the page rather than one per list, so a viewer who has both a
@@ -222,7 +309,9 @@ export default async function RequestsPage({
     outgoingRaw === undefined &&
     outgoing?.length === 0 &&
     outgoingNext === null &&
-    followRequests?.length === 0;
+    followRaw === undefined &&
+    followRequests?.length === 0 &&
+    followNext === null;
 
   return (
     <div className="space-y-24">
@@ -289,7 +378,7 @@ export default async function RequestsPage({
                 >
                   {cursor ? (
                     <Link
-                      href={requestsHref(undefined, outgoingRaw)}
+                      href={requestsHref(undefined, outgoingRaw, followRaw)}
                       prefetch={false}
                       className="nx-btn-secondary"
                     >
@@ -298,7 +387,7 @@ export default async function RequestsPage({
                   ) : null}
                   {next ? (
                     <Link
-                      href={requestsHref(next, outgoingRaw)}
+                      href={requestsHref(next, outgoingRaw, followRaw)}
                       prefetch={false}
                       className="nx-btn-secondary"
                     >
@@ -325,28 +414,79 @@ export default async function RequestsPage({
         </section>
       ) : null}
 
-      {followRequests && followRequests.length > 0 ? (
+      {followPage.kind !== 'ready' ||
+      (followRequests?.length ?? 0) > 0 ||
+      followRaw !== undefined ||
+      followNext ? (
         <section aria-labelledby="incoming-follows" className="space-y-8">
           <h2 id="incoming-follows" className="text-base font-semibold">
             {t('requests.followRequests')}
           </h2>
           <p className="text-xs text-text-muted">{t('requests.followRequestsNote')}</p>
-          <ul className="nx-card divide-y divide-border">
-            {followRequests.map((request) => {
-              const action = <RequestActions kind="follow-incoming" id={request.followId} />;
-              return (
-                <li key={request.followId}>
-                  <PersonRow
-                    summary={people.get(request.userId)}
-                    since={request.requestedAt}
-                    sinceLabel={t('requests.asked')}
-                    action={action}
-                    unavailableAction={action}
-                  />
-                </li>
-              );
-            })}
-          </ul>
+          {followPage.kind === 'ready' ? (
+            <>
+              {followPage.items.length > 0 ? (
+                <ul className="nx-card divide-y divide-border">
+                  {followPage.items.map((request) => {
+                    const action = <RequestActions kind="follow-incoming" id={request.followId} />;
+                    return (
+                      <li key={request.followId}>
+                        <PersonRow
+                          summary={people.get(request.userId)}
+                          since={request.requestedAt}
+                          sinceLabel={t('requests.asked')}
+                          action={action}
+                          unavailableAction={action}
+                        />
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : (
+                <p className="nx-card p-16 text-sm text-text-muted">
+                  {t('requests.followPageEmpty')}
+                </p>
+              )}
+              {followCursor || followNext ? (
+                <nav
+                  aria-label={t('requests.followRequests')}
+                  className="flex flex-wrap justify-center gap-8"
+                >
+                  {followCursor ? (
+                    <Link
+                      href={requestsHref(raw, outgoingRaw)}
+                      prefetch={false}
+                      className="nx-btn-secondary"
+                    >
+                      {t('requests.followFirstPage')}
+                    </Link>
+                  ) : null}
+                  {followNext ? (
+                    <Link
+                      href={requestsHref(raw, outgoingRaw, followNext)}
+                      prefetch={false}
+                      className="nx-btn-secondary"
+                    >
+                      {t('common.showOlder')}
+                    </Link>
+                  ) : null}
+                </nav>
+              ) : null}
+            </>
+          ) : (
+            <div role="alert" className="nx-card space-y-8 p-16 text-sm text-danger">
+              <p>
+                {t(
+                  followPage.kind === 'invalid'
+                    ? 'requests.followCursorInvalid'
+                    : 'requests.partial',
+                )}
+              </p>
+              <a href={followRetryHref} className="nx-btn-secondary">
+                {t(followPage.kind === 'invalid' ? 'requests.followFirstPage' : 'common.retry')}
+              </a>
+            </div>
+          )}
         </section>
       ) : null}
 
@@ -403,13 +543,17 @@ export default async function RequestsPage({
                   className="flex flex-wrap justify-center gap-8"
                 >
                   {outgoingCursor ? (
-                    <Link href={requestsHref(raw)} prefetch={false} className="nx-btn-secondary">
+                    <Link
+                      href={requestsHref(raw, undefined, followRaw)}
+                      prefetch={false}
+                      className="nx-btn-secondary"
+                    >
                       {t('requests.outgoingFirstPage')}
                     </Link>
                   ) : null}
                   {outgoingNext ? (
                     <Link
-                      href={requestsHref(raw, outgoingNext)}
+                      href={requestsHref(raw, outgoingNext, followRaw)}
                       prefetch={false}
                       className="nx-btn-secondary"
                     >
@@ -434,16 +578,6 @@ export default async function RequestsPage({
             </div>
           )}
         </section>
-      ) : null}
-
-      {followRequests === null ? (
-        <p role="alert" className="nx-card p-16 text-sm text-danger">
-          {t('requests.partial')}{' '}
-          <a href={requestsHref(raw, outgoingRaw)} className="underline">
-            {t('common.retry')}
-          </a>
-          .
-        </p>
       ) : null}
     </div>
   );
