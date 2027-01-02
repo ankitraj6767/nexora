@@ -3,16 +3,25 @@
 Priority definitions and the quality gate: `docs/ROADMAP.md`.
 Feature-level status: `docs/product/FEATURE_MATRIX.md`.
 
-**Updated continuously.** A checkbox moves in the same pull request as the code.
+**Updated continuously.** A checkbox moves only with verified corresponding code and evidence.
 
-Last updated: 2026-12-25 · Current focus: **P0 launch stabilization and master requirements traceability;
+## Resumed development (2027-01-02)
+
+Source development resumed after the December 31 coding-cutoff checkpoint. The
+[January 2 local-setup documentation commit](https://github.com/ankitraj6767/nexora/commit/2dc4d9a56b9567983841509ad310e782a5bbb1c7)
+was verified on main: direct API contract run 733 passed, CI run 987 was pending when checked, and
+Deploy run 846 was skipped. These observations apply only to that revision; they do not establish
+current full CI, client acceptance or production readiness. The January 6 handoff target and separate
+operator prerequisites remain tracked in the [handoff checklist](docs/operations/CLIENT_HANDOFF_2027-01-06.md).
+
+Historical status (2026-12-25) · Focus at that checkpoint: **P0 launch stabilization and master requirements traceability;
 provider credentials, exact-SHA CI, device/staging verification and legal review outstanding**
 
-## Current development freeze pass (2026-12-25)
+## Historical development freeze pass (2026-12-25)
 
 The full 100-section master specification is tracked in
 [`docs/MASTER_REQUIREMENTS_TRACEABILITY.md`](docs/MASTER_REQUIREMENTS_TRACEABILITY.md). The coding
-cutoff is December 31, 2026; the client handoff is January 6, 2027. Track all requirements, not
+cutoff was set for December 31, 2026; the client handoff target was January 6, 2027. Track all requirements, not
 just the first-launch P0 subset. The [P0 acceptance evidence](docs/testing/P0_CROSS_CLIENT_ACCEPTANCE.md)
 and [handoff checklist](docs/operations/CLIENT_HANDOFF_2027-01-06.md) distinguish code, executed
 tests, explicitly later work, and external deployment prerequisites.

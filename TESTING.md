@@ -501,68 +501,66 @@ loses. If the suites are ever deliberately parallelised, the handles need a per-
 
 ## Commands
 
+Run commands from the repository root unless noted. See [Local Setup](LOCAL_SETUP.md) for the pinned
+toolchains, separate terminals and disposable local fixture prerequisites. Do not point smoke or
+browser tests at shared, staging or production services. These commands are available in the source;
+historical assertion totals above are not current-revision results.
+
 ```bash
-# Local stack, then the API and (optionally) the realtime gateway
-scripts/dev-up.sh                                    # PG + Redis + MinIO on non-colliding ports
-scripts/run-api.sh                                   # the API on :8080
-scripts/run-realtime.sh                              # the WebSocket gateway on :8081
-scripts/seed-dev.sh                                  # development seed data; safe to re-run
+# Start the disposable local dependencies, then run the API in a separate terminal.
+bash scripts/dev-up.sh
+bash scripts/run-api.sh 2>&1 | tee /tmp/nexora-api.log
+# After the API is healthy, optionally start the gateway in another terminal.
+bash scripts/run-realtime.sh
+# In another terminal, always pass the actual local API log for fixture verification codes.
+bash scripts/seed-dev.sh http://localhost:8080 /tmp/nexora-api.log
 
-# JUnit — no services needed, so this is the fastest useful signal
-pnpm backend:test                                    # earlier snapshot: 317 tests across platform and api
-cd backend && mvn -B -pl platform,api test           # the same thing directly
-cd backend && mvn -B -pl api test -Dtest=FeedRankerTest
-cd backend && mvn -B -pl api test -Dtest='*PasswordPolicyTest#*'
-# surefire detail, including the per-@Nested breakdown:
-#   backend/api/target/surefire-reports/*.txt
+# Ordinary JUnit tests (database opt-in tests require their separate fixture).
+pnpm backend:test
+# Focused tests from the root, including required reactor dependencies.
+bash scripts/mvnq.sh -pl api -am test -Dtest=FeedRankerTest -Dsurefire.failIfNoSpecifiedTests=false
+bash scripts/mvnq.sh -pl api -am test -Dtest=PasswordPolicyTest -Dsurefire.failIfNoSpecifiedTests=false
+bash scripts/mvnq.sh -pl api -am test -Dtest=ModuleBoundaryArchTest,LayerArchTest -Dsurefire.failIfNoSpecifiedTests=false
 
-# End to end against the running stack
-scripts/verify-schema.sh                             # schema invariants against the live database
-scripts/smoke-auth.sh                                # the auth flow, 48 assertions
-scripts/smoke-webauthn.sh                            # the passkey surface, 79 assertions
-scripts/smoke-privacy.sh                             # visibility evaluator, 49 assertions
-scripts/smoke-posts.sh                               # post audiences, 61 assertions
-scripts/smoke-social.sh                              # reactions and comments, 78 assertions
-scripts/smoke-friends.sh                             # friend requests, follow approval, blocks, 128 assertions
-scripts/smoke-feed.sh                                # the whole feed pipeline, 79 assertions
-scripts/smoke-notifications.sh                       # notifications, 82 assertions
-scripts/smoke-media.sh                               # the media pipeline against real MinIO, 69 assertions
-scripts/smoke-search.sh                              # search as a candidate set, 74 assertions
-scripts/smoke-moderation.sh                          # intake to appeal, 102 assertions
-scripts/smoke-messaging.sh                           # conversations and messages, 101 assertions
-scripts/smoke-admin.sh                               # the admin module and the audit chain, 88 assertions
-scripts/smoke-realtime.sh                            # the WebSocket gateway, 55 assertions
-scripts/verify-routes.sh                             # API_SPEC.md route block matches the source
-scripts/verify-routes.sh --fix                       # regenerate that block
-scripts/verify-format.sh                             # formatting is idempotent, not merely clean
-scripts/verify-all.sh                                # every suite above, one summary — do not run two at once
-scripts/mvnq.sh -pl api -am compile                  # quiet Maven: prints only warnings and the verdict
+# Existing local smoke suite: requires the disposable running API and its log.
+# See Local Setup for prerequisites; do not run two fixture suites concurrently.
+bash scripts/verify-all.sh http://localhost:8080 /tmp/nexora-api.log
+# Individual smoke scripts likewise take the base URL and actual log:
+bash scripts/smoke-posts.sh http://localhost:8080 /tmp/nexora-api.log
 
-# Browser. Both need the API already running, because Playwright cannot usefully own a Maven
-# process that has to migrate a database first. NEXORA_API_LOG must point at the API's log:
-# the suites read verification codes out of it, since there is deliberately no endpoint that
-# hands one out.
-NEXORA_API_LOG=/tmp/nexora-api.log pnpm --filter @nexora/web test:e2e     # 44 tests, chromium + Pixel 7
-NEXORA_API_LOG=/tmp/nexora-api.log pnpm --filter @nexora/admin test:e2e   # 11 tests, staff console
-pnpm --filter @nexora/web test:e2e -- --project=chromium
-pnpm typecheck                                       # tsc --noEmit across every workspace
+# Static checks.
+bash scripts/verify-routes.sh
+bash scripts/verify-format.sh
+pnpm format:check
+pnpm typecheck
+pnpm lint
 
-cd apps/mobile && flutter analyze --fatal-infos      # 0 issues; also a CI job
-cd apps/mobile && flutter test                       # 74 tests
-cd backend && mvn test -Dtest='ModuleBoundaryArchTest'  # module boundaries and the cycle check
+# Unit/component tests for each web client.
+pnpm --filter @nexora/web test
+pnpm --filter @nexora/admin test
+pnpm --filter @nexora/creator-studio test
 
-# Not written yet — listed as intent, not as available commands:
-#   pnpm --filter @nexora/web test                   # Vitest unit + component
-#   pnpm --filter @nexora/web test:a11y              # axe per component
-#   cd backend && mvn verify                         # Testcontainers integration layer
-#   cd backend && mvn test -Dtest='LayerArchTest'    # layers, guard purity — still absent
-#   cd apps/mobile && flutter test integration_test  # no integration or golden tests yet
+# Playwright starts the respective Next.js clients, not Maven or the database.
+# Run sequentially on the disposable stack with its actual log-provider file,
+# after installing the browsers and building required workspace packages.
+NEXORA_API_LOG=/tmp/nexora-api.log pnpm --filter @nexora/web test:e2e
+NEXORA_API_LOG=/tmp/nexora-api.log pnpm --filter @nexora/admin test:e2e
+NEXORA_API_LOG=/tmp/nexora-api.log pnpm --filter @nexora/creator-studio test:e2e
+NEXORA_API_LOG=/tmp/nexora-api.log pnpm --filter @nexora/web test:e2e --project=chromium
 
-# Historical example of PR gate commands, in order of how fast they fail
-pnpm format:check && bash scripts/verify-format.sh && pnpm typecheck && \
-  pnpm backend:test && bash scripts/verify-routes.sh && \
-  bash scripts/verify-all.sh http://localhost:8080 /tmp/nexora-api.log
+# Flutter commands use a subshell so later root commands stay in the right directory.
+(cd apps/mobile && flutter pub get)
+(cd apps/mobile && flutter gen-l10n)
+(cd apps/mobile && flutter analyze --fatal-infos)
+(cd apps/mobile && flutter test)
+# Separate host integration fixture; not an installed-device qualification.
+(cd apps/mobile && flutter test integration_test/app_test.dart -d flutter-tester)
+(cd apps/mobile && flutter test integration_test/feed_scroll_perf_test.dart -d flutter-tester)
 ```
+
+See the current [CI workflow](.github/workflows/ci.yml) and [master traceability matrix](docs/MASTER_REQUIREMENTS_TRACEABILITY.md)
+for the full strict, opt-in and release-gate inventory. A local command succeeding is not proof of
+all hosted lanes, installed-device behavior or real provider qualification.
 
 ## The hard floor
 
