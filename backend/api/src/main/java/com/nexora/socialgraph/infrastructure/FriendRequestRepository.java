@@ -126,6 +126,28 @@ public interface FriendRequestRepository extends JpaRepository<FriendRequestEnti
                 : findIncomingAfter(userId, State.PENDING, after, limit);
     }
 
+    /** Stable incoming pending queue; the literal state also permits the existing partial index. */
+    @Query(value = """
+            SELECT * FROM socialgraph_friend_request
+             WHERE addressee_id = :userId AND state = 'PENDING'
+             ORDER BY created_at DESC, id DESC
+             LIMIT :max
+            """, nativeQuery = true)
+    List<FriendRequestEntity> findIncomingKeysetFirst(@Param("userId") UUID userId,
+                                                     @Param("max") int max);
+
+    @Query(value = """
+            SELECT * FROM socialgraph_friend_request
+             WHERE addressee_id = :userId AND state = 'PENDING'
+               AND (created_at, id) < (:after, :afterId)
+             ORDER BY created_at DESC, id DESC
+             LIMIT :max
+            """, nativeQuery = true)
+    List<FriendRequestEntity> findIncomingKeysetAfter(@Param("userId") UUID userId,
+                                                     @Param("after") Instant after,
+                                                     @Param("afterId") UUID afterId,
+                                                     @Param("max") int max);
+
     // ------------------------------------------------------------------ outgoing
 
     @Query("""

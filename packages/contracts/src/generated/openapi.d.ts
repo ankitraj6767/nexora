@@ -3748,6 +3748,22 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/api/v1/graph/friend-requests/incoming/page": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["incomingFriendRequestsPage"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/api/v1/graph/friend-requests/outgoing": {
         readonly parameters: {
             readonly query?: never;
@@ -9214,6 +9230,13 @@ export interface components {
             /** Format: int64 */
             readonly totalCount?: number;
         };
+        readonly PageRequestView: {
+            readonly empty?: boolean;
+            readonly items?: readonly components["schemas"]["RequestView"][];
+            readonly nextCursor?: string;
+            /** Format: int64 */
+            readonly totalCount?: number;
+        };
         readonly PageShortVideoView: {
             readonly empty?: boolean;
             readonly items?: readonly components["schemas"]["ShortVideoView"][];
@@ -11079,6 +11102,7 @@ export type SchemaPagePostView = components['schemas']['PagePostView'];
 export type SchemaPagePublicSummary = components['schemas']['PagePublicSummary'];
 export type SchemaPageReactionActor = components['schemas']['PageReactionActor'];
 export type SchemaPageReportView = components['schemas']['PageReportView'];
+export type SchemaPageRequestView = components['schemas']['PageRequestView'];
 export type SchemaPageShortVideoView = components['schemas']['PageShortVideoView'];
 export type SchemaPageSignalView = components['schemas']['PageSignalView'];
 export type SchemaPageStaffSummary = components['schemas']['PageStaffSummary'];
@@ -17602,6 +17626,29 @@ export interface operations {
                 };
                 content: {
                     readonly "*/*": components["schemas"]["CountResponse"];
+                };
+            };
+        };
+    };
+    readonly incomingFriendRequestsPage: {
+        readonly parameters: {
+            readonly query?: {
+                readonly cursor?: string;
+                readonly limit?: number;
+            };
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["PageRequestView"];
                 };
             };
         };

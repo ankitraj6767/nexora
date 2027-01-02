@@ -155,6 +155,7 @@ REQUIRED = {
     "com.nexora.search.domain.PeopleSearchContinuationDbTest": 11,
     "com.nexora.socialgraph.domain.MutedKeywordWriteDbTest": 2,
     "com.nexora.socialgraph.domain.OutgoingFollowReceiptDbTest": 1,
+    "com.nexora.socialgraph.domain.IncomingFriendRequestPageDbTest": 6,
     "com.nexora.socialgraph.domain.OutgoingFriendRequestReceiptDbTest": 1,
     "com.nexora.socialgraph.domain.OwnBlockedPageDbTest": 2,
     "com.nexora.socialgraph.infrastructure.GraphAccountExportDbTest": 1,

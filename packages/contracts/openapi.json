@@ -6824,6 +6824,27 @@
         },
         "type": "object"
       },
+      "PageRequestView": {
+        "properties": {
+          "empty": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RequestView"
+            },
+            "type": "array"
+          },
+          "nextCursor": {
+            "type": "string"
+          },
+          "totalCount": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "PageShortVideoView": {
         "properties": {
           "empty": {
@@ -21191,6 +21212,46 @@
         },
         "tags": [
           "friend-request-controller"
+        ]
+      }
+    },
+    "/api/v1/graph/friend-requests/incoming/page": {
+      "get": {
+        "operationId": "incomingFriendRequestsPage",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageRequestView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "incoming-friend-request-page-controller"
         ]
       }
     },

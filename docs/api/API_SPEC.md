@@ -671,6 +671,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | POST   | `/api/v1/graph/follows/{targetId}`                                      | `users:follow:write:own`                                             |
 | GET    | `/api/v1/graph/friend-requests/incoming`                                | `users:friend:request:write:own`                                     |
 | GET    | `/api/v1/graph/friend-requests/incoming/count`                          | `users:friend:request:write:own`                                     |
+| GET    | `/api/v1/graph/friend-requests/incoming/page`                           | `users:friend:request:write:own`                                     |
 | GET    | `/api/v1/graph/friend-requests/outgoing`                                | `users:friend:request:write:own`                                     |
 | DELETE | `/api/v1/graph/friend-requests/{requestId}`                             | `users:friend:request:write:own`                                     |
 | POST   | `/api/v1/graph/friend-requests/{requestId}/accept`                      | `users:friend:request:write:own`                                     |
@@ -737,7 +738,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/users/me/preferences`                                          | `users:account:read:own`                                             |
 | PATCH  | `/api/v1/users/me/preferences`                                          | `users:profile:write:own`                                            |
 
-**510 routes.** Regenerate with `scripts/list-routes.sh`.
+**511 routes.** Regenerate with `scripts/list-routes.sh`.
 
 <!-- END GENERATED ROUTES -->
 
@@ -964,6 +965,19 @@ said. The authoritative list is §2.0; this section adds the semantics a path ta
 | POST · DELETE | `/graph/close-friends/{targetId}`                        | `users:closefriends:write:own`   | Requires an existing friendship — a close-friends tier that could include a non-friend makes the name misleading                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | GET           | `/graph/relationship/{targetId}`                         | `users:profile:read:public`      | One call for the whole relationship, so a client never makes five. Carries **no** `blocked` field: reaching this response at all means the pair is not blocked, since the gate `404`s a blocked pair from either side                                                                                                                                                                                                                                                                                                                                                                                                   |
 | GET           | `/graph/counts/{targetId}`                               | `users:profile:read:public`      | `null` rather than `0` for a count the viewer may not see. Zero would be a lie a client renders as a fact                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+
+**Signed incoming friend-request continuation — `GET /graph/friend-requests/incoming/page`.**
+The authenticated caller's current pending incoming queue, with optional `limit` (default 20 within
+the configured bound) and opaque `cursor`. The response is the existing page envelope with
+`items: RequestView[]` (`requestId`, requesting `userId`, optional `message`, `createdAt`),
+`nextCursor: string|null`, and `totalCount: null`; the cursor is null at the end of the current live
+queue. The existing page `empty` flag describes the returned items, not a separate queue count.
+The signed cursor is bound to the caller and this pending incoming endpoint and carries
+the full timestamp and request ID of the last returned row, ordered newest first. Decided requests
+leave the queue; newly arrived newer requests are seen on a deliberate refresh, not by traversing
+an existing older chain. Expired, invalid or incompatible cursors return `400 INVALID_CURSOR`;
+restart explicitly rather than substituting the legacy timestamp. The existing incoming array,
+outgoing array, count and decision routes are unchanged.
 
 **Paging the three lists.** Keyset on `(since, userId)`, newest first, never offset. Pass the last row's
 `since` as `before` (ISO-8601 instant) and its `userId` as `beforeId`. Both optional and additive: no cursor
