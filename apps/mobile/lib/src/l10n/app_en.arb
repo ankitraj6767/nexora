@@ -4672,5 +4672,11 @@
   "eventDateRangeButton": "Choose UTC dates",
   "eventDateRangeClear": "Clear dates",
   "eventDateRangeEmpty": "No upcoming public events in these UTC dates.",
-  "eventDateRangeReload": "Reload date range"
+  "eventDateRangeReload": "Reload date range",
+  "postMessageShareTitle": "Send link in a message",
+  "postMessageShareBody": "Only the post link will be sent. Recipients still need permission to view the post.",
+  "postMessageShareRecent": "Recent conversations",
+  "postMessageShareEmpty": "No available conversations in these recent results.",
+  "postMessageShareUnavailable": "Conversation unavailable. Reload the list before sending.",
+  "postMessageShareSent": "Post link sent."
 }

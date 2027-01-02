@@ -35,6 +35,7 @@ import '../moderation/report_sheet.dart';
 import 'bookmark_collections.dart';
 import 'post_extras.dart';
 import 'post_insights_sheet.dart';
+import 'post_message_share_sheet.dart';
 import '../../theme/brand.dart';
 import '../communities/community_removal.dart';
 
@@ -616,45 +617,53 @@ class _PostCardState extends State<PostCard> {
       builder: (context) => _privateModal(
         context,
         SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (selected.allowReshare) ...[
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (selected.allowReshare) ...[
+                  ListTile(
+                    leading: const Icon(Icons.repeat),
+                    title: Text(l10n.postRepost),
+                    subtitle: Text(l10n.postRepostBody),
+                    enabled: !_repostReview,
+                    onTap: _repostReview
+                        ? null
+                        : () => Navigator.of(context).pop('repost'),
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.format_quote),
+                    title: Text(l10n.postQuote),
+                    subtitle: Text(l10n.postQuoteBody),
+                    onTap: () => Navigator.of(context).pop('quote'),
+                  ),
+                ] else
+                  ListTile(
+                    leading: const Icon(Icons.repeat),
+                    // Stated rather than silently absent: the author turned resharing off, and that is
+                    // information, not a missing feature.
+                    title: Text(l10n.postReshareOff),
+                    subtitle: Text(l10n.postReshareOffBody),
+                    enabled: false,
+                  ),
+                if (owner != null && isPostMessageShareId(selected.id))
+                  ListTile(
+                    leading: const Icon(Icons.chat_bubble_outline),
+                    title: Text(l10n.postMessageShareTitle),
+                    onTap: () => Navigator.of(context).pop('message'),
+                  ),
                 ListTile(
-                  leading: const Icon(Icons.repeat),
-                  title: Text(l10n.postRepost),
-                  subtitle: Text(l10n.postRepostBody),
-                  enabled: !_repostReview,
-                  onTap: _repostReview
-                      ? null
-                      : () => Navigator.of(context).pop('repost'),
+                  leading: const Icon(Icons.ios_share),
+                  title: Text(l10n.postShareVia),
+                  onTap: () => Navigator.of(context).pop('system'),
                 ),
                 ListTile(
-                  leading: const Icon(Icons.format_quote),
-                  title: Text(l10n.postQuote),
-                  subtitle: Text(l10n.postQuoteBody),
-                  onTap: () => Navigator.of(context).pop('quote'),
+                  leading: const Icon(Icons.link),
+                  title: Text(l10n.actionCopyLink),
+                  onTap: () => Navigator.of(context).pop('copy'),
                 ),
-              ] else
-                ListTile(
-                  leading: const Icon(Icons.repeat),
-                  // Stated rather than silently absent: the author turned resharing off, and that is
-                  // information, not a missing feature.
-                  title: Text(l10n.postReshareOff),
-                  subtitle: Text(l10n.postReshareOffBody),
-                  enabled: false,
-                ),
-              ListTile(
-                leading: const Icon(Icons.ios_share),
-                title: Text(l10n.postShareVia),
-                onTap: () => Navigator.of(context).pop('system'),
-              ),
-              ListTile(
-                leading: const Icon(Icons.link),
-                title: Text(l10n.actionCopyLink),
-                onTap: () => Navigator.of(context).pop('copy'),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -664,6 +673,26 @@ class _PostCardState extends State<PostCard> {
     switch (action) {
       case 'copy':
         await _copyLink(selected, owner, epoch);
+      case 'message':
+        if (owner != null && current()) {
+          final services = _services;
+          final session = services.api.sessionGeneration;
+          await showModalBottomSheet<void>(
+            context: context,
+            isScrollControlled: true,
+            builder: (context) => _privateModal(
+              context,
+              PostMessageShareSheet(
+                services: services,
+                owner: owner,
+                epoch: epoch,
+                session: session,
+                postId: selected.id,
+                sourceCurrent: () => current() && identical(_post, selected),
+              ),
+            ),
+          );
+        }
       case 'system':
         if (anchor.mounted) {
           await _systemShare(anchor, selected, owner, epoch);

@@ -2568,5 +2568,11 @@
   "eventDateRangeButton": "اختيار تواريخ UTC",
   "eventDateRangeClear": "مسح التواريخ",
   "eventDateRangeEmpty": "لا توجد فعاليات عامة قادمة ضمن تواريخ UTC هذه.",
-  "eventDateRangeReload": "إعادة تحميل نطاق التواريخ"
+  "eventDateRangeReload": "إعادة تحميل نطاق التواريخ",
+  "postMessageShareTitle": "إرسال الرابط في رسالة",
+  "postMessageShareBody": "سيُرسل رابط المنشور فقط. ولا يزال المستلم بحاجة إلى إذن لعرض المنشور.",
+  "postMessageShareRecent": "المحادثات الأخيرة",
+  "postMessageShareEmpty": "لا توجد محادثات متاحة في هذه النتائج الأخيرة.",
+  "postMessageShareUnavailable": "المحادثة غير متاحة. أعد تحميل القائمة قبل الإرسال.",
+  "postMessageShareSent": "تم إرسال رابط المنشور."
 }

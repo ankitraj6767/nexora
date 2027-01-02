@@ -2569,5 +2569,11 @@
   "eventDateRangeButton": "UTC तिथियाँ चुनें",
   "eventDateRangeClear": "तिथियाँ हटाएँ",
   "eventDateRangeEmpty": "इन UTC तिथियों में कोई आगामी सार्वजनिक इवेंट नहीं है।",
-  "eventDateRangeReload": "तिथि सीमा फिर लोड करें"
+  "eventDateRangeReload": "तिथि सीमा फिर लोड करें",
+  "postMessageShareTitle": "संदेश में लिंक भेजें",
+  "postMessageShareBody": "केवल पोस्ट का लिंक भेजा जाएगा। पोस्ट देखने के लिए प्राप्तकर्ता को अनुमति चाहिए।",
+  "postMessageShareRecent": "हाल की बातचीत",
+  "postMessageShareEmpty": "इन हाल के नतीजों में कोई उपलब्ध बातचीत नहीं है।",
+  "postMessageShareUnavailable": "बातचीत उपलब्ध नहीं है। भेजने से पहले सूची फिर लोड करें।",
+  "postMessageShareSent": "पोस्ट का लिंक भेज दिया गया।"
 }

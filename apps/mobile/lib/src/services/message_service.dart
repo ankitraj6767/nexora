@@ -132,6 +132,48 @@ class MessageService {
     return CursorPage(items: conversations, nextCursor: next as String?);
   }
 
+  /// A fresh bounded picker read for an explicit link share. It never writes
+  /// the inbox cache or replaces the ordinary pagination sequence.
+  Future<List<Conversation>> recentShareTargetsExact() async {
+    var whole = false;
+    final json = await _api.readExactSession(
+      '/api/v1/conversations/page?limit=20',
+      fresh: true,
+      onHeaders: (headers) => whole = _wholeConversationJson(headers),
+    );
+    if (!whole ||
+        json is! Map<String, dynamic> ||
+        json['items'] is! List ||
+        (json['items'] as List).length > 20 ||
+        !json.containsKey('nextCursor') ||
+        !json.containsKey('totalCount') ||
+        json['totalCount'] != null) {
+      throw _conversationUnconfirmed();
+    }
+    final next = json['nextCursor'];
+    if (next != null && (next is! String || next.trim().isEmpty)) {
+      throw _conversationUnconfirmed();
+    }
+    final ids = <String>{};
+    final rows = <Conversation>[];
+    for (final raw in json['items'] as List) {
+      final row = _conversationReceipt(raw);
+      if (!ids.add(row.id)) throw _conversationUnconfirmed();
+      if (raw is! Map<String, dynamic> || raw['readOnly'] is! bool) {
+        throw _conversationUnconfirmed();
+      }
+      final request = raw['request'];
+      if (request != null &&
+          (request is! Map<String, dynamic> ||
+              request['incoming'] is! bool ||
+              !const ['PENDING', 'ACCEPTED'].contains(request['state']))) {
+        throw _conversationUnconfirmed();
+      }
+      rows.add(row);
+    }
+    return List.unmodifiable(rows);
+  }
+
   /// A fresh signed search, never the cached ordinary inbox and never a
   /// local search over message bodies. The server's existing projection
   /// decides which title/participant match is readable by this caller.
@@ -327,10 +369,14 @@ class MessageService {
 
   /// Member management depends on the current viewer's ordinary exact
   /// conversation receipt, not a partial body or a refreshed old credential.
-  Future<Conversation> ownedDetails(String conversationId) async {
+  Future<Conversation> ownedDetails(
+    String conversationId, {
+    bool fresh = false,
+  }) async {
     var whole = false;
     final json = await _api.readExactSession(
       '/api/v1/conversations/${Uri.encodeComponent(conversationId)}',
+      fresh: fresh,
       onHeaders: (headers) => whole = _wholeConversationJson(headers),
     );
     if (!whole || json is! Map<String, dynamic>) {
@@ -737,6 +783,7 @@ class MessageService {
     required String clientId,
     String? replyToMessageId,
     String? mediaAssetId,
+    bool requireTextReceipt = false,
   }) async {
     final viewer = _viewerId?.call();
     final epoch = _api.sessionGeneration;
@@ -773,7 +820,16 @@ class MessageService {
             : value.length == 1 &&
                   value.single is Map &&
                   (value.single as Map)['id'] == mediaAssetId);
-    if (!exactAssets(row['media']) ||
+    if ((requireTextReceipt &&
+            (row['kind'] != 'TEXT' ||
+                row['deletedForEveryone'] != false ||
+                row['editedFlag'] != false ||
+                row['fromBlockedAccount'] != false ||
+                row['pendingReview'] != false ||
+                row['forwarded'] != false ||
+                row['replyPreview'] != null ||
+                row['storyId'] != null)) ||
+        !exactAssets(row['media']) ||
         !exactAssets(row['attachments']) ||
         row['sentAt'] is! String ||
         (row['body'] != null && row['body'] is! String)) {
