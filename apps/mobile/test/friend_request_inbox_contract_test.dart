@@ -9,7 +9,7 @@ import 'package:nexora_mobile/src/features/profile/requests_screen.dart';
 import 'support/harness.dart';
 
 const incoming = '/api/v1/graph/friend-requests/incoming/page';
-const outgoing = '/api/v1/graph/friend-requests/outgoing';
+const outgoing = '/api/v1/graph/friend-requests/outgoing/page';
 const follows = '/api/v1/graph/follow-requests';
 const summaries = '/api/v1/users/summaries';
 const request = '00000000-0000-4000-8000-000000001001';
@@ -41,7 +41,7 @@ TestHarness fixture() {
   final h = TestHarness();
   h.backend
     ..on('GET', incoming, (_) => incomingPage([]))
-    ..on('GET', outgoing, (_) => <Object>[])
+    ..on('GET', outgoing, (_) => incomingPage([]))
     ..on('GET', follows, (_) => <Object>[]);
   return h;
 }
@@ -64,9 +64,17 @@ void main() {
         ..on(
           'GET',
           outgoing,
-          (_) => canceled
-              ? <Object>[]
-              : [row(id: sent, actor: masked, message: 'Masked private note')],
+          (_) => incomingPage(
+            canceled
+                ? <Object>[]
+                : [
+                    row(
+                      id: sent,
+                      actor: masked,
+                      message: 'Masked private note',
+                    ),
+                  ],
+          ),
         )
         ..on(
           'GET',

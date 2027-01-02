@@ -64,8 +64,13 @@ void main() {
           )
           ..on(
             'GET',
-            '/api/v1/graph/friend-requests/outgoing',
-            (_) => <Object>[],
+            '/api/v1/graph/friend-requests/outgoing/page',
+            (_) => {
+              'items': <Object>[],
+              'nextCursor': null,
+              'totalCount': null,
+              'empty': true,
+            },
           )
           ..on('GET', '/api/v1/graph/follow-requests', (_) => <Object>[]);
         await bootApp(tester, h);

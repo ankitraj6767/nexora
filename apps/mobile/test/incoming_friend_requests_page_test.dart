@@ -13,7 +13,7 @@ import 'support/harness.dart';
 const base = '/api/v1/graph/friend-requests';
 const incoming = '$base/incoming/page';
 const legacy = '$base/incoming';
-const outgoing = '$base/outgoing';
+const outgoing = '$base/outgoing/page';
 const follows = '/api/v1/graph/follow-requests';
 const summaries = '/api/v1/users/summaries';
 const token = 'opaque+/=%?Ω';
@@ -56,7 +56,7 @@ class Fixture {
     h.backend
       ..on('GET', incoming, (_) => page([]))
       ..on('GET', legacy, (_) => <Object>[])
-      ..on('GET', outgoing, (_) => <Object>[])
+      ..on('GET', outgoing, (_) => page([]))
       ..on('GET', follows, (_) => <Object>[])
       ..on(
         'GET',
@@ -115,7 +115,7 @@ void main() {
           expect(r.url.queryParameters, {'limit': '30', 'cursor': token});
           return page([row(2)]);
         })
-        ..on('GET', outgoing, (_) => [row(4)])
+        ..on('GET', outgoing, (_) => page([row(4)]))
         ..on('GET', follows, (_) => [follow(5)]);
       await f.open(t);
       final l = await english();
@@ -245,7 +245,7 @@ void main() {
       final f = Fixture();
       var reads = 0, attempts = 0;
       f.h.backend
-        ..on('GET', outgoing, (_) => [row(4)])
+        ..on('GET', outgoing, (_) => page([row(4)]))
         ..on('GET', follows, (_) => [follow(5)])
         ..on('GET', incoming, (r) {
           final c = r.url.queryParameters['cursor'];
@@ -324,7 +324,7 @@ void main() {
       final held = Completer<Object?>();
       f.h.backend
         ..on('GET', incoming, (_) => held.future)
-        ..on('GET', outgoing, (_) => [row(4)])
+        ..on('GET', outgoing, (_) => page([row(4)]))
         ..on('GET', follows, (_) => [follow(5)]);
       await f.open(t, settle: false);
       for (var i = 0; i < 8; i++) {
@@ -351,7 +351,7 @@ void main() {
       final f = Fixture();
       var reads = 0;
       f.h.backend
-        ..on('GET', outgoing, (_) => [row(4)])
+        ..on('GET', outgoing, (_) => page([row(4)]))
         ..on('GET', follows, (_) => [follow(5)])
         ..on('GET', incoming, (r) {
           if (r.url.queryParameters['cursor'] != null) {
@@ -381,9 +381,9 @@ void main() {
         ..on(
           'GET',
           outgoing,
-          (_) => [
+          (_) => page([
             {...row(4), 'userId': user(3)},
-          ],
+          ]),
         )
         ..on('GET', follows, (_) => [follow(5)]);
       await f.open(t);
@@ -485,10 +485,10 @@ void main() {
           'GET',
           outgoing,
           (_) => ++outgoingReads == 1
-              ? [
+              ? page([
                   {'userId': user(4)},
-                ]
-              : [row(4)],
+                ])
+              : page([row(4)]),
         )
         ..on(
           'GET',

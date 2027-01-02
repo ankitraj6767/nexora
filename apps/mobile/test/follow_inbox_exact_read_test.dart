@@ -13,7 +13,7 @@ import 'support/harness.dart';
 
 const _follow = '/api/v1/graph/follow-requests';
 const _friends = '/api/v1/graph/friend-requests/incoming/page';
-const _sent = '/api/v1/graph/friend-requests/outgoing';
+const _sent = '/api/v1/graph/friend-requests/outgoing/page';
 const _summaries = '/api/v1/users/summaries';
 const _retry = Key('follow-requests-retry');
 const _stamp = '2026-12-12T09:00:00.123456Z';
@@ -38,7 +38,7 @@ Future<void> _open(
   bool settle = true,
   bool ordinaryRoute = false,
 }) async {
-  h.backend.on('GET', _sent, (_) => <Object>[]);
+  h.backend.on('GET', _sent, (_) => _incomingPage([]));
   if (ordinaryRoute) {
     await bootApp(tester, h);
     final shell = tester.element(find.byType(HomeShell));

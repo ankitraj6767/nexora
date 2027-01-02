@@ -379,6 +379,29 @@ class SocialService {
     String actor, {
     String? cursor,
     bool Function()? scopeCurrent,
+  }) => _readOwnSignedFriendRequestPage(
+    actor,
+    incoming: true,
+    cursor: cursor,
+    scopeCurrent: scopeCurrent,
+  );
+
+  Future<CursorPage<FriendRequest>> readOwnOutgoingFriendRequestPage(
+    String actor, {
+    String? cursor,
+    bool Function()? scopeCurrent,
+  }) => _readOwnSignedFriendRequestPage(
+    actor,
+    incoming: false,
+    cursor: cursor,
+    scopeCurrent: scopeCurrent,
+  );
+
+  Future<CursorPage<FriendRequest>> _readOwnSignedFriendRequestPage(
+    String actor, {
+    required bool incoming,
+    String? cursor,
+    bool Function()? scopeCurrent,
   }) async {
     const limit = 30;
     final epoch = _api.credentialEpoch, session = _api.sessionGeneration;
@@ -388,22 +411,20 @@ class SocialService {
           epoch != _api.credentialEpoch ||
           session != _api.sessionGeneration ||
           scopeCurrent?.call() == false) {
-        throw const FormatException('Incoming friend request scope retired');
+        throw const FormatException('Friend request scope retired');
       }
     }
 
     requireCurrent();
     if (cursor != null && cursor.trim().isEmpty) {
-      throw const FormatException(
-        'Invalid incoming friend request continuation',
-      );
+      throw const FormatException('Invalid friend request continuation');
     }
     final query = Uri(
       queryParameters: {'limit': '$limit', 'cursor': ?cursor},
     ).query;
     var whole = false;
     final payload = await _api.readExactSession(
-      '/api/v1/graph/friend-requests/incoming/page?$query',
+      '/api/v1/graph/friend-requests/${incoming ? 'incoming' : 'outgoing'}/page?$query',
       fresh: true,
       onHeaders: (headers) => whole = _wholeFollowRequestJson(headers),
     );
@@ -413,7 +434,7 @@ class SocialService {
         !payload.containsKey('nextCursor') ||
         !payload.containsKey('totalCount') ||
         payload['totalCount'] != null) {
-      throw const FormatException('Unconfirmed incoming friend request page');
+      throw const FormatException('Unconfirmed friend request page');
     }
     final rows = _parseOwnFriendRequests(
       payload['items'],
@@ -427,14 +448,14 @@ class SocialService {
         payload['empty'] != rows.isEmpty ||
         (next != null &&
             (next is! String || next.trim().isEmpty || next == cursor))) {
-      throw const FormatException('Invalid incoming friend request page');
+      throw const FormatException('Invalid friend request page');
     }
     return CursorPage(items: rows, nextCursor: next as String?);
   }
 
   /// The native keyset is (createdAt DESC, requestId DESC), not a locally
   /// manufactured cursor. Both timestamps here came from verified rows.
-  static bool incomingFriendRequestOlder(
+  static bool signedFriendRequestOlder(
     FriendRequest previous,
     FriendRequest row,
   ) {
@@ -483,7 +504,7 @@ class SocialService {
       );
       if (signed &&
           rows.isNotEmpty &&
-          !incomingFriendRequestOlder(rows.last, request)) {
+          !signedFriendRequestOlder(rows.last, request)) {
         return null;
       }
       rows.add(request);

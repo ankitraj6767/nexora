@@ -48,7 +48,7 @@ class _RequestsScreenState extends State<RequestsScreen> {
   _InboxScope? _loadingFollowScope;
   _InboxScope? _observedScope;
   bool _incomingLoading = false, _incomingLoadingMore = false;
-  bool _outgoingLoading = false;
+  bool _outgoingLoading = false, _outgoingLoadingMore = false;
   bool _followLoading = false;
   bool _followSummariesVerified = false;
   int _incomingRead = 0, _outgoingRead = 0, _followRead = 0;
@@ -56,6 +56,10 @@ class _RequestsScreenState extends State<RequestsScreen> {
   Object? _incomingError;
   bool _incomingRestartRequired = false;
   final _incomingSeenCursors = <String>{};
+  String? _outgoingCursor;
+  Object? _outgoingError;
+  bool _outgoingRestartRequired = false;
+  final _outgoingSeenCursors = <String>{};
   final _busy = <String>{};
   late final Services _services;
   StreamSubscription<void>? _credentials;
@@ -109,6 +113,10 @@ class _RequestsScreenState extends State<RequestsScreen> {
     _verifiedOutgoingScope = null;
     _outgoing = const [];
     _outgoingPeople = const {};
+    _outgoingCursor = null;
+    _outgoingSeenCursors.clear();
+    _outgoingRestartRequired = false;
+    _outgoingError = null;
   }
 
   void _retireScope() {
@@ -127,6 +135,7 @@ class _RequestsScreenState extends State<RequestsScreen> {
       _incomingLoading = false;
       _incomingLoadingMore = false;
       _outgoingLoading = false;
+      _outgoingLoadingMore = false;
       _followLoading = false;
       _followSummariesVerified = false;
       _follows = const [];
@@ -139,7 +148,7 @@ class _RequestsScreenState extends State<RequestsScreen> {
     _observedScope = _currentInboxScope();
     await Future.wait([
       _loadIncoming(forceFresh: afterDecision),
-      _loadOutgoing(),
+      _loadOutgoing(forceFresh: afterDecision),
       _loadFollows(),
     ]);
   }
@@ -179,6 +188,7 @@ class _RequestsScreenState extends State<RequestsScreen> {
       _incomingLoading = false;
       _incomingLoadingMore = false;
       _outgoingLoading = false;
+      _outgoingLoadingMore = false;
     });
   }
 
@@ -273,7 +283,7 @@ class _RequestsScreenState extends State<RequestsScreen> {
           _overlap(_incoming, page.items) ||
           (_incoming.isNotEmpty &&
               page.items.isNotEmpty &&
-              !SocialService.incomingFriendRequestOlder(
+              !SocialService.signedFriendRequestOlder(
                 _incoming.last,
                 page.items.first,
               ))) {
@@ -311,40 +321,129 @@ class _RequestsScreenState extends State<RequestsScreen> {
     }
   }
 
-  Future<void> _loadOutgoing() async {
+  Future<void> _loadOutgoing({bool forceFresh = false}) async {
     final scope = _currentInboxScope();
+    final preserve =
+        !forceFresh &&
+        scope != null &&
+        scope == _verifiedOutgoingScope &&
+        _outgoingRestartRequired;
+    if (preserve && _outgoingLoadingMore) return;
     final read = ++_outgoingRead;
     setState(() {
-      _outgoingLoading = scope != null;
+      if (!preserve) _clearOutgoingProjection();
+      _outgoingLoading = scope != null && !preserve;
+      _outgoingLoadingMore = preserve;
       _loadingOutgoingScope = scope;
-      _clearOutgoingProjection();
     });
     if (scope == null) return;
     bool current() =>
         mounted && read == _outgoingRead && scope == _currentInboxScope();
     try {
-      final rows = await scope.services.social.readOwnFriendRequests(
+      final page = await scope.services.social.readOwnOutgoingFriendRequestPage(
         scope.actor,
-        incoming: false,
+        scopeCurrent: current,
       );
       if (!current()) return;
-      if (rows == null) {
-        throw const FormatException('Unconfirmed outgoing requests');
-      }
-      final people = await _hydrateFriends(scope, rows, current);
+      final people = await _hydrateFriends(scope, page.items, current);
       if (!current()) return;
-      if (_verifiedIncomingScope == scope && _overlap(_incoming, rows)) {
+      if (_verifiedIncomingScope == scope && _overlap(page.items, _incoming)) {
         _retireContradictoryFriends();
         return;
       }
       setState(() {
         _verifiedOutgoingScope = scope;
-        _outgoing = rows;
+        _outgoing = page.items;
         _outgoingPeople = people;
+        _outgoingCursor = page.nextCursor;
+        _outgoingSeenCursors.clear();
+        if (_outgoingCursor != null) _outgoingSeenCursors.add(_outgoingCursor!);
+        _outgoingError = null;
+        _outgoingRestartRequired = false;
         _outgoingLoading = false;
+        _outgoingLoadingMore = false;
       });
-    } catch (_) {
-      if (current()) setState(() => _outgoingLoading = false);
+    } catch (error) {
+      if (!current()) return;
+      setState(() {
+        if (!preserve || _definitiveUnavailable(error)) {
+          _clearOutgoingProjection();
+        }
+        _outgoingError = error;
+        _outgoingLoading = false;
+        _outgoingLoadingMore = false;
+      });
+    }
+  }
+
+  Future<void> _loadOutgoingMore() async {
+    final scope = _currentInboxScope(), cursor = _outgoingCursor;
+    final read = _outgoingRead;
+    if (scope == null ||
+        scope != _verifiedOutgoingScope ||
+        cursor == null ||
+        _outgoingLoading ||
+        _outgoingLoadingMore ||
+        _outgoingRestartRequired) {
+      return;
+    }
+    bool current() =>
+        mounted &&
+        read == _outgoingRead &&
+        scope == _currentInboxScope() &&
+        scope == _verifiedOutgoingScope &&
+        cursor == _outgoingCursor;
+    setState(() {
+      _outgoingLoadingMore = true;
+      _outgoingError = null;
+    });
+    try {
+      final page = await scope.services.social.readOwnOutgoingFriendRequestPage(
+        scope.actor,
+        cursor: cursor,
+        scopeCurrent: current,
+      );
+      if (!current()) return;
+      if ((page.nextCursor != null &&
+              _outgoingSeenCursors.contains(page.nextCursor)) ||
+          _overlap(_outgoing, page.items) ||
+          (_outgoing.isNotEmpty &&
+              page.items.isNotEmpty &&
+              !SocialService.signedFriendRequestOlder(
+                _outgoing.last,
+                page.items.first,
+              ))) {
+        throw const FormatException(
+          'Inconsistent outgoing friend request continuation',
+        );
+      }
+      final people = await _hydrateFriends(scope, page.items, current);
+      if (!current()) return;
+      if (_verifiedIncomingScope == scope && _overlap(page.items, _incoming)) {
+        _retireContradictoryFriends();
+        return;
+      }
+      setState(() {
+        _outgoing = [..._outgoing, ...page.items];
+        _outgoingPeople = {..._outgoingPeople, ...people};
+        _outgoingCursor = page.nextCursor;
+        if (_outgoingCursor != null) _outgoingSeenCursors.add(_outgoingCursor!);
+        _outgoingLoadingMore = false;
+      });
+    } catch (error) {
+      if (!current()) return;
+      setState(() {
+        _outgoingLoadingMore = false;
+        if (_definitiveUnavailable(error)) {
+          _clearOutgoingProjection();
+        } else if (error is ApiException &&
+            error.status == 400 &&
+            error.code == 'INVALID_CURSOR') {
+          _outgoingCursor = null;
+          _outgoingRestartRequired = true;
+        }
+        _outgoingError = error;
+      });
     }
   }
 
@@ -449,6 +548,8 @@ class _RequestsScreenState extends State<RequestsScreen> {
         _followSummariesVerified;
     final incomingContinuation =
         _incomingCursor != null || _incomingRestartRequired;
+    final outgoingContinuation =
+        _outgoingCursor != null || _outgoingRestartRequired;
     final isEmpty =
         verifiedIncoming &&
         verifiedOutgoing &&
@@ -456,6 +557,7 @@ class _RequestsScreenState extends State<RequestsScreen> {
         _incoming.isEmpty &&
         !incomingContinuation &&
         _outgoing.isEmpty &&
+        !outgoingContinuation &&
         _follows.isEmpty;
 
     return Scaffold(
@@ -537,7 +639,9 @@ class _RequestsScreenState extends State<RequestsScreen> {
                     for (final request in _follows)
                       _followRow(request, scope, l10n),
                   ],
-                  if (!verifiedOutgoing || _outgoing.isNotEmpty)
+                  if (!verifiedOutgoing ||
+                      _outgoing.isNotEmpty ||
+                      outgoingContinuation)
                     _SectionHeader(label: l10n.followRequestsSent),
                   if (_outgoingLoading && scope == _loadingOutgoingScope)
                     const Center(child: CircularProgressIndicator())
@@ -548,9 +652,44 @@ class _RequestsScreenState extends State<RequestsScreen> {
                       l10n,
                     )
                   else ...[
-                    if (_outgoing.length == 30) _recentOnly(l10n),
                     for (final request in _outgoing)
                       _friendRow(request, scope, l10n, incoming: false),
+                    if (_outgoingLoadingMore)
+                      const PaginationFooter(isLoading: true)
+                    else if (_outgoingRestartRequired)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: Space.x16,
+                        ),
+                        child: Column(
+                          children: [
+                            Text(
+                              describeError(_outgoingError!),
+                              textAlign: TextAlign.center,
+                            ),
+                            TextButton.icon(
+                              key: const Key('friend-outgoing-reload'),
+                              onPressed: _loadOutgoing,
+                              icon: const Icon(Icons.refresh),
+                              label: Text(l10n.communityOwnPendingRefresh),
+                            ),
+                          ],
+                        ),
+                      )
+                    else if (_outgoingError != null)
+                      PaginationFooter(
+                        isLoading: false,
+                        error: _outgoingError,
+                        onRetry: _loadOutgoingMore,
+                      )
+                    else if (_outgoingCursor != null)
+                      Center(
+                        child: TextButton(
+                          key: const Key('friend-outgoing-load-more'),
+                          onPressed: _loadOutgoingMore,
+                          child: Text(l10n.ownListLoadMore),
+                        ),
+                      ),
                   ],
                   const SizedBox(height: Space.x24),
                 ],
