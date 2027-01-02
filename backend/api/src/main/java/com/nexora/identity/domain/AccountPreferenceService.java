@@ -44,11 +44,14 @@ public class AccountPreferenceService implements ContentLanguagePreferences, Bir
     public Preferences update(UUID userId, List<String> contentLanguages, Boolean translateAutomatically) {
         // Validated before the row is read, so a refused list costs no query.
         List<String> normalised = contentLanguages == null ? null : ContentLanguages.normalise(contentLanguages);
-        UserEntity user = users.findById(userId)
-                .orElseThrow(() -> NexoraException.notFound(ErrorCode.USER_NOT_FOUND));
         if (normalised == null && translateAutomatically == null) {
-            return toPreferences(user);
+            return users.findById(userId).map(AccountPreferenceService::toPreferences)
+                    .orElseThrow(() -> NexoraException.notFound(ErrorCode.USER_NOT_FOUND));
         }
+        // Both ordinary preference writers share this existing account-row lock. A sparse patch must
+        // merge against the committed values, not overwrite another device's unrelated choice.
+        UserEntity user = users.findByIdForUpdate(userId)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.USER_NOT_FOUND));
         user.changeContentLanguagePreferences(normalised, translateAutomatically, clock.instant());
         users.save(user);
         return toPreferences(user);

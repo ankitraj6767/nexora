@@ -698,7 +698,8 @@ public class AccountDirectoryService implements AccountDirectory {
         String normalisedLocale = locale == null ? null : normaliseLocale(locale);
         String normalisedZone = timezone == null ? null : normaliseTimezone(timezone);
 
-        UserEntity user = users.findById(userId)
+        // Serialize sparse locale/timezone and reading-language changes on the same existing row.
+        UserEntity user = users.findByIdForUpdate(userId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.USER_NOT_FOUND));
         user.changeLocalePreferences(normalisedLocale, normalisedZone, clock.instant());
         users.save(user);
