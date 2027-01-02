@@ -1,6 +1,10 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { api, ApiError } from './api';
-import { checkedEngagementSeries, readEngagementSeries } from './engagement-receipt';
+import {
+  checkedEngagementSeries,
+  readEngagementSeries,
+  selectedEngagementWindow,
+} from './engagement-receipt';
 vi.mock('./api', async (original) => ({
   ...(await original<typeof import('./api')>()),
   api: vi.fn(),
@@ -67,4 +71,38 @@ it('native forbidden distinct from failed transport', async () => {
     .mockRejectedValueOnce(new Error('offline'));
   expect(await readEngagementSeries()).toEqual({ status: 'denied' });
   expect(await readEngagementSeries()).toEqual({ status: 'unavailable' });
+});
+
+it.each([7, 90] as const)(
+  'exact selected %s-day native receipt and request, no silent fallback',
+  async (window) => {
+    const start = Date.UTC(2026, 8, 1);
+    const interval = Array.from({ length: window }, (_, i) => ({
+      date: new Date(start + i * 86_400_000).toISOString().slice(0, 10),
+      ...zero,
+    }));
+    const series = {
+      ...valid,
+      from: interval[0]?.date,
+      to: interval.at(-1)?.date,
+      days: interval,
+      totals: zero,
+    };
+    vi.mocked(api).mockResolvedValueOnce(series).mockResolvedValueOnce(valid);
+    expect(await readEngagementSeries(window)).toEqual({ status: 'ready', series });
+    expect(api).toHaveBeenNthCalledWith(1, '/api/v1/creators/me/engagement/series?days=' + window, {
+      expectedStatus: 200,
+      cache: 'no-store',
+    });
+    expect(await readEngagementSeries(window)).toEqual({ status: 'unavailable' });
+    expect(
+      checkedEngagementSeries({ ...series, days: [interval[0], ...interval.slice(0, -1)] }, window),
+    ).toBeNull();
+    expect(
+      checkedEngagementSeries({ ...series, postsCovered: 500, postsTruncated: false }, window),
+    ).toBeNull();
+  },
+);
+it.each(['', '07', '31', ['7', '90'], 30, null])('rejects noncanonical period %j', (raw) => {
+  expect(selectedEngagementWindow(raw)).toBeNull();
 });

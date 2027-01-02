@@ -1,7 +1,14 @@
 import { api, ApiError, redirectUnauthenticated } from './api';
 import type { CreatorEngagementSeries, EngagementPoint } from './types';
 const DAY = 86_400_000;
-const WINDOW = 30;
+export const ENGAGEMENT_WINDOW = 30;
+export const ENGAGEMENT_WINDOWS = [7, 30, 90] as const;
+export type EngagementWindow = (typeof ENGAGEMENT_WINDOWS)[number];
+
+export function selectedEngagementWindow(raw: unknown): EngagementWindow | null {
+  if (raw === undefined) return ENGAGEMENT_WINDOW;
+  return ENGAGEMENT_WINDOWS.find((window) => String(window) === raw) ?? null;
+}
 const MAX_POSTS = 500;
 const metrics = ['reactions', 'comments', 'shares', 'impressions'] as const;
 function object(raw: unknown): Record<string, unknown> | null {
@@ -28,7 +35,10 @@ function point(raw: unknown): EngagementPoint | null {
     impressions: r.impressions,
   };
 }
-export function checkedEngagementSeries(raw: unknown): CreatorEngagementSeries | null {
+export function checkedEngagementSeries(
+  raw: unknown,
+  window: EngagementWindow = ENGAGEMENT_WINDOW,
+): CreatorEngagementSeries | null {
   const r = object(raw);
   if (
     !r ||
@@ -38,11 +48,11 @@ export function checkedEngagementSeries(raw: unknown): CreatorEngagementSeries |
     r.postsCovered > MAX_POSTS ||
     r.postsTruncated !== (r.postsCovered === MAX_POSTS) ||
     !Array.isArray(r.days) ||
-    r.days.length !== WINDOW
+    r.days.length !== window
   )
     return null;
   const start = Date.parse(r.from);
-  if (Date.parse(r.to) - start !== (WINDOW - 1) * DAY) return null;
+  if (Date.parse(r.to) - start !== (window - 1) * DAY) return null;
   const totals = point(r.totals);
   if (!totals || object(r.totals)?.date != null) return null;
   const days: CreatorEngagementSeries['days'] = [];
@@ -70,13 +80,16 @@ export function checkedEngagementSeries(raw: unknown): CreatorEngagementSeries |
 export type EngagementRead =
   | { status: 'ready'; series: CreatorEngagementSeries }
   | { status: 'denied' | 'unavailable' };
-export async function readEngagementSeries(): Promise<EngagementRead> {
+export async function readEngagementSeries(
+  window: EngagementWindow = ENGAGEMENT_WINDOW,
+): Promise<EngagementRead> {
   try {
     const series = checkedEngagementSeries(
-      await api<unknown>(`/api/v1/creators/me/engagement/series?days=${WINDOW}`, {
+      await api<unknown>(`/api/v1/creators/me/engagement/series?days=${window}`, {
         expectedStatus: 200,
         cache: 'no-store',
       }),
+      window,
     );
     return series ? { status: 'ready', series } : { status: 'unavailable' };
   } catch (error) {

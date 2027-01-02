@@ -9,6 +9,7 @@ import { ApiError } from '@/lib/api';
 import * as formats from '@/lib/format';
 import * as summary from '@/lib/audience-summary';
 import * as receipts from './overview-receipt';
+import * as engagementReceipt from '@/lib/engagement-receipt';
 import { checkedPageInsights } from './pages/[pageId]/insights/insights-receipt';
 type Page = typeof import('./page').default;
 const userId = '00000000-0000-4000-8000-000000000001';
@@ -47,7 +48,9 @@ async function render(
   insights: Record<string, unknown> = {},
   engagement: unknown = { status: 'denied' },
   dashboards: Record<string, unknown> = {},
+  days?: string | string[],
 ) {
+  const readEngagement = vi.fn().mockResolvedValue(engagement);
   const api = vi.fn((path: string, _options: unknown) => {
     let result: unknown;
     if (path === '/api/v1/users/me')
@@ -80,7 +83,7 @@ async function render(
     '@/components/EngagementPanel': {
       EngagementPanel: () => createElement('p', null, 'Verified daily engagement chart'),
     },
-    '@/lib/engagement-receipt': { readEngagementSeries: () => Promise.resolve(engagement) },
+    '@/lib/engagement-receipt': { ...engagementReceipt, readEngagementSeries: readEngagement },
     '@/components/DailyBars': {
       DailyBars: ({ label, points }: { label: string; points: { value: number }[] }) =>
         createElement('p', null, `${label}; first count: ${points[0]?.value}`),
@@ -101,7 +104,11 @@ async function render(
     if (!(n in deps)) throw Error(n);
     return deps[n];
   });
-  return { api, html: renderToStaticMarkup(await out.default()) };
+  return {
+    api,
+    readEngagement,
+    html: renderToStaticMarkup(await out.default({ searchParams: Promise.resolve({ days }) })),
+  };
 }
 it('genuine native200 empty own posts render zero; denied list never claims zero', async () => {
   const zero = await render([]);
@@ -194,4 +201,34 @@ it('renders native interactions-per-impression above 100%, genuine zero and no i
   const malformed = await render([], undefined, {}, undefined, { '7': dashboard(2, 1, 0, 2, 1) });
   expect(malformed.html).toContain('Not available');
   expect(malformed.html).not.toContain('>100.0%<');
+});
+
+it.each(['7', '30', '90'])(
+  'Overview selects exact %s day period and preserves chart',
+  async (days) => {
+    const result = await render([], { items: [] }, {}, { status: 'ready', series: {} }, {}, days);
+    expect(result.readEngagement).toHaveBeenCalledExactlyOnceWith(Number(days));
+    expect(result.html).toContain(
+      '<option value="' + days + '" selected="">Last ' + days + ' days</option>',
+    );
+    expect(result.html).toContain('Daily engagement period (UTC)');
+    expect(result.html).toContain('Verified daily engagement chart');
+  },
+);
+it.each(['', '07', '31', ['7', '90']])(
+  'invalid/duplicate period does not issue engagement read; recent panel remains',
+  async (days) => {
+    const result = await render([], { items: [] }, {}, { status: 'ready', series: {} }, {}, days);
+    expect(result.readEngagement).not.toHaveBeenCalled();
+    expect(result.html).toContain('Choose a supported daily engagement period.');
+    expect(result.html).toContain('Return to last 30 days');
+    expect(result.html).toContain('Posts counted: 0');
+    expect(result.html).not.toContain('Verified daily engagement chart');
+  },
+);
+it('absent selection uses default 30 while denied chart stays distinct', async () => {
+  const result = await render([]);
+  expect(result.readEngagement).toHaveBeenCalledExactlyOnceWith(30);
+  expect(result.html).toContain('Daily engagement insights are not available to this account.');
+  expect(result.html).not.toContain('Daily engagement period (UTC)');
 });

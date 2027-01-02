@@ -13,7 +13,12 @@ import { MANAGED_PAGE_LIMIT } from '@/lib/audience-summary';
 import { AccessNotice, ErrorNote, PageHeader, StatTile, VerifiedBadge } from '@/components/ui';
 import { DailyBars } from '@/components/DailyBars';
 import { EngagementPanel } from '@/components/EngagementPanel';
-import { readEngagementSeries } from '@/lib/engagement-receipt';
+import {
+  readEngagementSeries,
+  selectedEngagementWindow,
+  ENGAGEMENT_WINDOW,
+  ENGAGEMENT_WINDOWS,
+} from '@/lib/engagement-receipt';
 import type { CreatorDashboard, ProfileView } from '@/lib/types';
 
 /** The windows the page-engagement comparison reads. Each is a real total from the server. */
@@ -41,7 +46,7 @@ export const metadata: Metadata = { title: 'Overview' };
  * <h2>Engagement over time, from what the server actually measures</h2>
  * What exists:
  *
- *   - `GET /creators/me/engagement/series?days=30` — reactions, comments, shares and impressions per UTC
+ *   - `GET /creators/me/engagement/series?days=N` — reactions, comments, shares and impressions per UTC
  *     day on the account's own posts, each counted on the day it happened. Drawn as four small charts;
  *   - `GET /creators/me/dashboard?days=N` — page engagement *totals* over a trailing window. Read at 7,
  *     30 and 90 days, those are three real measurements a creator can compare ("is the last week better
@@ -53,7 +58,12 @@ export const metadata: Metadata = { title: 'Overview' };
  * counts are totals per post, and spreading them across the dates the posts were written would draw
  * engagement on days it did not happen. The per-day chart is the series above, never those totals.
  */
-export default async function OverviewPage() {
+export default async function OverviewPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ days?: string | string[] }>;
+}) {
+  const days = selectedEngagementWindow((await searchParams).days);
   const me = await api<ProfileView>('/api/v1/users/me');
 
   // A denied or malformed recent post list is not an authoritative count of zero posts.
@@ -86,8 +96,8 @@ export default async function OverviewPage() {
 
   // Daily engagement on the account's own posts. `null` for an account without the creator permission, which
   // then simply has no chart rather than a refusal in the middle of its overview.
-  const engagement = await readEngagementSeries();
-  const engagementSeries = engagement.status === 'ready' ? engagement.series : null;
+  const engagement = days === null ? null : await readEngagementSeries(days);
+  const engagementSeries = engagement?.status === 'ready' ? engagement.series : null;
 
   // Page engagement at three windows. `null` when the account holds no creator permission, which is
   // the same answer for every window, so the section is omitted rather than shown three times refused.
@@ -195,9 +205,37 @@ export default async function OverviewPage() {
         .
       </p>
 
-      {engagementSeries ? (
+      {engagement?.status !== 'denied' ? (
+        <form action="/" method="get" className="mb-12 flex flex-wrap items-end gap-8">
+          <label className="flex flex-col gap-4 text-sm">
+            Daily engagement period (UTC)
+            <select
+              name="days"
+              defaultValue={String(days ?? ENGAGEMENT_WINDOW)}
+              className="nx-input"
+            >
+              {ENGAGEMENT_WINDOWS.map((window) => (
+                <option key={window} value={window}>
+                  Last {window} days
+                </option>
+              ))}
+            </select>
+          </label>
+          <button type="submit" className="nx-btn-secondary">
+            Apply period
+          </button>
+        </form>
+      ) : null}
+      {days === null ? (
+        <div className="mb-24">
+          <ErrorNote message="Choose a supported daily engagement period." />
+          <Link href="/" prefetch={false} className="nx-btn-secondary">
+            Return to last 30 days
+          </Link>
+        </div>
+      ) : engagementSeries ? (
         <EngagementPanel series={engagementSeries} />
-      ) : engagement.status === 'unavailable' ? (
+      ) : engagement?.status === 'unavailable' ? (
         <ErrorNote message="Daily engagement could not be confirmed right now." />
       ) : (
         <p className="mb-24 text-sm text-text-muted">
