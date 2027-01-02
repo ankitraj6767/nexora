@@ -152,3 +152,17 @@ it('visually blank valid native community name keeps a usable exact slug managem
   });
   expect(result.html).toContain(`href="/communities/${id}">c/${community.slug}</a>`);
 });
+
+it('ordinary current listing exposes explicit creation even when there are no moderated communities', async () => {
+  const result = await render({
+    status: 'ready',
+    rows: [],
+    listed: 0,
+    memberOnly: 0,
+    memberSum: 0,
+    nextCursor: null,
+  });
+  expect(result.html).toContain('href="/communities/new"');
+  expect(result.html).toContain('Create community');
+  expect((await render({ status: 'denied' })).html).not.toContain('href="/communities/new"');
+});

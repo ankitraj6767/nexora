@@ -53,6 +53,11 @@ export default async function CommunitiesPage({
       <PageHeader
         title="Communities"
         description="Communities you own or moderate, and what is waiting for a decision."
+        action={
+          <Link href="/communities/new" prefetch={false} className="nx-btn-primary">
+            Create community
+          </Link>
+        }
       />
 
       <p className="mb-12 text-xs text-text-subtle">
