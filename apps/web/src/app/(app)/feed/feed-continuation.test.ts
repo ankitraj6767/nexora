@@ -8,6 +8,7 @@ import { expect, it } from 'vitest';
 import { ApiError } from '@/lib/api';
 import { createTranslator } from '@/i18n/translate';
 import en from '@/i18n/messages/en.json';
+import hi from '@/i18n/messages/hi.json';
 
 type Page = typeof import('./page').default;
 type LinkProps = { children?: ReactNode; href: string; prefetch?: boolean };
@@ -47,6 +48,7 @@ function compilePage(
   error?: Error,
   viewer: ViewerFixture = null,
   meta: unknown = null,
+  locale: 'en' | 'hi' = 'en',
 ) {
   const requests: string[] = [];
   const links: LinkProps[] = [];
@@ -78,7 +80,9 @@ function compilePage(
       },
     },
     '@/lib/viewer': { getViewer: () => Promise.resolve(viewer) },
-    '@/i18n/server': { getT: () => Promise.resolve(createTranslator('en', en)) },
+    '@/i18n/server': {
+      getT: () => Promise.resolve(createTranslator(locale, locale === 'en' ? en : hi, en)),
+    },
     '../Composer': { Composer },
     './RetryFeedButton': {
       RetryFeedButton: ({ label }: { label: string }) =>
@@ -88,7 +92,20 @@ function compilePage(
     '@/lib/meta': { getFeelings: () => Promise.resolve([]) },
     '../PostCard': { PostCard: ({ post }: { post: { body: string } }) => post.body },
     '@/app/_analytics/FeedImpressions': {
-      FeedImpressions: ({ children }: { children: ReactNode }) => children,
+      FeedImpressions: ({
+        children,
+        feedKind,
+        rankerVersion,
+      }: {
+        children: ReactNode;
+        feedKind?: string;
+        rankerVersion?: number;
+      }) =>
+        createElement(
+          'div',
+          { 'data-fixture-feed-kind': feedKind, 'data-fixture-ranker-version': rankerVersion },
+          children,
+        ),
     },
   };
   const { outputText } = ts.transpileModule(
@@ -112,11 +129,17 @@ function compilePage(
 
 async function render(
   feed: unknown,
-  params: { tab?: string | string[]; before?: string; cursor?: string | string[] } = {},
+  params: {
+    tab?: string | string[];
+    before?: string | string[];
+    cursor?: string | string[];
+    chronoCursor?: string | string[];
+  } = {},
   error?: Error,
   meta: unknown = null,
+  locale: 'en' | 'hi' = 'en',
 ) {
-  const page = compilePage(feed, error, null, meta);
+  const page = compilePage(feed, error, null, meta, locale);
   const html = renderToStaticMarkup(await page.default({ searchParams: Promise.resolve(params) }));
   return {
     html,
@@ -405,4 +428,245 @@ it('transports future exact opaque cursors with reserved characters unchanged th
     },
   ]);
   expect(result.restartLinks).toEqual([]);
+});
+
+const chronological = (
+  kind: 'FOLLOWING' | 'FRIENDS',
+  items: unknown[],
+  nextCursor: string | null,
+) => ({
+  kind,
+  items,
+  nextCursor,
+  rankingVersion: 0,
+  followedSharePercent: kind === 'FOLLOWING' ? 100 : 0,
+});
+const chronoScope = { expectedStatus: 200, rejectRedirect: true, noRetry: true };
+const chronoPost = { ...post, id: '11111111-1111-4111-8111-111111111111' };
+const chronoHref = (tab: string, position?: string) =>
+  '/feed?' +
+  new URLSearchParams(
+    position === undefined ? { tab } : { tab, chronoCursor: position },
+  ).toString();
+const escapeHref = (href: string) => href.replaceAll('&', '&amp;');
+
+it.each([
+  ['following', 'FOLLOWING', '/api/v1/feed/following/page'],
+  ['friends', 'FRIENDS', '/api/v1/feed/friends/page'],
+] as const)(
+  'fresh %s uses exact native signed page, no timestamp fallback',
+  async (tab, kind, path) => {
+    const next = 'opaque+/?next=';
+    const result = await render(
+      chronological(kind, [chronoPost], next),
+      { tab },
+      undefined,
+      optOut,
+    );
+    expect(result.requests).toEqual([`${path}?limit=20`]);
+    expect(result.feedOptions).toEqual([chronoScope]);
+    expect(result.html).toContain(chronoPost.body);
+    expect(result.html).toContain(`data-fixture-feed-kind="${kind}"`);
+    expect(result.html).toContain('data-fixture-ranker-version="0"');
+    expect(result.older).toEqual([
+      { children: en.common.showOlder, href: chronoHref(tab, next), prefetch: false },
+    ]);
+    expect(result.html).not.toContain(en.feed.caughtUp);
+  },
+);
+
+it.each([
+  ['following', 'FOLLOWING', '/api/v1/feed/following/page'],
+  ['friends', 'FRIENDS', '/api/v1/feed/friends/page'],
+] as const)(
+  'opaque %s empty continuation retains exact route and current position, no extra request',
+  async (tab, kind, path) => {
+    const current = 'current+/?token=';
+    const next = 'next+/?token=';
+    const result = await render(
+      chronological(kind, [], next),
+      { tab, chronoCursor: current },
+      undefined,
+      optIn,
+    );
+    expect(result.requests).toEqual([
+      `${path}?` + new URLSearchParams({ limit: '20', cursor: current }).toString(),
+    ]);
+    expect(result.feedOptions).toEqual([chronoScope]);
+    expect(result.html).toContain(en.feed.emptyPage);
+    expect(result.html).not.toContain(en.feed.emptyHome);
+    expect(result.html).not.toContain(en.feed.caughtUp);
+    expect(result.older).toEqual([
+      { children: en.common.showOlder, href: chronoHref(tab, next), prefetch: false },
+    ]);
+  },
+);
+
+it('explicit old before remains legacy on Following and Friends, including a deliberately empty bookmark', async () => {
+  for (const [tab, path] of [
+    ['following', '/api/v1/feed/following'],
+    ['friends', '/api/v1/feed/friends'],
+  ] as const) {
+    const result = await render({ items: [post], nextCursor: cursor }, { tab, before: '' });
+    expect(result.requests).toEqual([`${path}?limit=20`]);
+    expect(result.older[0]).toEqual({
+      children: en.common.showOlder,
+      href: '/feed?' + new URLSearchParams({ tab, before: cursor }).toString(),
+      prefetch: false,
+    });
+  }
+});
+
+it.each([
+  { tab: 'home', chronoCursor: 'current' },
+  { tab: 'discover', chronoCursor: 'current' },
+  { tab: 'communities', chronoCursor: 'current' },
+  { tab: 'friends', chronoCursor: 'current', before: 'legacy' },
+  { tab: 'following', chronoCursor: 'current', cursor: 'home' },
+  { tab: 'following', chronoCursor: ['one', 'two'] },
+  { tab: ['following', 'friends'], chronoCursor: 'current' },
+  { tab: 'following', chronoCursor: ' ' },
+  { tab: 'following', chronoCursor: '' },
+  { tab: 'friends', before: ['one', 'two'] },
+])(
+  'rejects mixed/duplicate/wrong-tab chronological browser state without a native feed read %j',
+  async (params) => {
+    const result = await render(null, params);
+    expect(result.requests).toEqual([]);
+    expect(result.older).toEqual([]);
+    expect(result.html).toContain(en.feed.chronologicalReview);
+    expect(result.html).not.toContain(en.feed.caughtUp);
+  },
+);
+
+it.each([
+  ['following', '/api/v1/feed/following/page'],
+  ['friends', '/api/v1/feed/friends/page'],
+] as const)(
+  'native invalid %s cursor exposes exact first-tab restart via document link',
+  async (tab, path) => {
+    const current = 'expired+opaque';
+    const error = new ApiError(
+      400,
+      { error: { code: 'INVALID_CURSOR', message: 'expired synthetic' } },
+      'expired',
+    );
+    const result = await render(null, { tab, chronoCursor: current }, error);
+    expect(result.requests).toEqual([
+      `${path}?` + new URLSearchParams({ limit: '20', cursor: current }).toString(),
+    ]);
+    expect(result.html).toContain(en.feed.chronologicalReview);
+    expect(result.html).toContain(
+      `href="${chronoHref(tab)}" class="nx-btn-secondary mt-16">${en.feed.rankedRestart}</a>`,
+    );
+    expect(result.restartLinks).toEqual([]); // plain document link, not Next/RSC prefetch
+    expect(result.html).not.toContain('chronoCursor=');
+    expect(result.older).toEqual([]);
+  },
+);
+
+it.each([429, 503])(
+  'native chronological unavailable %i keeps manual exact same-cursor document GET',
+  async (status) => {
+    const current = 'current+/?opaque';
+    const error = new ApiError(status, undefined, 'Synthetic unavailable');
+    const result = await render(null, { tab: 'following', chronoCursor: current }, error);
+    expect(result.requests).toEqual([
+      '/api/v1/feed/following/page?' +
+        new URLSearchParams({ limit: '20', cursor: current }).toString(),
+    ]);
+    expect(result.html).toContain(
+      `href="${escapeHref(chronoHref('following', current))}" class="nx-btn-secondary mt-16">${en.common.retry}</a>`,
+    );
+    expect(result.retryLinks).toEqual([]);
+    expect(result.older).toEqual([]);
+    expect(result.html).not.toContain(en.feed.caughtUp);
+  },
+);
+
+it('backend-first new route failure never falls back to legacy, even when first-page unavailable', async () => {
+  const result = await render(
+    null,
+    { tab: 'friends' },
+    new ApiError(404, undefined, 'Synthetic unavailable old route'),
+  );
+  expect(result.requests).toEqual(['/api/v1/feed/friends/page?limit=20']);
+  expect(result.html).toContain(
+    `href="${chronoHref('friends')}" class="nx-btn-secondary mt-16">${en.common.retry}</a>`,
+  );
+  expect(result.older).toEqual([]);
+});
+
+it.each([
+  chronological('FRIENDS', [chronoPost], null),
+  { ...chronological('FOLLOWING', [chronoPost], null), rankingVersion: 1 },
+  { ...chronological('FOLLOWING', [chronoPost], null), followedSharePercent: 101 },
+  { kind: 'FOLLOWING', items: [chronoPost], followedSharePercent: 100, rankingVersion: 0 },
+  chronological('FOLLOWING', [chronoPost], ' '),
+  chronological('FOLLOWING', [chronoPost], 'current'),
+  chronological('FOLLOWING', [chronoPost, chronoPost], null),
+  chronological('FOLLOWING', [{ ...chronoPost, id: 'not-native-uuid' }], null),
+  chronological(
+    'FOLLOWING',
+    [
+      { ...chronoPost, id: 'a1111111-1111-4111-8111-111111111111' },
+      { ...chronoPost, id: 'A1111111-1111-4111-8111-111111111111' },
+    ],
+    null,
+  ),
+  chronological(
+    'FOLLOWING',
+    Array.from({ length: 21 }, (_, i) => ({ ...chronoPost, id: `row-${i}` })),
+    null,
+  ),
+])(
+  'malformed or mismatched native chronological receipt remains unavailable without partial rows %j',
+  async (receipt) => {
+    const result = await render(receipt, { tab: 'following', chronoCursor: 'current' });
+    expect(result.requests).toEqual(['/api/v1/feed/following/page?limit=20&cursor=current']);
+    expect(result.html).toContain(en.feed.loadError);
+    expect(result.html).not.toContain(chronoPost.body);
+    expect(result.html).not.toContain(en.feed.caughtUp);
+    expect(result.older).toEqual([]);
+  },
+);
+
+it('native exhausted last page and first empty state remain distinct; no false continuation', async () => {
+  const first = await render(chronological('FOLLOWING', [], null), { tab: 'following' });
+  expect(first.html).toContain(en.feed.emptyFollowing);
+  expect(first.older).toEqual([]);
+  const last = await render(chronological('FOLLOWING', [chronoPost], null), {
+    tab: 'following',
+    chronoCursor: 'current',
+  });
+  expect(last.html).toContain(en.feed.caughtUp);
+  expect(last.older).toEqual([]);
+});
+
+it('new chronological restart copy is localized in Hindi and owner/composer state remains current', async () => {
+  const result = await render(
+    null,
+    { tab: 'friends', chronoCursor: 'expired' },
+    new ApiError(400, { error: { code: 'INVALID_CURSOR', message: 'expired' } }, 'expired'),
+    null,
+    'hi',
+  );
+  expect(result.html).toContain(hi.feed.chronologicalReview);
+  expect(result.html).toContain(
+    `href="${chronoHref('friends')}" class="nx-btn-secondary mt-16">${hi.feed.rankedRestart}</a>`,
+  );
+  const ownerId = '11111111-1111-4111-8111-111111111111';
+  const screen = compilePage(
+    chronological('FRIENDS', [chronoPost], null),
+    undefined,
+    { kind: 'signed-in', me: { userId: ownerId } },
+    optIn,
+  );
+  const element = await screen.default({ searchParams: Promise.resolve({ tab: 'friends' }) });
+  expect(findComposer(element, true)).toEqual({
+    key: `owner:${ownerId}`,
+    owner: ownerId,
+    homeFirstPage: null,
+  });
+  expect(screen.requests).toEqual(['/api/v1/feed/friends/page?limit=20']);
 });

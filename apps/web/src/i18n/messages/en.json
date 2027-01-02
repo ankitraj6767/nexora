@@ -252,6 +252,7 @@
     }
   },
   "feed": {
+    "chronologicalReview": "This feed position is no longer available. Review the latest feed to continue.",
     "title": "Home",
     "tabs": "Feed",
     "skipToTabs": "Skip to feed tabs",

@@ -101,16 +101,52 @@ function rankedPage(value: unknown, current?: string): value is RankedHomeRespon
         page.nextCursor === null;
 }
 
+type ChronologicalFeedResponse = Omit<FeedResponse, 'kind' | 'nextCursor'> & {
+  kind: 'FOLLOWING' | 'FRIENDS';
+  nextCursor: string | null;
+};
+
+function chronologicalPage(
+  value: unknown,
+  kind: ChronologicalFeedResponse['kind'],
+  current?: string,
+): value is ChronologicalFeedResponse {
+  if (!value || typeof value !== 'object') return false;
+  const page = value as Partial<ChronologicalFeedResponse>;
+  return (
+    page.kind === kind &&
+    Array.isArray(page.items) &&
+    page.items.length <= 20 &&
+    page.items.every(
+      (item) =>
+        typeof item?.id === 'string' &&
+        /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(item.id),
+    ) &&
+    new Set(page.items.map(({ id }) => id.toLowerCase())).size === page.items.length &&
+    typeof page.followedSharePercent === 'number' &&
+    Number.isSafeInteger(page.followedSharePercent) &&
+    page.followedSharePercent >= 0 &&
+    page.followedSharePercent <= 100 &&
+    page.rankingVersion === 0 &&
+    (page.nextCursor === null || (homeCursor(page.nextCursor) && page.nextCursor !== current))
+  );
+}
+
 export default async function FeedPage({
   searchParams,
 }: {
-  searchParams: Promise<{ tab?: string | string[]; before?: string; cursor?: string | string[] }>;
+  searchParams: Promise<{
+    tab?: string | string[];
+    before?: string | string[];
+    cursor?: string | string[];
+    chronoCursor?: string | string[];
+  }>;
 }) {
-  const { tab, before, cursor } = await searchParams;
+  const { tab, before, cursor, chronoCursor } = await searchParams;
   const t = await getT();
   const active = TABS.find((candidate) => candidate.key === tab) ?? TABS[0];
 
-  let feed: FeedResponse | RankedHomeResponse | null = null;
+  let feed: FeedResponse | RankedHomeResponse | ChronologicalFeedResponse | null = null;
   let error: string | null = null;
   let restart = false;
   let retainedLimit = false;
@@ -118,7 +154,10 @@ export default async function FeedPage({
   // Start the current metadata read with the other independent reads. A first HOME read
   // opts in only on explicit current support; legacy bookmarks/tabs retain their old mode.
   const firstHome =
-    (tab === undefined || tab === 'home') && before === undefined && cursor === undefined;
+    (tab === undefined || tab === 'home') &&
+    before === undefined &&
+    cursor === undefined &&
+    chronoCursor === undefined;
   const metaRead = api<MetaConfig>('/api/v1/meta/config', {
     cache: firstHome ? 'no-store' : 'force-cache',
   }).catch(() => null);
@@ -132,8 +171,16 @@ export default async function FeedPage({
     active.key === 'home' &&
     (cursor !== undefined ||
       (firstHome && homeMeta?.capabilities?.rankedHomeContinuation === true));
+  const chronoTab = tab === 'following' || tab === 'friends';
+  const chronological = chronoTab && before === undefined && cursor === undefined;
+  const invalidChrono =
+    chronoCursor !== undefined &&
+    (!chronoTab || before !== undefined || cursor !== undefined || !homeCursor(chronoCursor));
   try {
-    if (
+    if (invalidChrono || Array.isArray(before)) {
+      error = t('feed.chronologicalReview');
+      restart = true;
+    } else if (
       cursor !== undefined &&
       ((tab !== undefined && tab !== 'home') || before !== undefined || !homeCursor(cursor))
     ) {
@@ -153,13 +200,38 @@ export default async function FeedPage({
         feed = result;
         retainedLimit = result.continuation === 'RETAINED_LIMIT';
       }
+    } else if (chronological) {
+      const query = new URLSearchParams({ limit: '20' });
+      if (homeCursor(chronoCursor)) query.set('cursor', chronoCursor);
+      const path =
+        tab === 'following' ? '/api/v1/feed/following/page' : '/api/v1/feed/friends/page';
+      const result = await api<unknown>(`${path}?${query}`, {
+        expectedStatus: 200,
+        rejectRedirect: true,
+        noRetry: true,
+      });
+      if (
+        !chronologicalPage(
+          result,
+          tab === 'following' ? 'FOLLOWING' : 'FRIENDS',
+          homeCursor(chronoCursor) ? chronoCursor : undefined,
+        )
+      ) {
+        error = t('feed.loadError');
+      } else {
+        feed = result;
+      }
     } else {
       const query = before ? `?limit=20&before=${encodeURIComponent(before)}` : '?limit=20';
       feed = await api<FeedResponse>(`${active.path}${query}`);
     }
   } catch (caught) {
     error = caught instanceof ApiError ? caught.message : t('feed.loadError');
-    if (ranked) {
+    if (chronological) {
+      restart =
+        caught instanceof ApiError && caught.status === 400 && caught.code === 'INVALID_CURSOR';
+      if (restart) error = t('feed.chronologicalReview');
+    } else if (ranked) {
       restart =
         caught instanceof ApiError && caught.status === 400 && caught.code === 'INVALID_CURSOR';
       if (restart) error = t('feed.rankedReview');
@@ -183,9 +255,13 @@ export default async function FeedPage({
   const canContinue =
     typeof nextCursor === 'string' &&
     nextCursor.trim() !== '' &&
-    nextCursor !== (ranked ? cursor : before);
+    nextCursor !== (ranked ? cursor : chronological ? chronoCursor : before);
   const scannedEmpty =
-    Boolean(before) || cursor !== undefined || Boolean(nextCursor) || retainedLimit;
+    Boolean(before) ||
+    cursor !== undefined ||
+    chronoCursor !== undefined ||
+    Boolean(nextCursor) ||
+    retainedLimit;
 
   const tabHref = (key: string, cursor?: string) => {
     const params = new URLSearchParams();
@@ -193,7 +269,14 @@ export default async function FeedPage({
       params.set('tab', key);
     }
     if (cursor) {
-      params.set(ranked && key === 'home' ? 'cursor' : 'before', cursor);
+      params.set(
+        ranked && key === 'home'
+          ? 'cursor'
+          : chronological && key === active.key
+            ? 'chronoCursor'
+            : 'before',
+        cursor,
+      );
     }
     const query = params.toString();
     return query ? `/feed?${query}` : '/feed';
@@ -218,6 +301,7 @@ export default async function FeedPage({
           feed &&
           !before &&
           cursor === undefined &&
+          chronoCursor === undefined &&
           (tab === undefined || tab === 'home')
             ? { viewerId, ids: feed.items.map(({ id }) => id) }
             : null
@@ -252,10 +336,21 @@ export default async function FeedPage({
       {error ? (
         <div role="alert" className="nx-card p-24 text-center">
           <p className="text-base text-text">{error}</p>
-          {restart ? (
+          {restart && (chronological || invalidChrono) ? (
+            <a href={tabHref(active.key)} className="nx-btn-secondary mt-16">
+              {t('feed.rankedRestart')}
+            </a>
+          ) : restart ? (
             <Link href={tabHref(active.key)} prefetch={false} className="nx-btn-secondary mt-16">
               {t(ranked || cursor !== undefined ? 'feed.rankedRestart' : 'common.retry')}
             </Link>
+          ) : chronological ? (
+            <a
+              href={tabHref(active.key, homeCursor(chronoCursor) ? chronoCursor : undefined)}
+              className="nx-btn-secondary mt-16"
+            >
+              {t('common.retry')}
+            </a>
           ) : (
             <RetryFeedButton label={t('common.retry')} />
           )}
