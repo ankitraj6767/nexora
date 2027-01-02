@@ -31,6 +31,11 @@ const SECTIONS: { href: string; label: MessageKey; description: MessageKey }[] =
   { href: '/scheduled', label: 'settings.scheduled', description: 'settings.scheduledDesc' },
   { href: '/archive', label: 'settings.archive', description: 'settings.archiveDesc' },
   { href: '/settings/privacy', label: 'settings.privacy', description: 'settings.privacyDesc' },
+  {
+    href: '/settings/comment-controls',
+    label: 'settings.commentControlsPage.title',
+    description: 'settings.commentControlsPage.description',
+  },
   { href: '/settings/security', label: 'settings.security', description: 'settings.securityDesc' },
   {
     href: '/settings/notifications',

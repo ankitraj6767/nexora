@@ -660,6 +660,50 @@
     }
   },
   "settings": {
+    "commentControlsPage": {
+      "title": "Comment controls",
+      "description": "Choose who can comment and what waits for your review.",
+      "lead": "These controls apply to posts you write, including posts you publish as a page.",
+      "denied": "Comment controls are not available for this account.",
+      "loadError": "We could not confirm your current comment settings.",
+      "who": "Who can comment",
+      "hold": "Review before comments appear",
+      "reviewHint": "Keyword matches, restrictions and interaction limits can still hold comments.",
+      "keywords": "Hold comments containing",
+      "keywordsHint": "Up to 100 distinct phrases, each in its own field. Matching ignores case and finds the phrase anywhere in a comment. Matching comments are held for review, not deleted.",
+      "phrase": "Phrase {count}",
+      "removePhrase": "Remove phrase {count}",
+      "addPhrase": "Add phrase",
+      "keywordLimit": "Keep at most 100 distinct phrases.",
+      "saving": "Saving…",
+      "save": "Save comment settings",
+      "unconfirmed": "We could not confirm the change. Review current settings before saving again. Your choices are retained.",
+      "reviewCurrent": "Review current settings",
+      "reviewUnavailable": "We could not confirm current settings. Review again before saving.",
+      "currentMatches": "Current settings match your requested changes.",
+      "currentDiffers": "Current settings differ from your requested changes. Compare them with your draft before choosing what to keep.",
+      "ownerChanged": "This settings view is no longer current. Reopen settings to continue.",
+      "currentSettings": "Current saved settings",
+      "useCurrent": "Use current settings",
+      "keepDraft": "Keep my changed choices",
+      "noKeywords": "No saved phrases",
+      "audience": {
+        "EVERYONE": "Everyone",
+        "FOLLOWERS": "People who follow you",
+        "FRIENDS": "Friends",
+        "FRIENDS_OF_FRIENDS": "Friends and their friends",
+        "CLOSE_FRIENDS": "Close friends",
+        "NO_ONE": "No one"
+      },
+      "review": {
+        "EVERYONE": "Don’t hold by audience (existing setting)",
+        "FOLLOWERS": "Hold comments from people who don’t follow you",
+        "FRIENDS": "Hold comments from people who aren’t your friends",
+        "FRIENDS_OF_FRIENDS": "Hold comments from people outside your friends and theirs",
+        "CLOSE_FRIENDS": "Hold comments from everyone except close friends",
+        "NO_ONE": "Don’t hold by audience"
+      }
+    },
     "appearancePage": {
       "lead": "Saved on this device only. Reduced motion follows your system setting automatically.",
       "legend": "Theme",
