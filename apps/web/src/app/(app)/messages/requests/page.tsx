@@ -6,7 +6,7 @@ import { absoluteTime, relativeTime } from '@/lib/format';
 import { conversationTitle, messagePreview, otherParticipants } from '@/lib/conversations';
 import { Avatar } from '../../Avatar';
 import { getT } from '@/i18n/server';
-import { RequestRowActions } from './RequestRowActions';
+import { RequestBulkTray } from './RequestBulkTray';
 
 export async function generateMetadata(): Promise<Metadata> {
   return { title: (await getT())('messages.requestsTitle') };
@@ -39,6 +39,20 @@ export default async function MessageRequestsPage() {
 
   const viewerId = me.userId ?? '';
   const t = await getT();
+  const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+  const requestCounts = new Map<string, number>();
+  const conversationCounts = new Map<string, number>();
+  for (const conversation of requests) {
+    if (typeof conversation.id === 'string') {
+      const id = conversation.id.toLowerCase();
+      conversationCounts.set(id, (conversationCounts.get(id) ?? 0) + 1);
+    }
+    const requestId = conversation.request?.requestId;
+    if (typeof requestId === 'string') {
+      const id = requestId.toLowerCase();
+      requestCounts.set(id, (requestCounts.get(id) ?? 0) + 1);
+    }
+  }
 
   return (
     <section aria-labelledby="requests-heading" className="space-y-16">
@@ -59,15 +73,32 @@ export default async function MessageRequestsPage() {
           <p className="mt-4 text-xs text-text-muted">{t('messages.requestsEmptyHint')}</p>
         </div>
       ) : (
-        <ul className="nx-card divide-y divide-border">
-          {requests.map((conversation) => {
+        <RequestBulkTray
+          owner={viewerId}
+          rows={requests.map((conversation) => {
             const name = conversationTitle(conversation, viewerId);
             const sender = otherParticipants(conversation, viewerId)[0];
             const preview = messagePreview(conversation.lastMessage);
             const timestamp = conversation.lastMessageAt ?? conversation.createdAt;
 
-            return (
-              <li key={conversation.id} className="space-y-8 p-12">
+            const requestId = conversation.request?.requestId;
+            const selectable =
+              uuid.test(viewerId) &&
+              typeof conversation.id === 'string' &&
+              uuid.test(conversation.id) &&
+              typeof requestId === 'string' &&
+              uuid.test(requestId) &&
+              conversation.type === 'DIRECT' &&
+              conversation.request?.incoming === true &&
+              conversation.request.state === 'PENDING' &&
+              requestCounts.get(requestId.toLowerCase()) === 1 &&
+              conversationCounts.get(conversation.id.toLowerCase()) === 1;
+            return {
+              conversationId: conversation.id,
+              requestId,
+              selectable,
+              label: sender?.handle ? `${name} (@${sender.handle})` : name,
+              content: (
                 <div className="flex items-start gap-12">
                   <Avatar displayName={name} size="md" />
 
@@ -110,26 +141,15 @@ export default async function MessageRequestsPage() {
                     </p>
                   </div>
                 </div>
-
-                {/* Indented to line up with the text column, past the 40px avatar and its 12px gap. */}
-                <div className="flex flex-wrap items-center gap-8 ps-48">
-                  <Link
-                    href={`/messages/${conversation.id}`}
-                    className="nx-btn-ghost px-12 text-xs"
-                  >
-                    {t('messages.open')}
-                  </Link>
-                  {conversation.request ? (
-                    <RequestRowActions
-                      requestId={conversation.request.requestId}
-                      conversationId={conversation.id}
-                    />
-                  ) : null}
-                </div>
-              </li>
-            );
+              ),
+              open: (
+                <Link href={`/messages/${conversation.id}`} className="nx-btn-ghost px-12 text-xs">
+                  {t('messages.open')}
+                </Link>
+              ),
+            };
           })}
-        </ul>
+        />
       )}
     </section>
   );

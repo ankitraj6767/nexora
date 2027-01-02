@@ -1457,6 +1457,14 @@
     "noAlt": "No description"
   },
   "messages": {
+    "bulkSelect": "Select requests",
+    "bulkSelected": "Selected requests: {count}",
+    "bulkDecline": "Decline selected",
+    "bulkConfirmTitle": "Decline selected requests?",
+    "bulkConfirmBody": "Selected requests: {count}. You won’t see declined requests again, and the senders won’t be told. This can’t be undone. Requests are declined one at a time; we stop if an outcome cannot be confirmed.",
+    "bulkConfirmAction": "Yes, decline selected",
+    "bulkResult": "Confirmed declined: {confirmed}. Unconfirmed: {unknown}. Declines not attempted: {unsent}.",
+    "bulkSelectRow": "Select request from {name}",
     "inboxPageFilter": "Filter conversations on this page",
     "inboxAllPage": "All on this page",
     "inboxUnreadPage": "Unread on this page",

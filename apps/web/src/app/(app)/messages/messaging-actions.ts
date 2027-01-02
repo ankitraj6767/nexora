@@ -950,6 +950,18 @@ export async function declineMessageRequest(requestId: string): Promise<ActionRe
   }
 }
 
+/** One selected, already visible request: retain the exact native decline receipt and current owner fence. */
+export async function declineSelectedMessageRequest(
+  requestId: string,
+  expectedViewerId: string,
+): Promise<ActionResult> {
+  if (typeof requestId !== 'string' || !MESSAGE_UUID.test(requestId))
+    return { ok: false, code: 'DECLINE_UNCONFIRMED' };
+  const scopeError = await requireMessageViewer(expectedViewerId);
+  if (scopeError) return scopeError;
+  return declineMessageRequest(requestId);
+}
+
 /** A target-bound exact reaction receipt; the API remains the authority on configured keys and access. */
 async function changeMessageReaction(
   conversationId: string,

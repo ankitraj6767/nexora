@@ -9,10 +9,13 @@ import { confirmedRequestDestination } from '../confirmed-request-destination';
 export function RequestRowActions({
   requestId,
   conversationId,
+  claimDecision,
 }: {
   requestId: string;
   /** Where to go on accept. The conversation the request is attached to. */
   conversationId: string;
+  /** A containing tray can fence individual dispatch against bulk selection. */
+  claimDecision?: () => boolean;
 }) {
   const t = useT();
   // Reconciliation must reread the authenticated tray in a fresh document.
@@ -25,7 +28,7 @@ export function RequestRowActions({
   const [isPending, startTransition] = useTransition();
 
   function accept() {
-    if (decisionStarted.current) return;
+    if (decisionStarted.current || (claimDecision && !claimDecision())) return;
     decisionStarted.current = true;
     setError(null);
     startTransition(async () => {
@@ -55,7 +58,7 @@ export function RequestRowActions({
   }
 
   function decline() {
-    if (decisionStarted.current) return;
+    if (decisionStarted.current || (claimDecision && !claimDecision())) return;
     decisionStarted.current = true;
     setError(null);
     startTransition(async () => {

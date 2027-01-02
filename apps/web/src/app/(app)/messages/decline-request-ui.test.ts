@@ -28,7 +28,7 @@ const surfaces = [
   ],
   ['RequestDecision', './[conversationId]/RequestDecision.tsx', 'messages.decline', '/messages'],
 ] as const;
-function mount(surface: (typeof surfaces)[number]) {
+function mount(surface: (typeof surfaces)[number], claimDecision?: () => boolean) {
   let cursor = 0;
   const state: unknown[] = [];
   let pending: Promise<void> | undefined;
@@ -47,7 +47,12 @@ function mount(surface: (typeof surfaces)[number]) {
   }).outputText;
   const exports: Record<
     string,
-    (props: { requestId: string; conversationId: string; senderName: string }) => ReactNode
+    (props: {
+      requestId: string;
+      conversationId: string;
+      senderName: string;
+      claimDecision?: () => boolean;
+    }) => ReactNode
   > = {};
   const deps: Record<string, unknown> = {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
@@ -100,6 +105,7 @@ function mount(surface: (typeof surfaces)[number]) {
         requestId: 'own-request',
         conversationId: 'own-chat',
         senderName: 'Sender',
+        claimDecision,
       }),
     );
     const button = (label: string) =>
@@ -166,3 +172,15 @@ for (const surface of surfaces) {
     },
   );
 }
+
+it('actual request-row single accept/decline dispatch obeys the shared synchronous tray interlock', async () => {
+  const claim = vi.fn(() => false);
+  const f = mount(surfaces[0], claim);
+  await f.render().click('messages.acceptReply');
+  await f.render().click('messages.decline');
+  await f.render().click(surfaces[0][2]);
+  expect(claim).toHaveBeenCalledTimes(2);
+  expect(f.accept).not.toHaveBeenCalled();
+  expect(f.decline).not.toHaveBeenCalled();
+  expect(f.assign).not.toHaveBeenCalled();
+});

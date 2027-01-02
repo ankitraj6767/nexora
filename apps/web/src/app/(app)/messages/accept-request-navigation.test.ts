@@ -2,7 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { api, ApiError } from '@/lib/api';
-import { acceptMessageRequest, declineMessageRequest } from './messaging-actions';
+import {
+  acceptMessageRequest,
+  declineMessageRequest,
+  declineSelectedMessageRequest,
+} from './messaging-actions';
 import { confirmedRequestDestination } from './confirmed-request-destination';
 
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
@@ -196,3 +200,54 @@ it('same accepted decision can acknowledge the exact current owned receipt; an o
   });
   expect(api).toHaveBeenCalledTimes(1);
 });
+
+const selectedOwner = '55555555-5555-4555-8555-555555555555';
+it('selected decline verifies exact current owner then sends only one exact native 204 action', async () => {
+  vi.mocked(api).mockResolvedValueOnce({ userId: selectedOwner }).mockResolvedValueOnce(undefined);
+  await expect(declineSelectedMessageRequest(requestId, selectedOwner)).resolves.toEqual({
+    ok: true,
+  });
+  expect(api).toHaveBeenCalledTimes(2);
+  expect(vi.mocked(api).mock.calls[0]).toEqual(['/api/v1/users/me']);
+  expect(vi.mocked(api).mock.calls[1]).toEqual([
+    `/api/v1/message-requests/${requestId}/decline`,
+    { method: 'POST', expectedStatus: 204, noRetry: true, rejectRedirect: true },
+  ]);
+  expect(revalidatePath).not.toHaveBeenCalled();
+  expect(redirect).not.toHaveBeenCalled();
+});
+it('selected decline refuses invalid selection or changed/unavailable owner without native mutation', async () => {
+  await expect(declineSelectedMessageRequest('bad-id', selectedOwner)).resolves.toEqual({
+    ok: false,
+    code: 'DECLINE_UNCONFIRMED',
+  });
+  expect(api).not.toHaveBeenCalled();
+  vi.mocked(api).mockResolvedValueOnce({ userId: '66666666-6666-4666-8666-666666666666' });
+  await expect(declineSelectedMessageRequest(requestId, selectedOwner)).resolves.toEqual({
+    ok: false,
+    code: 'DRAFT_SCOPE_CHANGED',
+  });
+  expect(api).toHaveBeenCalledExactlyOnceWith('/api/v1/users/me');
+  vi.clearAllMocks();
+  vi.mocked(api).mockRejectedValueOnce(new Error('Synthetic owner unavailable'));
+  await expect(declineSelectedMessageRequest(requestId, selectedOwner)).resolves.toEqual({
+    ok: false,
+    code: 'DRAFT_SCOPE_UNAVAILABLE',
+  });
+  expect(api).toHaveBeenCalledExactlyOnceWith('/api/v1/users/me');
+});
+it.each([200, 409, 503])(
+  'selected decline native %i uncertainty produces one attempt only',
+  async (status) => {
+    vi.mocked(api)
+      .mockResolvedValueOnce({ userId: selectedOwner })
+      .mockRejectedValueOnce(new ApiError(status, undefined, 'Synthetic unconfirmed'));
+    await expect(declineSelectedMessageRequest(requestId, selectedOwner)).resolves.toEqual({
+      ok: false,
+      code: 'DECLINE_UNCONFIRMED',
+    });
+    expect(api).toHaveBeenCalledTimes(2);
+    expect(revalidatePath).not.toHaveBeenCalled();
+    expect(redirect).not.toHaveBeenCalled();
+  },
+);
