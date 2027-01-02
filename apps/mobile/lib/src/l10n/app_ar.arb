@@ -2584,5 +2584,9 @@
   "pageListCategoryTooLong": "الفئة طويلة جدًا.",
   "pageListCategoryApply": "تطبيق الفئة",
   "pageListCategoryEmptyTitle": "لم تُعرض صفحات لهذه الفئة",
-  "pageListCategoryEmptyBody": "جرّب فئة مطابقة أخرى أو امسح التصفية."
+  "pageListCategoryEmptyBody": "جرّب فئة مطابقة أخرى أو امسح التصفية.",
+  "searchPeopleRestart": "إعادة بدء البحث",
+  "searchPeopleRestartRequired": "لم تعد نافذة البحث هذه حديثة. أعد بدء البحث لتحميل نتائج جديدة.",
+  "searchPeopleRetainedLimit": "بلغت نافذة البحث هذه حدها. ضيّق البحث للحصول على نتائج أخرى.",
+  "searchPeopleExhausted": "لا توجد نتائج أخرى في نافذة البحث هذه."
 }

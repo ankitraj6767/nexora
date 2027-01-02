@@ -161,6 +161,169 @@ class DiscoveryService {
     return SearchResponse.fromJson(json);
   }
 
+  /// Exact current-owner optional continuation. Only a new first page reads
+  /// the capability; a live opaque cursor always stays on its original
+  /// additive route. Absence or literal false selects the old bounded route,
+  /// but an unavailable/malformed capability is not a silent downgrade.
+  Future<SearchResponse> searchPeopleWindow(
+    String query, {
+    bool creatorsOnly = false,
+    bool verifiedOnly = false,
+    SearchPeopleKind? kind,
+    String? cursor,
+    int limit = 20,
+    bool Function()? scopeCurrent,
+  }) async {
+    final owner = _viewerId(),
+        epoch = _api.credentialEpoch,
+        session = _api.sessionGeneration;
+    bool current() =>
+        owner != null &&
+        owner == _viewerId() &&
+        _api.hasSession &&
+        epoch == _api.credentialEpoch &&
+        session == _api.sessionGeneration &&
+        scopeCurrent?.call() != false;
+    void requireCurrent() {
+      if (!current()) throw const FormatException('People search retired');
+    }
+
+    requireCurrent();
+    if (cursor == null) {
+      final config = await _readPeopleWindowJson('/api/v1/meta/config');
+      requireCurrent();
+      final capabilities = config['capabilities'];
+      if (config.containsKey('capabilities') &&
+          capabilities is! Map<String, dynamic>) {
+        throw const FormatException('Unconfirmed people search capability');
+      }
+      final flags = capabilities as Map<String, dynamic>?;
+      final enabled = flags?['peopleSearchContinuation'];
+      if (flags?.containsKey('peopleSearchContinuation') == true &&
+          enabled is! bool) {
+        throw const FormatException('Unconfirmed people search capability');
+      }
+      if (enabled != true) {
+        final legacy = await searchPeople(
+          query,
+          creatorsOnly: creatorsOnly,
+          verifiedOnly: verifiedOnly,
+          kind: kind,
+          limit: limit,
+        );
+        requireCurrent();
+        return legacy;
+      }
+    } else if (cursor.trim().isEmpty) {
+      throw const FormatException('Invalid people search continuation');
+    }
+    requireCurrent();
+    final path = creatorsOnly
+        ? '/api/v1/search/creators/page'
+        : '/api/v1/search/users/page';
+    final params = [
+      'q=${Uri.encodeQueryComponent(query)}',
+      'limit=$limit',
+      if (verifiedOnly) 'verified=true',
+      if (kind != null) 'kind=${kind.name}',
+      if (cursor != null) 'cursor=${Uri.encodeQueryComponent(cursor)}',
+    ].join('&');
+    final raw = await _readPeopleWindowJson('$path?$params');
+    requireCurrent();
+    final rows = raw['results'], next = raw['nextCursor'];
+    final continuation = switch (raw['continuation']) {
+      'MORE' => PeopleSearchContinuation.more,
+      'EXHAUSTED' => PeopleSearchContinuation.exhausted,
+      'RETAINED_LIMIT' => PeopleSearchContinuation.retainedLimit,
+      _ => throw const FormatException(
+        'Unconfirmed people search continuation',
+      ),
+    };
+    if (rows is! List ||
+        rows.length > limit ||
+        !raw.containsKey('nextCursor') ||
+        (continuation == PeopleSearchContinuation.more
+            ? next is! String || next.trim().isEmpty || next == cursor
+            : next != null)) {
+      throw const FormatException('Unconfirmed people search window');
+    }
+
+    final ids = <String>{}, results = <SearchResult>[];
+    final uuid = RegExp(
+      r'^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$',
+    );
+    final handle = RegExp(r'^[a-z0-9][a-z0-9_.]{1,22}[a-z0-9]$');
+    for (final row in rows) {
+      if (row is! Map<String, dynamic> ||
+          row['type'] != 'USER' ||
+          row['id'] is! String ||
+          !uuid.hasMatch(row['id'] as String) ||
+          !ids.add(row['id'] as String) ||
+          row['handle'] is! String ||
+          !handle.hasMatch(row['handle'] as String) ||
+          (row['title'] != null && row['title'] is! String) ||
+          (row['snippet'] != null && row['snippet'] is! String) ||
+          row['verified'] is! bool ||
+          (verifiedOnly && row['verified'] != true) ||
+          row['matchedTerms'] is! List ||
+          (row['matchedTerms'] as List).any((term) => term is! String) ||
+          row['popularity'] is! int ||
+          row['mediaKind'] != null ||
+          (row['accountKind'] != null &&
+              !const ['CREATOR', 'BUSINESS'].contains(row['accountKind'])) ||
+          (creatorsOnly && row['accountKind'] == null) ||
+          (kind != null && row['accountKind'] != kind.name.toUpperCase())) {
+        throw const FormatException('Unconfirmed people search result');
+      }
+      final currentHandle = row['handle'] as String;
+      final title = row['title'] as String?;
+      results.add(
+        SearchResult(
+          kind: 'USER',
+          id: row['id'] as String,
+          title: title == null || title.trim().isEmpty
+              ? '@$currentHandle'
+              : title,
+          handle: currentHandle,
+          verified: row['verified'] as bool,
+          snippet: row['snippet'] as String?,
+          accountKind: row['accountKind'] as String?,
+        ),
+      );
+    }
+    return SearchResponse(
+      results: List.unmodifiable(results),
+      degraded: false,
+      hasMore: continuation == PeopleSearchContinuation.more,
+      nextCursor: next as String?,
+      peopleContinuation: continuation,
+    );
+  }
+
+  Future<Map<String, dynamic>> _readPeopleWindowJson(String path) async {
+    var whole = false;
+    final raw = await _api.readExactSession(
+      path,
+      fresh: true,
+      onHeaders: (headers) {
+        final h = {
+          for (final e in headers.entries) e.key.toLowerCase(): e.value,
+        };
+        final type = h['content-type'];
+        whole =
+            type != null &&
+            !type.contains(',') &&
+            type.split(';').first.trim().toLowerCase() == 'application/json' &&
+            !h.containsKey('content-range') &&
+            !h.containsKey('x-next-cursor');
+      },
+    );
+    if (!whole || raw is! Map<String, dynamic>) {
+      throw const FormatException('Unconfirmed people search response');
+    }
+    return raw;
+  }
+
   /// Hashtag search with its envelope, for the search screen's Hashtags tab. One page.
   Future<SearchResponse> searchHashtagResults(
     String query, {

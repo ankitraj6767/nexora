@@ -180,6 +180,10 @@ class SearchPostFilters {
       '${date.day.toString().padLeft(2, '0')}';
 }
 
+/// Native bounded People/Creators search window. A retained-limit terminal
+/// is not a claim that the entire matching catalogue was exhausted.
+enum PeopleSearchContinuation { more, exhausted, retainedLimit }
+
 /// The universal search answer.
 ///
 /// [degraded] is the field that matters operationally: when the search backend is unhealthy the server
@@ -192,12 +196,14 @@ class SearchResponse {
     required this.degraded,
     required this.hasMore,
     this.nextCursor,
+    this.peopleContinuation,
   });
 
   final List<SearchResult> results;
   final bool degraded;
   final bool hasMore;
   final String? nextCursor;
+  final PeopleSearchContinuation? peopleContinuation;
 
   factory SearchResponse.fromJson(Map<String, dynamic> json) => SearchResponse(
     results: (json['results'] as List<dynamic>? ?? const [])

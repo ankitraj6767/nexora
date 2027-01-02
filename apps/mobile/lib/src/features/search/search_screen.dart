@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/api_exception.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/community.dart';
 import '../../models/event.dart';
@@ -47,8 +48,8 @@ enum SearchTab {
 ///    the account's history, so keystrokes only query `/search/users/suggest` (prefix-only, never recorded).
 ///    Choosing a suggestion opens that profile; the keyboard's search action runs the search.
 ///  - **Paging follows the server.** Posts, videos, events, communities and pages return a signed cursor bound
-///    to this account, the query and the filters; people, hashtags and "All" are single pages and say when more
-///    exist. A filter change starts from the first page.
+///    to this account, the query and the filters. People/Creators can use an additive bounded window when
+///    explicitly enabled; older servers remain bounded. Hashtags and "All" are single pages.
 ///  - **A degraded answer says so.** When the search backend is unhealthy the server returns what it can and
 ///    sets `degraded`; without surfacing that, a partial result set reads as "there is nothing".
 ///  - **Results are never cached across accounts.** The index is a candidate set and the privacy gate runs at
@@ -69,12 +70,14 @@ class _ResultPage {
     this.cursor,
     this.hasMore = false,
     this.degraded = false,
+    this.peopleContinuation,
   });
 
   final List<Object> items;
   final String? cursor;
   final bool hasMore;
   final bool degraded;
+  final PeopleSearchContinuation? peopleContinuation;
 }
 
 class _SearchScreenState extends State<SearchScreen> {
@@ -107,6 +110,9 @@ class _SearchScreenState extends State<SearchScreen> {
   bool _loadingMore = false;
   Object? _error;
   bool _loadMoreFailed = false;
+  PeopleSearchContinuation? _peopleContinuation;
+  bool _peopleRestartRequired = false;
+  final _peopleConsumed = <String>{};
 
   /// Guards against a slow response overwriting a newer one after a tab or filter change.
   int _sequence = 0;
@@ -125,6 +131,24 @@ class _SearchScreenState extends State<SearchScreen> {
       _scopeOwner == _services.session.profileCacheOwner &&
       _scopeSession == _services.api.sessionGeneration;
 
+  bool _isPeople(SearchTab tab) =>
+      tab == SearchTab.people || tab == SearchTab.creators;
+
+  void _retirePeopleWindow() {
+    _sequence++;
+    _items = const [];
+    _cursor = null;
+    _hasMore = false;
+    _degraded = false;
+    _searching = false;
+    _loadingMore = false;
+    _loadMoreFailed = false;
+    _error = null;
+    _peopleContinuation = null;
+    _peopleConsumed.clear();
+    _peopleRestartRequired = true;
+  }
+
   void _syncScope() {
     final session = _services.api.sessionGeneration;
     final owner = _services.session.profileCacheOwner;
@@ -141,6 +165,7 @@ class _SearchScreenState extends State<SearchScreen> {
             : _services.discovery.recentClearReview;
         _recentClearing = false;
         _recentReviewing = false;
+        if (_isPeople(_tab) && _submitted != null) _retirePeopleWindow();
       });
       if (owner != null && _recentNotice == null) _loadSuggestions();
       return;
@@ -174,6 +199,9 @@ class _SearchScreenState extends State<SearchScreen> {
       _loadingMore = false;
       _error = null;
       _loadMoreFailed = false;
+      _peopleContinuation = null;
+      _peopleConsumed.clear();
+      _peopleRestartRequired = false;
     });
     if (owner != null) _loadSuggestions();
   }
@@ -320,6 +348,12 @@ class _SearchScreenState extends State<SearchScreen> {
         _searching = false;
         _loadingMore = false;
         _error = null;
+        _peopleContinuation = null;
+        _peopleConsumed.clear();
+        _peopleRestartRequired = false;
+      } else if (_isPeople(_tab) && _submitted != null && text != _submitted) {
+        // An edit retires a pending capability or cursor even before submit.
+        _retirePeopleWindow();
       }
     });
     if (text.isEmpty) return;
@@ -407,18 +441,35 @@ class _SearchScreenState extends State<SearchScreen> {
 
   /// Runs the current tab's search from the first page, or the next page when [more].
   Future<void> _run({bool more = false}) async {
-    final query = _submitted;
+    final query = _submitted, tab = _tab;
+    final people = _isPeople(tab);
+    final cursor = more ? _cursor : null;
     if (query == null ||
         !_ownsScope ||
         (more &&
-            (_cursor == null ||
-                _tab == SearchTab.people ||
-                _tab == SearchTab.creators))) {
+            (cursor == null ||
+                _loadingMore ||
+                (people &&
+                    (_peopleContinuation != PeopleSearchContinuation.more ||
+                        _peopleRestartRequired))))) {
+      return;
+    }
+    if (people && _query.text.trim() != query) {
+      setState(_retirePeopleWindow);
       return;
     }
     final sequence = ++_sequence;
-    final tab = _tab;
     final accountFilters = _accountFilters(tab);
+    final epoch = _services.api.credentialEpoch;
+    bool current() =>
+        mounted &&
+        _ownsScope &&
+        sequence == _sequence &&
+        (!people ||
+            (_services.api.credentialEpoch == epoch &&
+                _tab == tab &&
+                _submitted == query &&
+                _query.text.trim() == query));
     setState(() {
       if (more) {
         _loadingMore = true;
@@ -432,6 +483,9 @@ class _SearchScreenState extends State<SearchScreen> {
         _cursor = null;
         _hasMore = false;
         _degraded = false;
+        _peopleContinuation = null;
+        _peopleConsumed.clear();
+        _peopleRestartRequired = false;
       }
     });
     final services = NexoraScope.of(context);
@@ -441,11 +495,28 @@ class _SearchScreenState extends State<SearchScreen> {
         services,
         tab,
         query,
-        more ? _cursor : null,
+        cursor,
         accountFilters,
+        current,
       );
-      if (!mounted || !_ownsScope || sequence != _sequence) return;
+      if (!current()) return;
+      if (people && more) {
+        final ids = _items
+            .whereType<SearchResult>()
+            .map((row) => row.id)
+            .toSet();
+        if (page.peopleContinuation == null ||
+            (page.cursor != null && _peopleConsumed.contains(page.cursor)) ||
+            page.items.whereType<SearchResult>().any(
+              (row) => ids.contains(row.id),
+            )) {
+          throw const FormatException('Unconfirmed people search continuation');
+        }
+      }
       setState(() {
+        if (people && more) _peopleConsumed.add(cursor!);
+        _peopleContinuation = page.peopleContinuation;
+
         _items = more ? [..._items, ...page.items] : page.items;
         _cursor = page.cursor;
         _hasMore = page.hasMore;
@@ -468,11 +539,21 @@ class _SearchScreenState extends State<SearchScreen> {
         _loadSuggestions();
       }
     } catch (error) {
-      if (!mounted || !_ownsScope || sequence != _sequence) return;
+      if (!current()) return;
       setState(() {
         _searching = false;
         _loadingMore = false;
-        if (more) {
+        if (more &&
+            people &&
+            error is ApiException &&
+            error.status == 400 &&
+            error.code == 'INVALID_CURSOR') {
+          _cursor = null;
+          _peopleContinuation = null;
+          _hasMore = false;
+          _peopleRestartRequired = true;
+          _loadMoreFailed = false;
+        } else if (more) {
           _loadMoreFailed = true;
         } else {
           _error = error;
@@ -487,6 +568,7 @@ class _SearchScreenState extends State<SearchScreen> {
     String query,
     String? cursor,
     SearchPeopleFilters accountFilters,
+    bool Function() scopeCurrent,
   ) async {
     final discovery = services.discovery;
     _ResultPage hits(SearchResponse response) => _ResultPage(
@@ -494,27 +576,32 @@ class _SearchScreenState extends State<SearchScreen> {
       cursor: response.nextCursor,
       hasMore: response.hasMore,
       degraded: response.degraded,
+      peopleContinuation: response.peopleContinuation,
     );
     switch (tab) {
       case SearchTab.all:
         return hits(await discovery.search(query, limit: _pageSize));
       case SearchTab.people:
         return hits(
-          await discovery.searchPeople(
+          await discovery.searchPeopleWindow(
             query,
             verifiedOnly: accountFilters.verifiedOnly,
             kind: accountFilters.kind,
             limit: _pageSize,
+            cursor: cursor,
+            scopeCurrent: scopeCurrent,
           ),
         );
       case SearchTab.creators:
         return hits(
-          await discovery.searchPeople(
+          await discovery.searchPeopleWindow(
             query,
             creatorsOnly: true,
             verifiedOnly: accountFilters.verifiedOnly,
             kind: accountFilters.kind,
             limit: _pageSize,
+            cursor: cursor,
+            scopeCurrent: scopeCurrent,
           ),
         );
       case SearchTab.posts:
@@ -669,9 +756,37 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   Widget _results(BuildContext context, L10n l10n) {
+    final tab = _tab,
+        sequence = _sequence,
+        cursor = _cursor,
+        query = _submitted;
+    final epoch = _services.api.credentialEpoch, owner = _scopeOwner;
+    bool currentPeopleAction() =>
+        !_isPeople(tab) ||
+        (mounted &&
+            _ownsScope &&
+            _scopeOwner == owner &&
+            _services.api.credentialEpoch == epoch &&
+            _tab == tab &&
+            _sequence == sequence &&
+            _cursor == cursor &&
+            _submitted == query &&
+            _query.text.trim() == query);
+    void restart() {
+      if (currentPeopleAction()) _run();
+    }
+
+    void more() {
+      if (currentPeopleAction()) _run(more: true);
+    }
+
     if (_searching) return const SkeletonFeed(rows: 5);
-    if (_error != null) return ErrorStateView(error: _error!, onRetry: _run);
-    if (_items.isEmpty && _cursor == null && !_hasMore) {
+    if (_error != null) return ErrorStateView(error: _error!, onRetry: restart);
+    if (_items.isEmpty &&
+        _cursor == null &&
+        !_hasMore &&
+        !_peopleRestartRequired &&
+        _peopleContinuation != PeopleSearchContinuation.retainedLimit) {
       return EmptyStateView(
         title: l10n.emptySearchNoResults(_submitted ?? ''),
         message: l10n.searchNoResultsBody,
@@ -683,6 +798,24 @@ class _SearchScreenState extends State<SearchScreen> {
       itemCount: _items.length + 1,
       itemBuilder: (context, index) {
         if (index == _items.length) {
+          if (_peopleRestartRequired) {
+            return Padding(
+              padding: const EdgeInsets.all(Space.x16),
+              child: Column(
+                children: [
+                  Text(
+                    l10n.searchPeopleRestartRequired,
+                    textAlign: TextAlign.center,
+                  ),
+                  OutlinedButton(
+                    key: const Key('search-people-restart'),
+                    onPressed: restart,
+                    child: Text(l10n.searchPeopleRestart),
+                  ),
+                ],
+              ),
+            );
+          }
           // The footer. A cursor is the only "there is a next page"; `hasMore` without one is a single-page
           // surface saying more exist, which is said rather than offered as a button that could not work.
           if (_cursor != null) {
@@ -707,7 +840,7 @@ class _SearchScreenState extends State<SearchScreen> {
                         )
                       : OutlinedButton(
                           key: const Key('search-load-more'),
-                          onPressed: () => _run(more: true),
+                          onPressed: more,
                           style: OutlinedButton.styleFrom(
                             minimumSize: const Size(0, 48),
                           ),
@@ -717,6 +850,12 @@ class _SearchScreenState extends State<SearchScreen> {
                                 : l10n.searchLoadMore,
                           ),
                         ),
+                  if (_isPeople(_tab) && _loadMoreFailed && !_loadingMore)
+                    TextButton(
+                      key: const Key('search-people-restart'),
+                      onPressed: restart,
+                      child: Text(l10n.searchPeopleRestart),
+                    ),
                 ],
               ),
             );
@@ -724,7 +863,11 @@ class _SearchScreenState extends State<SearchScreen> {
           return Padding(
             padding: const EdgeInsets.all(Space.x16),
             child: Text(
-              _hasMore
+              _peopleContinuation == PeopleSearchContinuation.retainedLimit
+                  ? l10n.searchPeopleRetainedLimit
+                  : _peopleContinuation == PeopleSearchContinuation.exhausted
+                  ? l10n.searchPeopleExhausted
+                  : _hasMore
                   ? l10n.searchMoreExist
                   : (_tab == SearchTab.people || _tab == SearchTab.creators)
                   ? l10n.searchPeopleReturned
@@ -738,7 +881,13 @@ class _SearchScreenState extends State<SearchScreen> {
         return switch (item) {
           SearchResult result => _ResultRow(
             result: result,
-            onTap: () => _open(result, index),
+            onTap: () {
+              if (currentPeopleAction() &&
+                  (!_isPeople(tab) ||
+                      _items.any((row) => identical(row, result)))) {
+                _open(result, index);
+              }
+            },
           ),
           Event event => EventTile(event: event),
           Community community => CommunityTile(community: community),

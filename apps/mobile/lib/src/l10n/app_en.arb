@@ -4688,5 +4688,9 @@
   "pageListCategoryTooLong": "Category is too long.",
   "pageListCategoryApply": "Apply category",
   "pageListCategoryEmptyTitle": "No pages returned for this category",
-  "pageListCategoryEmptyBody": "Try another exact category or clear the filter."
+  "pageListCategoryEmptyBody": "Try another exact category or clear the filter.",
+  "searchPeopleRestart": "Restart search",
+  "searchPeopleRestartRequired": "This search window is no longer current. Restart to load fresh results.",
+  "searchPeopleRetainedLimit": "This search window reached its limit. Refine your search for more results.",
+  "searchPeopleExhausted": "No more results in this search window."
 }

@@ -2585,5 +2585,9 @@
   "pageListCategoryTooLong": "श्रेणी बहुत लंबी है।",
   "pageListCategoryApply": "श्रेणी लागू करें",
   "pageListCategoryEmptyTitle": "इस श्रेणी में कोई पेज नहीं मिला",
-  "pageListCategoryEmptyBody": "कोई दूसरी सटीक श्रेणी आज़माएँ या फ़िल्टर हटाएँ।"
+  "pageListCategoryEmptyBody": "कोई दूसरी सटीक श्रेणी आज़माएँ या फ़िल्टर हटाएँ।",
+  "searchPeopleRestart": "खोज फिर शुरू करें",
+  "searchPeopleRestartRequired": "खोज का यह परिणाम सत्र अब वर्तमान नहीं है। नए परिणाम पाने के लिए खोज फिर शुरू करें।",
+  "searchPeopleRetainedLimit": "खोज का यह परिणाम सत्र अपनी सीमा तक पहुँच गया है। अधिक परिणामों के लिए खोज को और सटीक करें।",
+  "searchPeopleExhausted": "इस खोज सत्र में और परिणाम नहीं हैं।"
 }
