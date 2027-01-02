@@ -178,6 +178,28 @@ public interface FriendRequestRepository extends JpaRepository<FriendRequestEnti
                 : findOutgoingAfter(userId, State.PENDING, after, limit);
     }
 
+    /** Stable outgoing pending queue; terminal requests never enter this read. */
+    @Query(value = """
+            SELECT * FROM socialgraph_friend_request
+             WHERE requester_id = :userId AND state = 'PENDING'
+             ORDER BY created_at DESC, id DESC
+             LIMIT :max
+            """, nativeQuery = true)
+    List<FriendRequestEntity> findOutgoingKeysetFirst(@Param("userId") UUID userId,
+                                                     @Param("max") int max);
+
+    @Query(value = """
+            SELECT * FROM socialgraph_friend_request
+             WHERE requester_id = :userId AND state = 'PENDING'
+               AND (created_at, id) < (:after, :afterId)
+             ORDER BY created_at DESC, id DESC
+             LIMIT :max
+            """, nativeQuery = true)
+    List<FriendRequestEntity> findOutgoingKeysetAfter(@Param("userId") UUID userId,
+                                                     @Param("after") Instant after,
+                                                     @Param("afterId") UUID afterId,
+                                                     @Param("max") int max);
+
     /** Badge count for the incoming tray. */
     long countByAddresseeIdAndState(UUID addresseeId, State state);
 

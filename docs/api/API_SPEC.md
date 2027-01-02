@@ -673,6 +673,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/graph/friend-requests/incoming/count`                          | `users:friend:request:write:own`                                     |
 | GET    | `/api/v1/graph/friend-requests/incoming/page`                           | `users:friend:request:write:own`                                     |
 | GET    | `/api/v1/graph/friend-requests/outgoing`                                | `users:friend:request:write:own`                                     |
+| GET    | `/api/v1/graph/friend-requests/outgoing/page`                           | `users:friend:request:write:own`                                     |
 | DELETE | `/api/v1/graph/friend-requests/{requestId}`                             | `users:friend:request:write:own`                                     |
 | POST   | `/api/v1/graph/friend-requests/{requestId}/accept`                      | `users:friend:request:write:own`                                     |
 | POST   | `/api/v1/graph/friend-requests/{requestId}/decline`                     | `users:friend:request:write:own`                                     |
@@ -738,7 +739,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/users/me/preferences`                                          | `users:account:read:own`                                             |
 | PATCH  | `/api/v1/users/me/preferences`                                          | `users:profile:write:own`                                            |
 
-**511 routes.** Regenerate with `scripts/list-routes.sh`.
+**512 routes.** Regenerate with `scripts/list-routes.sh`.
 
 <!-- END GENERATED ROUTES -->
 
@@ -978,6 +979,18 @@ leave the queue; newly arrived newer requests are seen on a deliberate refresh, 
 an existing older chain. Expired, invalid or incompatible cursors return `400 INVALID_CURSOR`;
 restart explicitly rather than substituting the legacy timestamp. The existing incoming array,
 outgoing array, count and decision routes are unchanged.
+
+**Signed outgoing friend-request continuation — `GET /graph/friend-requests/outgoing/page`.**
+The authenticated caller's current pending outgoing queue uses the same bounded `limit` (default 20)
+and opaque `cursor` parameters and the existing `PageRequestView` envelope. Here `RequestView.userId`
+identifies the recipient of the request, not the caller. `nextCursor` is null at the end of the current
+live queue and `totalCount` is null; the existing `empty` flag describes the returned items.
+The cursor is bound to the caller and this pending outgoing endpoint, with the full `createdAt`
+timestamp and request ID of the last returned row, ordered newest first. Decided or cancelled requests
+leave the queue; a deliberate refresh sees newly issued newer requests. Expired, invalid or incompatible
+cursors return `400 INVALID_CURSOR`; restart explicitly, never reuse an incoming cursor or fall back
+to a legacy timestamp within the chain. The legacy outgoing and incoming arrays, signed incoming page,
+count and action routes remain unchanged.
 
 **Paging the three lists.** Keyset on `(since, userId)`, newest first, never offset. Pass the last row's
 `since` as `before` (ISO-8601 instant) and its `userId` as `beforeId`. Both optional and additive: no cursor
