@@ -163,6 +163,13 @@ public interface EventRepository extends JpaRepository<EventEntity, UUID> {
                                               @Param("from") Instant from,
                                               Limit limit);
 
+    /** Serialize the existing daily creation cap for one host, even before their first event. */
+    @Query(value = """
+            SELECT 1 FROM pg_advisory_xact_lock(
+                hashtextextended(concat('nexora:events:create-host:v1:', CAST(:hostId AS text)), 0))
+            """, nativeQuery = true)
+    Integer lockCreationHost(@Param("hostId") UUID hostId);
+
     @Query("SELECT COUNT(e) FROM EventEntity e WHERE e.hostId = :hostId AND e.createdAt >= :since")
     long countByHostSince(@Param("hostId") UUID hostId, @Param("since") Instant since);
 

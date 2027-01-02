@@ -148,6 +148,73 @@ class EventTimeDbTest {
         }
     }
 
+    @Test void sameHostAtDailyCapOnlyOneOrdinaryEventCommits() throws Exception {
+        try(var f=new Fixture();var pool=Executors.newFixedThreadPool(2)){
+            for(int i=0;i<19;i++)f.seedCreated(f.first,NOW);
+            var held=new CountDownLatch(1);var release=new CountDownLatch(1);
+            var a=pool.submit(()->f.tx.execute(s->{
+                var receipt=f.service.create(f.first,f.createCommand("First event"));
+                held.countDown();await(release);return receipt;
+            }));
+            try{
+                assertThat(held.await(20,TimeUnit.SECONDS)).isTrue();
+                var b=pool.submit(()->f.create(f.first,"Second event"));
+                try{b.get(3,TimeUnit.SECONDS);}catch(TimeoutException expected){/* wait for serialization */}
+                release.countDown();var receipt=a.get(30,TimeUnit.SECONDS);
+                assertAnswer(receipt,RsvpStatus.GOING,1,0);
+                assertThat(receipt.hostId()).isEqualTo(f.first.userId());
+                reject(b,ErrorCode.CONFLICT);
+                assertThat(f.created(f.first)).isEqualTo(20);
+                assertThat(f.createdAttendance(f.first)).isOne();
+            }finally{release.countDown();}
+        }
+    }
+
+    @Test void dailyCapIsIndependentAndPriorDayDoesNotCount(){
+        try(var f=new Fixture()){
+            for(int i=0;i<20;i++)f.seedCreated(f.first,NOW);
+            f.seedCreated(f.second,NOW.minus(Duration.ofDays(1)).minusSeconds(1));
+            assertThatThrownBy(()->f.create(f.first,"Excess event"))
+                    .isInstanceOfSatisfying(NexoraException.class,e->assertThat(e.code()).isEqualTo(ErrorCode.CONFLICT));
+            var receipt=f.create(f.second,"Independent event");
+            assertAnswer(receipt,RsvpStatus.GOING,1,0);
+            assertThat(receipt.hostId()).isEqualTo(f.second.userId());
+            assertThat(f.created(f.second)).isOne();
+        }
+    }
+
+    @Test void heldCreationDoesNotBlockIndependentHost() throws Exception {
+        try(var f=new Fixture();var pool=Executors.newFixedThreadPool(2)){
+            var held=new CountDownLatch(1);var release=new CountDownLatch(1);
+            var a=pool.submit(()->f.tx.execute(s->{
+                var receipt=f.service.create(f.first,f.createCommand("First event"));
+                held.countDown();await(release);return receipt;
+            }));
+            try{
+                assertThat(held.await(20,TimeUnit.SECONDS)).isTrue();
+                var b=pool.submit(()->f.create(f.second,"Independent event"));
+                assertAnswer(b.get(15,TimeUnit.SECONDS),RsvpStatus.GOING,1,0);
+                release.countDown();assertAnswer(a.get(30,TimeUnit.SECONDS),RsvpStatus.GOING,1,0);
+                assertThat(f.created(f.first)).isOne();assertThat(f.created(f.second)).isOne();
+            }finally{release.countDown();}
+        }
+    }
+
+    @Test void rolledBackCreationDoesNotConsumeDailyCapOrHostAttendance(){
+        try(var f=new Fixture()){
+            for(int i=0;i<19;i++)f.seedCreated(f.first,NOW);
+            f.tx.executeWithoutResult(s->{
+                assertAnswer(f.service.create(f.first,f.createCommand("Rolled back event")),RsvpStatus.GOING,1,0);
+                s.setRollbackOnly();
+            });
+            assertThat(f.created(f.first)).isEqualTo(19);
+            assertThat(f.createdAttendance(f.first)).isZero();
+            assertAnswer(f.create(f.first,"Committed event"),RsvpStatus.GOING,1,0);
+            assertThat(f.created(f.first)).isEqualTo(20);
+            assertThat(f.createdAttendance(f.first)).isOne();
+        }
+    }
+
     private static void assertAnswer(EventView value,RsvpStatus status,int going,int interested){
         assertThat(value.viewerRsvp()).isEqualTo(status);
         assertThat(value.goingCount()).isEqualTo(going);
@@ -305,9 +372,22 @@ class EventTimeDbTest {
         }
         EventView add(NexoraPrincipal actor,UUID user){return tx.execute(s->service.addCohost(actor,event,user));}
         EventView remove(NexoraPrincipal actor,UUID user){return tx.execute(s->service.removeCohost(actor,event,user));}
+        EventService.CreateCommand createCommand(String title){
+            return new EventService.CreateCommand(title,null,EventVisibility.PUBLIC,null,null,
+                    NOW.plusSeconds(7200),NOW.plusSeconds(10800),"UTC",false,null,null,null,null);
+        }
+        EventView create(NexoraPrincipal actor,String title){return tx.execute(s->service.create(actor,createCommand(title)));}
+        void seedCreated(NexoraPrincipal actor,Instant createdAt){
+            jdbc.update("INSERT INTO events_event(id,host_id,title,visibility,starts_at,created_at) VALUES (?,?, 'Synthetic event','PUBLIC',?,?)",
+                    UUID.randomUUID(),actor.userId(),java.sql.Timestamp.from(NOW.plusSeconds(7200)),java.sql.Timestamp.from(createdAt));
+        }
+        int created(NexoraPrincipal actor){return jdbc.queryForObject("SELECT count(*) FROM events_event WHERE host_id=? AND created_at>=?",Integer.class,
+                actor.userId(),java.sql.Timestamp.from(NOW.minus(Duration.ofDays(1))));}
+        int createdAttendance(NexoraPrincipal actor){return jdbc.queryForObject("SELECT count(*) FROM events_attendee a JOIN events_event e ON e.id=a.event_id WHERE e.host_id=? AND a.user_id=? AND a.status='GOING'",Integer.class,actor.userId(),actor.userId());}
         @Override public void close(){
             for(UUID id:ids)jdbc.update("DELETE FROM platform_outbox_event WHERE payload->>'eventRef'=?",id.toString());
             jdbc.batchUpdate("DELETE FROM events_event WHERE id=?",ids.stream().map(id->new Object[]{id}).toList());
+            jdbc.update("DELETE FROM events_event WHERE host_id IN (?,?)", first.userId(),second.userId());
             emf.close();
         }
     }

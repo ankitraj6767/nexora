@@ -200,6 +200,7 @@ public class EventService implements EventAccess {
             throw NexoraException.validation("visibility", "COMMUNITY_REQUIRES_VISIBILITY",
                     "Set the visibility to COMMUNITY to scope this event to a community.");
         }
+        events.lockCreationHost(hostId);
         if (events.countByHostSince(hostId, now.minus(Duration.ofDays(1))) >= MAX_PER_DAY) {
             throw NexoraException.conflict(ErrorCode.CONFLICT);
         }
