@@ -2648,5 +2648,10 @@
   "commentControlsUnconfirmed": "सेटिंग में बदलाव की पुष्टि नहीं हो सकी। फिर से सहेजने से पहले वर्तमान सेटिंग जाँचें।",
   "commentControlsUnavailable": "वर्तमान टिप्पणी नियंत्रण की पुष्टि नहीं हो सकी।",
   "commentControlsCheck": "वर्तमान सेटिंग जाँचें",
-  "commentControlsSaved": "टिप्पणी सेटिंग सहेजी गई।"
+  "commentControlsSaved": "टिप्पणी सेटिंग सहेजी गई।",
+  "settingsImageDescriptions": "चित्रों के विवरण हमेशा दिखाएँ",
+  "settingsImageDescriptionsBody": "पोस्ट कार्ड और पोस्ट के विवरण में दिखाए गए चित्रों के नीचे लेखक के दिए विवरण उपलब्ध होने पर दिखाएँ।",
+  "settingsImageDescriptionsSaveFailed": "इस डिवाइस पर चित्र विवरण की पसंद सहेजी नहीं जा सकी।",
+  "mediaImageDescriptionLabel": "चित्र {number} का विवरण",
+  "settingsImageDescriptionsSection": "चित्रों के विवरण"
 }

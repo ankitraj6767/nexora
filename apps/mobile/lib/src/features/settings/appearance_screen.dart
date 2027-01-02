@@ -243,6 +243,34 @@ class AccessibilityScreenBody extends StatelessWidget {
                 ),
             ],
           ),
+          SettingsSection(
+            title: l10n.settingsImageDescriptionsSection,
+            children: [
+              Material(
+                type: MaterialType.transparency,
+                child: SwitchListTile(
+                  key: const Key('accessibility-image-descriptions'),
+                  value: settings.showImageDescriptions,
+                  onChanged: settings.savingImageDescriptions
+                      ? null
+                      : (value) async {
+                          final saved = await settings.setShowImageDescriptions(
+                            value,
+                          );
+                          if (!saved && context.mounted) {
+                            showMessage(
+                              context,
+                              l10n.settingsImageDescriptionsSaveFailed,
+                              isError: true,
+                            );
+                          }
+                        },
+                  title: Text(l10n.settingsImageDescriptions),
+                  subtitle: Text(l10n.settingsImageDescriptionsBody),
+                ),
+              ),
+            ],
+          ),
           const SizedBox(height: Space.x32),
         ],
       ),

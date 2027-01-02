@@ -1417,6 +1417,7 @@ class _PostCardState extends State<PostCard> {
                 onTap: _openMedia,
               ),
             ),
+            PostImageDescriptions(media: _post.media),
           ],
           if (_post.poll != null) ...[
             const SizedBox(height: Space.x12),
@@ -1535,44 +1536,62 @@ class _PostCardState extends State<PostCard> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    Flexible(
-                      child: Text(
-                        _authorTitle,
-                        style: const TextStyle(fontWeight: FontWeight.w600),
-                        overflow: TextOverflow.ellipsis,
+                LayoutBuilder(
+                  builder: (context, constraints) => Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          _authorTitle,
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
-                    ),
-                    if (_post.authorPage?.verified ?? false) ...[
-                      const SizedBox(width: Space.x4),
-                      // Semantic label rather than a bare glyph: a tick is meaningless to a screen reader,
-                      // and verification is exactly the kind of claim a non-sighted reader needs to hear.
-                      Semantics(
-                        label: l10n.postVerifiedPage,
-                        child: Icon(
-                          Icons.verified,
-                          size: 14,
-                          color: colors.accent,
+                      if (_post.authorPage?.verified ?? false) ...[
+                        const SizedBox(width: Space.x4),
+                        // Keep the verification label distinct from the name
+                        // and timestamp for assistive technology.
+                        Semantics(
+                          label: l10n.postVerifiedPage,
+                          child: Icon(
+                            Icons.verified,
+                            size: 14,
+                            color: colors.accent,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(width: Space.x6),
+                      // Long localized relative dates and edited markers must
+                      // not consume the entire byline at larger text scales.
+                      // Retain full visible and accessible text by wrapping,
+                      // and leave room for the author and verification badge.
+                      ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: constraints.maxWidth * 0.55,
+                        ),
+                        child: Wrap(
+                          spacing: Space.x4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text(
+                              relativeTimeOf(context, _post.createdAt),
+                              style: TextStyle(
+                                color: colors.textSubtle,
+                                fontSize: 12,
+                              ),
+                            ),
+                            if (_post.editedAt != null)
+                              Text(
+                                '· ${l10n.postEditedSuffix}',
+                                style: TextStyle(
+                                  color: colors.textSubtle,
+                                  fontSize: 12,
+                                ),
+                              ),
+                          ],
                         ),
                       ),
                     ],
-                    const SizedBox(width: Space.x6),
-                    Text(
-                      relativeTimeOf(context, _post.createdAt),
-                      style: TextStyle(color: colors.textSubtle, fontSize: 12),
-                    ),
-                    if (_post.editedAt != null) ...[
-                      const SizedBox(width: Space.x4),
-                      Text(
-                        '· ${l10n.postEditedSuffix}',
-                        style: TextStyle(
-                          color: colors.textSubtle,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ],
-                  ],
+                  ),
                 ),
                 Text(
                   // The subtitle is null when the server withheld the identity, and the audience alone is

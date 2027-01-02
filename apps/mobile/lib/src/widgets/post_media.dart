@@ -6,6 +6,7 @@ import '../models/media.dart';
 import '../services/services.dart';
 import '../theme/theme.dart';
 import '../theme/tokens.dart';
+
 /// A post's attachments.
 ///
 /// Three things here are deliberate and each fixes a specific way media grids go wrong on a feed:
@@ -17,7 +18,14 @@ import '../theme/tokens.dart';
 ///  - **Images are cached.** An `Image.network` re-downloads on every rebuild, which on a scrolling feed
 ///    is both the battery and the CDN egress bill (brief §90).
 class PostMediaGrid extends StatelessWidget {
-  const PostMediaGrid({super.key, required this.media, this.onTap, this.heroTagPrefix});
+  const PostMediaGrid({
+    super.key,
+    required this.media,
+    this.onTap,
+    this.heroTagPrefix,
+  });
+
+  static const maxDisplayedTiles = 3;
 
   final List<MediaAsset> media;
 
@@ -65,10 +73,10 @@ class PostMediaGrid extends StatelessWidget {
                         Expanded(child: _tile(1)),
                         const SizedBox(height: 2),
                         Expanded(
-                          child: media.length > 3
+                          child: media.length > maxDisplayedTiles
                               ? _MoreTile(
                                   asset: media[2],
-                                  remaining: media.length - 3,
+                                  remaining: media.length - maxDisplayedTiles,
                                   heroTagPrefix: heroTagPrefix,
                                   onTap: onTap == null ? null : () => onTap!(2),
                                 )
@@ -84,12 +92,90 @@ class PostMediaGrid extends StatelessWidget {
   }
 
   Widget _tile(int index) => _MediaTile(
-        asset: media[index],
-        fill: true,
-        heroTagPrefix: heroTagPrefix,
-        onTap: onTap == null ? null : () => onTap!(index),
-      );
+    asset: media[index],
+    fill: true,
+    heroTagPrefix: heroTagPrefix,
+    onTap: onTap == null ? null : () => onTap!(index),
+  );
 }
+
+/// Optional visual companion to a post card's existing image grid. It has no
+/// media loading or interaction: descriptions come only from the same current
+/// projected assets that the grid actually displays. Keep the grid mounted
+/// unchanged when the device preference changes.
+class PostImageDescriptions extends StatelessWidget {
+  const PostImageDescriptions({super.key, required this.media});
+
+  final List<MediaAsset> media;
+
+  @override
+  Widget build(BuildContext context) {
+    final services = NexoraScope.of(context);
+    return ListenableBuilder(
+      listenable: services.settings,
+      builder: (context, _) {
+        if (!services.settings.showImageDescriptions) {
+          return const SizedBox.shrink();
+        }
+        final displayed = <({int number, String text})>[];
+        for (final (index, asset)
+            in media.take(PostMediaGrid.maxDisplayedTiles).indexed) {
+          final description = asset.altText;
+          // Do not expose descriptions for an undisplayed attachment, a video,
+          // pending/failed asset, placeholder without a picture, or absent text.
+          if (asset.kind == 'IMAGE' &&
+              asset.isReady &&
+              description != null &&
+              description.trim().isNotEmpty &&
+              (_displayedPicture(
+                    asset,
+                    services.dataSaver.active,
+                  )?.url.isNotEmpty ??
+                  false)) {
+            displayed.add((number: index + 1, text: description));
+          }
+        }
+        if (displayed.isEmpty) return const SizedBox.shrink();
+
+        final l10n = L10n.of(context);
+        final style = Theme.of(context).textTheme.bodySmall;
+        // The existing tappable READY image already exposes this description
+        // to assistive technology. These visible words must not announce it a
+        // second time or alter the original media button semantics.
+        return ExcludeSemantics(
+          child: Padding(
+            padding: const EdgeInsetsDirectional.only(
+              top: Space.x8,
+              end: Space.x8,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (final row in displayed)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: Space.x8),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          l10n.mediaImageDescriptionLabel(row.number),
+                          style: style?.copyWith(fontWeight: FontWeight.w600),
+                        ),
+                        Text(row.text, style: style),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+Rendition? _displayedPicture(MediaAsset asset, bool saveData) =>
+    asset.renditionFor(targetWidth: MediaAsset.imageWidth(saveData: saveData));
 
 class _MediaTile extends StatelessWidget {
   const _MediaTile({
@@ -135,8 +221,8 @@ class _MediaTile extends StatelessWidget {
       label: asset.altText?.isNotEmpty == true
           ? asset.altText
           : asset.isVideo
-              ? l10n.mediaVideoOpensPlayer
-              : l10n.mediaNoDescription,
+          ? l10n.mediaVideoOpensPlayer
+          : l10n.mediaNoDescription,
       image: !asset.isVideo,
       button: true,
       child: GestureDetector(onTap: onTap, child: wrapped),
@@ -177,7 +263,10 @@ class _MediaTile extends StatelessWidget {
             SizedBox(
               width: 18,
               height: 18,
-              child: CircularProgressIndicator(strokeWidth: 2, color: colors.textSubtle),
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: colors.textSubtle,
+              ),
             ),
             const SizedBox(height: Space.x8),
             Text(
@@ -201,8 +290,15 @@ class _MediaTile extends StatelessWidget {
           Center(
             child: Container(
               padding: const EdgeInsets.all(Space.x12),
-              decoration: BoxDecoration(color: colors.overlay, shape: BoxShape.circle),
-              child: const Icon(Icons.play_arrow, color: Colors.white, size: 28),
+              decoration: BoxDecoration(
+                color: colors.overlay,
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(
+                Icons.play_arrow,
+                color: Colors.white,
+                size: 28,
+              ),
             ),
           ),
         ],
@@ -214,7 +310,7 @@ class _MediaTile extends StatelessWidget {
     // choice buys nothing.
     // Data saver asks for the 480 px rendition instead.
     final saveData = NexoraScope.of(context).dataSaver.active;
-    final rendition = asset.renditionFor(targetWidth: MediaAsset.imageWidth(saveData: saveData));
+    final rendition = _displayedPicture(asset, saveData);
     final url = rendition?.url;
     if (url == null) {
       return Container(color: colors.surfaceSunken);
@@ -230,14 +326,23 @@ class _MediaTile extends StatelessWidget {
       errorWidget: (context, _, _) => Container(
         color: colors.surfaceSunken,
         alignment: Alignment.center,
-        child: Icon(Icons.image_not_supported_outlined, color: colors.textSubtle, size: 20),
+        child: Icon(
+          Icons.image_not_supported_outlined,
+          color: colors.textSubtle,
+          size: 20,
+        ),
       ),
     );
   }
 }
 
 class _MoreTile extends StatelessWidget {
-  const _MoreTile({required this.asset, required this.remaining, this.onTap, this.heroTagPrefix});
+  const _MoreTile({
+    required this.asset,
+    required this.remaining,
+    this.onTap,
+    this.heroTagPrefix,
+  });
 
   final MediaAsset asset;
   final String? heroTagPrefix;
@@ -249,14 +354,23 @@ class _MoreTile extends StatelessWidget {
     return Stack(
       fit: StackFit.expand,
       children: [
-        _MediaTile(asset: asset, fill: true, onTap: onTap, heroTagPrefix: heroTagPrefix),
+        _MediaTile(
+          asset: asset,
+          fill: true,
+          onTap: onTap,
+          heroTagPrefix: heroTagPrefix,
+        ),
         IgnorePointer(
           child: Container(
             color: context.colors.overlay,
             alignment: Alignment.center,
             child: Text(
               '+$remaining',
-              style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w600),
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 20,
+                fontWeight: FontWeight.w600,
+              ),
             ),
           ),
         ),
@@ -288,7 +402,10 @@ class UploadProgressRow extends StatelessWidget {
     final failed = error != null;
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: Space.x12, vertical: Space.x8),
+      padding: const EdgeInsets.symmetric(
+        horizontal: Space.x12,
+        vertical: Space.x8,
+      ),
       decoration: BoxDecoration(
         color: failed ? colors.dangerSubtle : colors.surfaceSunken,
         borderRadius: BorderRadius.circular(Radii.md),
@@ -327,7 +444,10 @@ class UploadProgressRow extends StatelessWidget {
             ),
           ),
           if (failed && onRetry != null)
-            TextButton(onPressed: onRetry, child: Text(L10n.of(context).actionRetry))
+            TextButton(
+              onPressed: onRetry,
+              child: Text(L10n.of(context).actionRetry),
+            )
           else if (onCancel != null)
             IconButton(
               onPressed: onCancel,

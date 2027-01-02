@@ -2647,5 +2647,10 @@
   "commentControlsUnconfirmed": "تعذّر تأكيد تغيير الإعدادات. تحقّق من الإعدادات الحالية قبل الحفظ مجددًا.",
   "commentControlsUnavailable": "تعذّر تأكيد إعدادات التعليقات الحالية.",
   "commentControlsCheck": "تحقّق من الإعدادات الحالية",
-  "commentControlsSaved": "تم حفظ إعدادات التعليقات."
+  "commentControlsSaved": "تم حفظ إعدادات التعليقات.",
+  "settingsImageDescriptions": "إظهار أوصاف الصور دائمًا",
+  "settingsImageDescriptionsBody": "اعرض الأوصاف التي أضافها المؤلف أسفل الصور المعروضة في بطاقات المنشورات وتفاصيلها، إن توفرت.",
+  "settingsImageDescriptionsSaveFailed": "تعذّر حفظ تفضيل أوصاف الصور على هذا الجهاز.",
+  "mediaImageDescriptionLabel": "وصف الصورة {number}",
+  "settingsImageDescriptionsSection": "أوصاف الصور"
 }

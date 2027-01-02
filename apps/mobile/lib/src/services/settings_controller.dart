@@ -9,7 +9,7 @@ import '../core/local_store.dart';
 ///  - [always]: on every connection, for a capped wifi plan or a phone on somebody else's hotspot.
 enum DataSaverMode { off, cellular, always }
 
-/// Device-local presentation preferences: appearance, language, motion, contrast, text size and data saver.
+/// Device-local presentation preferences: appearance, language, motion, contrast, image descriptions, text size and data saver.
 ///
 /// Deliberately **not** server state. Brief §26 puts privacy settings on the server because they are
 /// enforcement decisions and a client cannot be trusted with them; these preferences are the opposite — they
@@ -30,6 +30,8 @@ class SettingsController extends ChangeNotifier {
   bool _reduceMotion = false;
   bool _increasedContrast = false;
   bool _savingContrast = false;
+  bool _showImageDescriptions = false;
+  bool _savingImageDescriptions = false;
   bool _disposed = false;
   double _textScale = 1.0;
   DataSaverMode _dataSaver = DataSaverMode.cellular;
@@ -49,6 +51,10 @@ class SettingsController extends ChangeNotifier {
   /// False still respects the platform through MaterialApp's high-contrast themes.
   bool get increasedContrast => _increasedContrast;
   bool get savingContrast => _savingContrast;
+
+  /// Visibly label rendered post images with their supplied descriptions.
+  bool get showImageDescriptions => _showImageDescriptions;
+  bool get savingImageDescriptions => _savingImageDescriptions;
 
   /// A multiplier applied on top of the platform text scale, clamped to a range that keeps layouts
   /// intact. Not a replacement for the system setting: it composes with it.
@@ -71,6 +77,7 @@ class SettingsController extends ChangeNotifier {
     final tag = await _store.readLocale();
     final motion = await _store.readReduceMotion();
     final contrast = await _store.readIncreasedContrast();
+    final descriptions = await _store.readShowImageDescriptions();
     final scale = await _store.readTextScale();
     final saver = await _store.readDataSaver();
 
@@ -82,6 +89,7 @@ class SettingsController extends ChangeNotifier {
     _locale = tag == null || tag.isEmpty ? null : _parseTag(tag);
     _reduceMotion = motion ?? false;
     _increasedContrast = contrast ?? false;
+    _showImageDescriptions = descriptions ?? false;
     _textScale = _clampScale(scale ?? 1.0);
     _dataSaver = DataSaverMode.values.firstWhere(
       (mode) => mode.name == saver,
@@ -132,6 +140,25 @@ class SettingsController extends ChangeNotifier {
       return false;
     } finally {
       _savingContrast = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  /// Publish only a successfully stored local choice. No account/API change.
+  Future<bool> setShowImageDescriptions(bool value) async {
+    if (_disposed || _savingImageDescriptions) return false;
+    if (_showImageDescriptions == value) return true;
+    _savingImageDescriptions = true;
+    notifyListeners();
+    try {
+      await _store.writeShowImageDescriptions(value);
+      if (_disposed) return false;
+      _showImageDescriptions = value;
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      _savingImageDescriptions = false;
       if (!_disposed) notifyListeners();
     }
   }

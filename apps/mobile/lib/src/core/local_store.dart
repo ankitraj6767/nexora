@@ -34,6 +34,7 @@ class LocalStore {
   static const _localeKey = 'nx_locale';
   static const _reduceMotionKey = 'nx_reduce_motion';
   static const _increasedContrastKey = 'nx_increased_contrast';
+  static const _showImageDescriptionsKey = 'nx_show_image_descriptions';
   static const _textScaleKey = 'nx_text_scale';
   static const _feedPrefix = 'nx_cached_feed_';
   static const _queueKey = 'nx_mutation_queue';
@@ -118,6 +119,19 @@ class LocalStore {
 
   Future<void> writeIncreasedContrast(bool value) => _storage.write(
     key: _increasedContrastKey,
+    value: value ? 'true' : 'false',
+  );
+
+  /// Device-only, opt-in display of descriptions already on rendered images.
+  Future<bool?> readShowImageDescriptions() async =>
+      switch (await _read(_showImageDescriptionsKey)) {
+        'true' => true,
+        'false' => false,
+        _ => null,
+      };
+
+  Future<void> writeShowImageDescriptions(bool value) => _storage.write(
+    key: _showImageDescriptionsKey,
     value: value ? 'true' : 'false',
   );
 

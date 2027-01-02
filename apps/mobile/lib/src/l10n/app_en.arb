@@ -4768,5 +4768,17 @@
   "commentControlsUnconfirmed": "The settings change could not be confirmed. Check current settings before saving again.",
   "commentControlsUnavailable": "Current comment controls could not be confirmed.",
   "commentControlsCheck": "Check current settings",
-  "commentControlsSaved": "Comment settings saved."
+  "commentControlsSaved": "Comment settings saved.",
+  "settingsImageDescriptions": "Always show image descriptions",
+  "settingsImageDescriptionsBody": "Show the author’s supplied descriptions below images displayed in post cards and post detail, when available.",
+  "settingsImageDescriptionsSaveFailed": "Could not save the image descriptions preference on this device.",
+  "mediaImageDescriptionLabel": "Image {number} description",
+  "@mediaImageDescriptionLabel": {
+    "placeholders": {
+      "number": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsImageDescriptionsSection": "Image descriptions"
 }
