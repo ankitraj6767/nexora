@@ -465,9 +465,18 @@ export default async function ProfilePage({
                 {t('public.signInToFollow')}
               </Link>
             ) : isSelf ? (
-              <Link href="/settings/profile" className="nx-btn-secondary">
-                {t('profile.publicPage.edit')}
-              </Link>
+              <div className="flex flex-wrap gap-8">
+                <Link href="/settings/profile" className="nx-btn-secondary">
+                  {t('profile.publicPage.edit')}
+                </Link>
+                {viewer.kind === 'signed-in' &&
+                viewer.me.userId === userId &&
+                timelineUuid.test(userId) ? (
+                  <a href="/profile/insights" className="nx-btn-secondary">
+                    {t('profile.insights.title')}
+                  </a>
+                ) : null}
+              </div>
             ) : (
               <ProfileActions
                 key={relationshipActionKey(

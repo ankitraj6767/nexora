@@ -120,6 +120,7 @@ function profileFixture({
   receipt = { items: [], nextCursor: null, totalCount: null, empty: true },
   legacy = [],
   owner = false,
+  viewerId = userId,
   status,
   locale = 'en',
   denied = false,
@@ -128,6 +129,7 @@ function profileFixture({
   receipt?: unknown;
   legacy?: unknown;
   owner?: boolean;
+  viewerId?: string;
   status?: number;
   locale?: 'en' | 'hi';
   denied?: boolean;
@@ -174,7 +176,9 @@ function profileFixture({
     '@/lib/format': {},
     '@/lib/viewer': {
       getViewer: () =>
-        Promise.resolve(owner ? { kind: 'signed-in', me: { userId } } : { kind: 'anonymous' }),
+        Promise.resolve(
+          owner ? { kind: 'signed-in', me: { userId: viewerId } } : { kind: 'anonymous' },
+        ),
     },
     '@/lib/seo': { profileIndexable: () => false },
     '@/i18n/server': {
@@ -427,4 +431,21 @@ it('existing hidden profile never probes signed Posts even for selected cursor',
   const f = profileFixture({ params: { postsCursor: 'selected' }, denied: true });
   await expect(f.render()).rejects.toThrow('Synthetic absent');
   expect(f.api.mock.calls).toEqual([[profilePath, { anonymous: true }]]);
+});
+
+it('own profile has an explicit Creator insights entry without prefetch or series reads', async () => {
+  const f = profileFixture({ owner: true });
+  const html = await f.render();
+  expect(html).toContain('href="/profile/insights"');
+  expect(f.api.mock.calls.filter(([path]) => path.includes('/creators/me/'))).toHaveLength(0);
+});
+
+it('Creator insights entry is absent for stranger and noncurrent self receipt', async () => {
+  for (const f of [
+    profileFixture(),
+    profileFixture({ owner: true, viewerId: '99999999-9999-4999-8999-999999999999' }),
+  ]) {
+    expect(await f.render()).not.toContain('href="/profile/insights"');
+    expect(f.api.mock.calls.filter(([path]) => path.includes('/creators/me/'))).toHaveLength(0);
+  }
 });
