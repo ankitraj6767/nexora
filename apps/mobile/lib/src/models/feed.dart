@@ -140,3 +140,54 @@ class HomeFeedWindow {
     );
   }
 }
+
+// The additive chronological relationship feeds use a separate signed,
+// opaque continuation. A token carries its exact tab kind and never
+// participates in a legacy timestamp or ranked Home chain.
+enum ChronologicalFeedKind { following, friends }
+
+final class ChronologicalFeedCursor {
+  const ChronologicalFeedCursor(this.kind, this.token);
+  final ChronologicalFeedKind kind;
+  final String token;
+}
+
+class ChronologicalFeedWindow {
+  const ChronologicalFeedWindow({required this.page, required this.cursor});
+
+  final FeedPage page;
+  final ChronologicalFeedCursor? cursor;
+
+  factory ChronologicalFeedWindow.exact(
+    Map<String, dynamic> raw, {
+    required ChronologicalFeedKind kind,
+    required int limit,
+  }) {
+    final token = raw['nextCursor'];
+    if (!raw.containsKey('nextCursor') ||
+        (token != null && (token is! String || token.trim().isEmpty))) {
+      throw const FormatException('Invalid chronological feed continuation');
+    }
+    final page = FeedPage.fromJson({
+      ...raw,
+      'nextCursor': null,
+    }, expectedKind: kind.name.toUpperCase());
+    final ids = page.items.map((post) => post.id).toSet();
+    final uuid = RegExp(
+      r'^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$',
+    );
+    if (!page.metadataConfirmed ||
+        page.rankingVersion != 0 ||
+        page.items.length > limit ||
+        ids.length != page.items.length ||
+        ids.any((id) => !uuid.hasMatch(id))) {
+      throw const FormatException('Unconfirmed chronological feed page');
+    }
+    return ChronologicalFeedWindow(
+      page: page,
+      cursor: token == null
+          ? null
+          : ChronologicalFeedCursor(kind, token as String),
+    );
+  }
+}

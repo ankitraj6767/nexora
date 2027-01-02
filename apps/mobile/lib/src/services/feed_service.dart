@@ -68,6 +68,47 @@ class FeedService {
     return result;
   }
 
+  /// Backend-first additive Following/Friends pagination. A new native
+  /// client never treats an unavailable signed route as permission to
+  /// switch to the old timestamp path; old clients keep the legacy methods.
+  Future<ChronologicalFeedWindow> chronologicalWindow(
+    ChronologicalFeedKind kind, {
+    ChronologicalFeedCursor? cursor,
+    int limit = 20,
+    bool Function()? scopeCurrent,
+  }) async {
+    final epoch = _api.credentialEpoch, session = _api.sessionGeneration;
+    void requireCurrent() {
+      if (!_api.hasSession ||
+          epoch != _api.credentialEpoch ||
+          session != _api.sessionGeneration ||
+          scopeCurrent?.call() == false) {
+        throw const FormatException('Chronological feed retired');
+      }
+    }
+
+    requireCurrent();
+    if (cursor != null &&
+        (cursor.kind != kind || cursor.token.trim().isEmpty)) {
+      throw const FormatException('Invalid chronological feed continuation');
+    }
+    final query = Uri(
+      queryParameters: {'limit': '$limit', 'cursor': ?cursor?.token},
+    ).query;
+    final raw = await _readFeedJson(
+      '/api/v1/feed/${kind.name}/page?$query',
+      fresh: true,
+    );
+    requireCurrent();
+    final window = ChronologicalFeedWindow.exact(raw, kind: kind, limit: limit);
+    if (cursor != null && window.cursor?.token == cursor.token) {
+      throw const FormatException(
+        'Chronological feed continuation did not advance',
+      );
+    }
+    return window;
+  }
+
   Future<FeedPage> following({DateTime? before, int limit = 20}) =>
       _read('/following', before, limit);
   Future<FeedPage> friends({DateTime? before, int limit = 20}) =>

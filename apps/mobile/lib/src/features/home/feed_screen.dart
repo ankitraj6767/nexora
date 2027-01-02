@@ -300,6 +300,8 @@ class _FeedListState extends State<_FeedList>
   int? _homeWindowVersion;
   final _homeIds = <String>{};
   final _homeConsumedTokens = <String>{};
+  final _chronologicalIds = <String>{};
+  final _chronologicalConsumedTokens = <String>{};
   String? _feedKind;
   int? _rankerVersion;
   FeedImpressionBatcher? _batcher;
@@ -438,6 +440,8 @@ class _FeedListState extends State<_FeedList>
       _homeWindowVersion = null;
       _homeIds.clear();
       _homeConsumedTokens.clear();
+      _chronologicalIds.clear();
+      _chronologicalConsumedTokens.clear();
       _listKey = GlobalKey<PagedListViewState<Post>>();
     });
   }
@@ -458,6 +462,12 @@ class _FeedListState extends State<_FeedList>
     super.dispose();
   }
 
+  ChronologicalFeedKind? get _chronologicalKind => switch (widget.kind) {
+    _FeedKind.following => ChronologicalFeedKind.following,
+    _FeedKind.friends => ChronologicalFeedKind.friends,
+    _ => null,
+  };
+
   Future<PageResult<Post>> _load(Object? cursor) async {
     final owner = _owner,
         epoch = _epoch,
@@ -468,6 +478,7 @@ class _FeedListState extends State<_FeedList>
       throw StateError('Feed scope unavailable');
     }
     final isHome = widget.kind == _FeedKind.home;
+    final chronologicalKind = _chronologicalKind;
     if (isHome && cursor != null && cursor is! HomeFeedCursor) {
       throw const FormatException('Invalid Home continuation type');
     }
@@ -478,13 +489,30 @@ class _FeedListState extends State<_FeedList>
                 _current(owner, epoch, session, generation) && read == _read,
           )
         : null;
+    if (chronologicalKind != null &&
+        cursor != null &&
+        (cursor is! ChronologicalFeedCursor ||
+            cursor.kind != chronologicalKind)) {
+      throw const FormatException(
+        'Invalid chronological feed continuation type',
+      );
+    }
+    final chronological = chronologicalKind == null
+        ? null
+        : await _services.feed.chronologicalWindow(
+            chronologicalKind,
+            cursor: cursor as ChronologicalFeedCursor?,
+            scopeCurrent: () =>
+                _current(owner, epoch, session, generation) && read == _read,
+          );
     final before = cursor is DateTime ? cursor : null;
     final page =
         home?.page ??
+        chronological?.page ??
         switch (widget.kind) {
           _FeedKind.home => throw StateError('Home page unavailable'),
-          _FeedKind.following => await _services.feed.following(before: before),
-          _FeedKind.friends => await _services.feed.friends(before: before),
+          _FeedKind.following || _FeedKind.friends =>
+            throw const FormatException('Chronological feed page unavailable'),
           _FeedKind.communities => await _services.feed.communities(
             before: before,
           ),
@@ -515,6 +543,23 @@ class _FeedListState extends State<_FeedList>
         setState(() => _homeContinuation = ranked);
       }
     }
+    if (chronological != null) {
+      if (cursor is ChronologicalFeedCursor) {
+        final next = chronological.cursor;
+        if (page.items.any((post) => _chronologicalIds.contains(post.id)) ||
+            (next != null &&
+                _chronologicalConsumedTokens.contains(next.token))) {
+          throw const FormatException(
+            'Inconsistent chronological feed continuation',
+          );
+        }
+        _chronologicalConsumedTokens.add(cursor.token);
+      } else {
+        _chronologicalIds.clear();
+        _chronologicalConsumedTokens.clear();
+      }
+      _chronologicalIds.addAll(page.items.map((post) => post.id));
+    }
     if (cursor != null &&
         (!page.metadataConfirmed ||
             page.kind != _feedKind ||
@@ -544,7 +589,11 @@ class _FeedListState extends State<_FeedList>
     }
     return PageResult(
       page.items,
-      nextCursor: home == null ? page.nextCursor : home.cursor,
+      nextCursor: home != null
+          ? home.cursor
+          : chronological != null
+          ? chronological.cursor
+          : page.nextCursor,
     );
   }
 
@@ -638,9 +687,10 @@ class _FeedListState extends State<_FeedList>
         RankedHomeContinuation.exhausted => l10n.feedHomeWindowEnd,
         _ => l10n.feedCaughtUp,
       },
-      restartPageOnError: widget.kind == _FeedKind.home
+      restartPageOnError:
+          widget.kind == _FeedKind.home || _chronologicalKind != null
           ? (error) =>
-                _homeContinuation != null &&
+                (_chronologicalKind != null || _homeContinuation != null) &&
                 error is ApiException &&
                 error.status == 400 &&
                 error.code == 'INVALID_CURSOR'
