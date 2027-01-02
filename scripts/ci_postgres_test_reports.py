@@ -58,6 +58,7 @@ REQUIRED = {
     "com.nexora.events.domain.OwnEventPageDbTest": 4,
     "com.nexora.events.infrastructure.EventsAccountExportDbTest": 1,
     "com.nexora.featureflags.domain.RuntimeConfigCasDbTest": 4,
+    "com.nexora.feed.domain.ChronologicalFeedPageDbTest": 11,
     "com.nexora.feed.domain.FeedConversationOutcomeDbTest": 3,
     "com.nexora.feed.domain.FeedNegativeSignalDbTest": 6,
     "com.nexora.feed.domain.RankedHomeContinuationDbTest": 17,

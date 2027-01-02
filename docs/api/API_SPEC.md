@@ -395,7 +395,9 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/feed/communities`                                              | `feed:read:own`                                                      |
 | GET    | `/api/v1/feed/discover`                                                 | `feed:read:own`                                                      |
 | GET    | `/api/v1/feed/following`                                                | `feed:read:own`                                                      |
+| GET    | `/api/v1/feed/following/page`                                           | `feed:read:own`                                                      |
 | GET    | `/api/v1/feed/friends`                                                  | `feed:read:own`                                                      |
+| GET    | `/api/v1/feed/friends/page`                                             | `feed:read:own`                                                      |
 | GET    | `/api/v1/feed/home/page`                                                | `feed:read:own`                                                      |
 | POST   | `/api/v1/feed/impressions`                                              | `feed:impression:write:own`                                          |
 | POST   | `/api/v1/feed/signals/{signal}`                                         | `feed:signal:write:own`                                              |
@@ -734,7 +736,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/users/me/preferences`                                          | `users:account:read:own`                                             |
 | PATCH  | `/api/v1/users/me/preferences`                                          | `users:profile:write:own`                                            |
 
-**507 routes.** Regenerate with `scripts/list-routes.sh`.
+**509 routes.** Regenerate with `scripts/list-routes.sh`.
 
 <!-- END GENERATED ROUTES -->
 
@@ -1264,6 +1266,25 @@ Keep the capability disabled until the compatible API replicas, Redis delivery
 conditions and compatible client continuation/retry UI have been qualified together.
 An enabled replica must not be mixed with incompatible replicas. No enablement
 or deployment is implied by the additive contract.
+
+#### Signed chronological relationship continuation — `GET /feed/following/page` and `GET /feed/friends/page`
+
+These additive authenticated own-feed routes provide strictly chronological continuation over the
+current bounded Following or Friends timeline. The legacy `/feed/following` and `/feed/friends`
+timestamp request and response contracts remain unchanged. First-page requests take `limit`
+(default 20 within the configured bound) and no cursor. The receipt is `ChronologicalFeedPage`
+with `kind: FOLLOWING|FRIENDS`, `items: PostView[]`, required `nextCursor: string|null`,
+`followedSharePercent`, and `rankingVersion: 0` (unranked).
+
+The opaque signed cursor is bound to the current viewer and relationship-feed kind, using the
+full timestamp and post ID of the last returned post. Continue with the exact cursor and current
+route; a malformed, expired or incompatible cursor receives `400 INVALID_CURSOR` and requires
+a deliberate restart. Current relationship and post visibility are rechecked on each request.
+The bounded scan may return fewer items with a continuation. If the scan reaches its bound with
+no visible result and cannot establish exhaustion, it returns `503 DEPENDENCY_UNAVAILABLE`
+rather than a false empty terminal page. A null cursor denotes exhausted current timeline
+results, not a claim about every older post or an immutable snapshot. Do not infer exhaustion
+from item count, substitute a timestamp or silently mix legacy and signed positions.
 
 #### Recommended posts — `GET /feed/discover` and `GET /recommendations/posts?before=&limit=`
 

@@ -944,6 +944,88 @@ public class FeedService {
         return built;
     }
 
+    static final int CHRONOLOGICAL_SCAN_MAX = 500;
+    private static final int CHRONOLOGICAL_SCAN_BATCH = 100;
+
+    record ChronologicalBoundary(Instant createdAt, UUID postId) { }
+
+    record ChronologicalSlice(List<PostView> items, ChronologicalBoundary next, int followedSharePercent) { }
+
+    /**
+     * Additive signed continuation input. Keep the legacy timestamp path unchanged. Only a currently returned
+     * post can become the client boundary; raw candidates advance this request's bounded scan only.
+     */
+    @Transactional(readOnly = true)
+    public ChronologicalSlice readChronologicalPage(NexoraPrincipal viewer, FeedKind kind,
+            ChronologicalBoundary after, int limit) {
+        if (kind != FeedKind.FOLLOWING && kind != FeedKind.FRIENDS) {
+            throw new IllegalArgumentException("Not a chronological relationship feed.");
+        }
+        UUID viewerId = viewer.userId();
+        int size = Math.min(Math.max(limit, 1), limits.pageSizeMax());
+        rateLimiter.consumeOrThrow(RateLimitPolicy.READ_BUDGET_POST_LISTS, RateLimiter.userKey(viewerId));
+        List<UUID> authorIds = kind == FeedKind.FRIENDS
+                ? socialGraph.friendIds(viewerId, config.pullAuthorLimit())
+                : socialGraph.activeFolloweeIdsByReach(viewerId, config.pullAuthorLimit());
+        if (authorIds.isEmpty()) {
+            return new ChronologicalSlice(List.of(), null, 100);
+        }
+
+        Set<UUID> hiddenPosts = new HashSet<>(negativeSignals.hiddenPostIds(viewerId));
+        Set<UUID> hiddenAuthors = new HashSet<>(negativeSignals.hiddenAuthorIds(viewerId));
+        List<PostView> visible = new ArrayList<>(size + 1);
+        Map<UUID, Cand> candidates = new LinkedHashMap<>();
+        ChronologicalBoundary scan = after;
+        int scanned = 0;
+        while (scanned < CHRONOLOGICAL_SCAN_MAX) {
+            int take = Math.min(CHRONOLOGICAL_SCAN_BATCH, CHRONOLOGICAL_SCAN_MAX - scanned);
+            List<TimelineEntryEntity> fetched = scan == null
+                    ? timeline.findByAuthorsFirstPage(viewerId, authorIds, Limit.of(take + 1))
+                    : timeline.findByAuthorsKeysetAfter(viewerId, authorIds, scan.createdAt(), scan.postId(), take + 1);
+            boolean more = fetched.size() > take;
+            List<TimelineEntryEntity> window = more ? fetched.subList(0, take) : fetched;
+            var ordered = new LinkedHashMap<UUID, Cand>();
+            for (TimelineEntryEntity entry : window) {
+                if (!hiddenPosts.contains(entry.getPostId()) && !hiddenAuthors.contains(entry.getAuthorId())) {
+                    ordered.putIfAbsent(entry.getPostId(), Cand.of(entry));
+                }
+            }
+            List<UUID> ids = withoutMutedKeywords(viewerId, List.copyOf(ordered.keySet()), take);
+            Map<UUID, PostView> projected = new HashMap<>();
+            hydration.hydrate(viewer, ids).forEach(item -> projected.putIfAbsent(item.id(), item));
+            for (UUID id : ids) {
+                PostView item = projected.get(id);
+                if (item != null) {
+                    visible.add(item);
+                    candidates.put(id, ordered.get(id));
+                }
+            }
+            if (visible.size() > size) {
+                return chronologicalSlice(kind, visible.subList(0, size), candidates, true);
+            }
+            if (!more) {
+                return chronologicalSlice(kind, visible, candidates, false);
+            }
+            TimelineEntryEntity last = window.getLast();
+            scan = new ChronologicalBoundary(last.getPostCreatedAt(), last.getPostId());
+            scanned += window.size();
+        }
+        if (visible.isEmpty()) {
+            throw new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+        }
+        return chronologicalSlice(kind, visible, candidates, true);
+    }
+
+    private ChronologicalSlice chronologicalSlice(FeedKind kind, List<PostView> items,
+            Map<UUID, Cand> candidates, boolean more) {
+        ChronologicalBoundary next = null;
+        if (more) {
+            Cand last = candidates.get(items.getLast().id());
+            next = new ChronologicalBoundary(last.createdAt(), last.postId());
+        }
+        return new ChronologicalSlice(List.copyOf(items), next, page(kind, items, candidates).followedSharePercent());
+    }
+
     /**
      * The first {@code limit} ids, in order, that are not keyword-muted for this viewer.
      *

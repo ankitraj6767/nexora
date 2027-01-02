@@ -3396,6 +3396,22 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/api/v1/feed/following/page": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["chronologicalFollowingPage"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/api/v1/feed/friends": {
         readonly parameters: {
             readonly query?: never;
@@ -3404,6 +3420,22 @@ export interface paths {
             readonly cookie?: never;
         };
         readonly get: operations["friends"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/feed/friends/page": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["chronologicalFriendsPage"];
         readonly put?: never;
         readonly post?: never;
         readonly delete?: never;
@@ -7220,6 +7252,16 @@ export interface components {
             /** Format: uuid */
             readonly topicId?: string;
         };
+        readonly ChronologicalFeedPage: {
+            /** Format: int32 */
+            readonly followedSharePercent?: number;
+            readonly items?: readonly components["schemas"]["PostView"][];
+            /** @enum {string} */
+            readonly kind?: "FOLLOWING" | "FRIENDS";
+            readonly nextCursor: string | null;
+            /** Format: int32 */
+            readonly rankingVersion?: number;
+        };
         readonly ClaimedCase: {
             readonly detail?: components["schemas"]["CaseDetail"];
             /** Format: date-time */
@@ -10801,6 +10843,7 @@ export type SchemaChanged = components['schemas']['Changed'];
 export type SchemaCheck = components['schemas']['Check'];
 export type SchemaCheckResult = components['schemas']['CheckResult'];
 export type SchemaChosenInterest = components['schemas']['ChosenInterest'];
+export type SchemaChronologicalFeedPage = components['schemas']['ChronologicalFeedPage'];
 export type SchemaClaimedCase = components['schemas']['ClaimedCase'];
 export type SchemaClientConfig = components['schemas']['ClientConfig'];
 export type SchemaCluster = components['schemas']['Cluster'];
@@ -16981,6 +17024,29 @@ export interface operations {
             };
         };
     };
+    readonly chronologicalFollowingPage: {
+        readonly parameters: {
+            readonly query?: {
+                readonly limit?: number;
+                readonly cursor?: string;
+            };
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["ChronologicalFeedPage"];
+                };
+            };
+        };
+    };
     readonly friends: {
         readonly parameters: {
             readonly query?: {
@@ -17000,6 +17066,29 @@ export interface operations {
                 };
                 content: {
                     readonly "*/*": components["schemas"]["FeedResponse"];
+                };
+            };
+        };
+    };
+    readonly chronologicalFriendsPage: {
+        readonly parameters: {
+            readonly query?: {
+                readonly limit?: number;
+                readonly cursor?: string;
+            };
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["ChronologicalFeedPage"];
                 };
             };
         };

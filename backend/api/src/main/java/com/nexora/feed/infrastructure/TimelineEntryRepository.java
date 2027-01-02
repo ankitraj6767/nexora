@@ -124,6 +124,19 @@ public interface TimelineEntryRepository
                 : findByAuthorsAfter(userId, authorIds, before, limit);
     }
 
+    /** Exact PostgreSQL timestamp+UUID tuple, preserving the existing chronological order. */
+    @Query(value = """
+            SELECT * FROM feed_timeline_entry
+             WHERE user_id = :userId
+               AND author_id IN (:authorIds)
+               AND (post_created_at, post_id) < (:before, :beforeId)
+             ORDER BY post_created_at DESC, post_id DESC
+             LIMIT :size
+            """, nativeQuery = true)
+    List<TimelineEntryEntity> findByAuthorsKeysetAfter(@Param("userId") UUID userId,
+            @Param("authorIds") Collection<UUID> authorIds, @Param("before") Instant before,
+            @Param("beforeId") UUID beforeId, @Param("size") int size);
+
     /**
      * Removes every entry authored by one account from one viewer's timeline.
      *

@@ -1204,6 +1204,41 @@
         },
         "type": "object"
       },
+      "ChronologicalFeedPage": {
+        "properties": {
+          "followedSharePercent": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PostView"
+            },
+            "type": "array"
+          },
+          "kind": {
+            "enum": [
+              "FOLLOWING",
+              "FRIENDS"
+            ],
+            "type": "string"
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rankingVersion": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "nextCursor"
+        ],
+        "type": "object"
+      },
       "ClaimedCase": {
         "properties": {
           "detail": {
@@ -20249,6 +20284,46 @@
         ]
       }
     },
+    "/api/v1/feed/following/page": {
+      "get": {
+        "operationId": "chronologicalFollowingPage",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChronologicalFeedPage"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "chronological-feed-page-controller"
+        ]
+      }
+    },
     "/api/v1/feed/friends": {
       "get": {
         "operationId": "friends",
@@ -20287,6 +20362,46 @@
         },
         "tags": [
           "feed-controller"
+        ]
+      }
+    },
+    "/api/v1/feed/friends/page": {
+      "get": {
+        "operationId": "chronologicalFriendsPage",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChronologicalFeedPage"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "chronological-feed-page-controller"
         ]
       }
     },
