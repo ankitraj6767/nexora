@@ -4707,5 +4707,38 @@
   "settingsIncreasedContrast": "Increase contrast",
   "settingsIncreasedContrastBody": "Make text, borders and focus indicators easier to distinguish. Your device’s accessibility setting is always respected.",
   "accessibilityScreenOsIncreasedContrast": "Your device already requests increased contrast, so it remains on even with this switch off.",
-  "settingsIncreasedContrastSaveFailed": "Could not save this device preference. Try again."
+  "settingsIncreasedContrastSaveFailed": "Could not save this device preference. Try again.",
+  "creatorInsightsTitle": "Insights",
+  "creatorInsightsIntro": "Follower movement on your profile and activity on your own published posts.",
+  "creatorInsightsPeriodLabel": "Time period (UTC)",
+  "creatorInsightsPeriod": "{days} days",
+  "creatorInsightsFollowers": "Profile follower growth",
+  "creatorInsightsEngagement": "Post engagement",
+  "creatorInsightsUnavailable": "This section could not be confirmed right now.",
+  "creatorInsightsDeniedTitle": "Professional insights are not available.",
+  "creatorInsightsDeniedBody": "This account does not currently have access to this section.",
+  "creatorInsightsGained": "Followers gained",
+  "creatorInsightsLost": "Followers lost",
+  "creatorInsightsNet": "Net follower change",
+  "creatorInsightsHistoricalTotal": "Historical follower total",
+  "creatorInsightsHistoryUnknown": "Historical follower total unavailable",
+  "creatorInsightsFollowerExplanation": "Gains and losses count follower activity held for this period. Earlier totals may be unavailable when history cannot be reconstructed.",
+  "creatorInsightsShares": "Shares",
+  "creatorInsightsPostsCovered": "Published posts covered: {count}",
+  "creatorInsightsCoverageBounded": "Reactions, comments and shares are bounded to the most recent 500 posts. Older posts may not be included.",
+  "creatorInsightsEngagementExplanation": "Counts cover activity on your own live posts, including Page posts you published. Impressions are displays, not unique people.",
+  "@creatorInsightsPeriod": {
+    "placeholders": {
+      "days": {
+        "type": "int"
+      }
+    }
+  },
+  "@creatorInsightsPostsCovered": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  }
 }

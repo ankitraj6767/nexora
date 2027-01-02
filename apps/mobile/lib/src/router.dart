@@ -51,6 +51,7 @@ import 'features/profile/handle_editor.dart';
 import 'features/profile/interests.dart';
 import 'features/profile/people_list_screen.dart';
 import 'features/profile/profile_screen.dart';
+import 'features/profile/creator_insights_screen.dart';
 import 'features/profile/requests_screen.dart';
 import 'features/reels/reel_create_screen.dart';
 import 'features/reels/reels_screen.dart';
@@ -259,6 +260,12 @@ GoRouter buildRouter(Services services) {
               GoRoute(
                 path: '/me',
                 builder: (context, state) => const ProfileScreen(),
+                routes: [
+                  GoRoute(
+                    path: 'insights',
+                    builder: (context, state) => const CreatorInsightsScreen(),
+                  ),
+                ],
               ),
             ],
           ),

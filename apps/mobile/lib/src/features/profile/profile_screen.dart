@@ -1187,6 +1187,17 @@ class _ProfileScreenState extends State<ProfileScreen> {
             )
           else
             _relationshipActions(context, profile, relationship),
+          if (_isOwnRoute && profile.isSelf && profile.userId == owner) ...[
+            const SizedBox(height: Space.x8),
+            OutlinedButton.icon(
+              key: const Key('profile-creator-insights'),
+              onPressed: () {
+                if (current()) context.push('/me/insights');
+              },
+              icon: const Icon(Icons.insights_outlined, size: 16),
+              label: Text(l10n.creatorInsightsTitle),
+            ),
+          ],
         ],
       ),
     );
