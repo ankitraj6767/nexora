@@ -238,9 +238,10 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
                 : holdReason(post, actor.userId(), control, relationship, text);
         CommentEntity.State state = held == null ? CommentEntity.State.PUBLISHED : CommentEntity.State.HELD;
 
+        Instant createdAt = persistedTimestamp(now);
         CommentEntity comment = parent == null
-                ? CommentEntity.topLevel(Uuid7.generate(), postId, actor.userId(), text, held, now)
-                : CommentEntity.reply(Uuid7.generate(), parent, actor.userId(), text, held, now);
+                ? CommentEntity.topLevel(Uuid7.generate(), postId, actor.userId(), text, held, createdAt)
+                : CommentEntity.reply(Uuid7.generate(), parent, actor.userId(), text, held, createdAt);
 
         if (gifMediaId != null) {
             gifSupport.claim(actor.userId(), comment.getId(), gifMediaId);
@@ -711,7 +712,7 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
         Relationship relationship = privacy.relationshipFor(actor, post.authorId());
 
         boolean wasPublished = comment.isPublished();
-        comment.edit(text, now);
+        comment.edit(text, persistedTimestamp(now));
 
         // Re-screened, and skipped for an author editing a comment on their own post — the same exemption
         // create() makes, for the same reason: nobody is held by their own settings in their own thread.
@@ -1053,6 +1054,14 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
                 collapsed,
                 gif,
                 gifUnavailable);
+    }
+
+    /**
+     * PostgreSQL rounds persisted comment timestamps to microseconds. Use that same precision in the
+     * initial receipt and created-event data, without rounding the clock used for timing decisions.
+     */
+    private static Instant persistedTimestamp(Instant time) {
+        return time.plusNanos(500).truncatedTo(java.time.temporal.ChronoUnit.MICROS);
     }
 
     /**
