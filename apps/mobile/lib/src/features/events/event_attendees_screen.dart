@@ -34,7 +34,7 @@ class _EventAttendeesScreenState extends State<EventAttendeesScreen> {
   String? _status;
   CursorPage<EventAttendee>? _page;
   Object? _error, _pageError;
-  bool _loading = true, _loadingMore = false;
+  bool _loading = true, _loadingMore = false, _restartRequired = false;
   int _generation = 0;
   final _seenCursors = <String>{};
   final _origins = <String, String?>{};
@@ -151,6 +151,7 @@ class _EventAttendeesScreenState extends State<EventAttendeesScreen> {
       _pageError = null;
       _loading = false;
       _loadingMore = false;
+      _restartRequired = false;
       _seenCursors.clear();
       _origins.clear();
       _event = null;
@@ -175,6 +176,10 @@ class _EventAttendeesScreenState extends State<EventAttendeesScreen> {
 
   Future<void> _load({bool fromReview = false}) async {
     if (!_ownsScope || (_changing && !fromReview)) return;
+    if (_restartRequired) {
+      await _restartPage();
+      return;
+    }
     _retire();
     final generation = _generation, target = _target, filter = _status;
     setState(() {
@@ -182,6 +187,7 @@ class _EventAttendeesScreenState extends State<EventAttendeesScreen> {
       _loadingMore = false;
       _error = null;
       _pageError = null;
+      _restartRequired = false;
       _page = null;
       _seenCursors.clear();
       _origins.clear();
@@ -218,6 +224,7 @@ class _EventAttendeesScreenState extends State<EventAttendeesScreen> {
         !page.hasMore ||
         _loadingMore ||
         _loading ||
+        _restartRequired ||
         _changing ||
         _review ||
         (_pageError != null && !explicit)) {
@@ -265,11 +272,79 @@ class _EventAttendeesScreenState extends State<EventAttendeesScreen> {
           _origins.clear();
           _seenCursors.clear();
           _loadingMore = false;
+          _restartRequired = false;
         });
       } else {
         setState(() {
           _loadingMore = false;
           _pageError = error;
+          if (error is ApiException &&
+              error.status == 400 &&
+              error.code == 'INVALID_CURSOR') {
+            _restartRequired = true;
+            _page = CursorPage(
+              items: page.items,
+              nextCursor: null,
+              totalCount: page.totalCount,
+            );
+          }
+        });
+      }
+    }
+  }
+
+  /// A rejected continuation is never sent again. Keep already visible
+  /// rows while the user explicitly checks this same filter from the start.
+  Future<void> _restartPage() async {
+    if (!_ownsScope ||
+        !_restartRequired ||
+        _page == null ||
+        _loadingMore ||
+        _loading ||
+        _changing ||
+        _review ||
+        _selfRemoved) {
+      return;
+    }
+    _retire();
+    final generation = _generation, target = _target, filter = _status;
+    setState(() => _loadingMore = true);
+    try {
+      final page = await _services.events.rosterExact(target, status: filter);
+      if (!_current(generation, target, filter)) return;
+      setState(() {
+        _page = page;
+        _origins.clear();
+        for (final row in page.items) {
+          _origins[row.userId] = null;
+        }
+        _seenCursors.clear();
+        if (page.nextCursor != null) _seenCursors.add(page.nextCursor!);
+        _event = null;
+        _restartRequired = false;
+        _pageError = null;
+        _loadingMore = false;
+      });
+      unawaited(_loadStanding(generation, target, filter));
+    } catch (error) {
+      if (!_current(generation, target, filter)) return;
+      if (error is ApiException && (error.isForbidden || error.isNotFound)) {
+        // Definitive loss of roster visibility still retires all rows.
+        _retire();
+        setState(() {
+          _page = null;
+          _event = null;
+          _error = error;
+          _origins.clear();
+          _seenCursors.clear();
+          _restartRequired = false;
+          _pageError = null;
+          _loadingMore = false;
+        });
+      } else {
+        setState(() {
+          _pageError = error;
+          _loadingMore = false;
         });
       }
     }
@@ -283,7 +358,10 @@ class _EventAttendeesScreenState extends State<EventAttendeesScreen> {
         _selfRemoved) {
       return;
     }
-    setState(() => _status = status);
+    setState(() {
+      _status = status;
+      _restartRequired = false;
+    });
     _load();
   }
 
@@ -301,6 +379,7 @@ class _EventAttendeesScreenState extends State<EventAttendeesScreen> {
           _page = null;
           _event = null;
           _selfRemoved = true;
+          _restartRequired = false;
           _origins.clear();
           _seenCursors.clear();
           _loadingMore = false;
@@ -322,6 +401,7 @@ class _EventAttendeesScreenState extends State<EventAttendeesScreen> {
           _origins.clear();
           _seenCursors.clear();
           _loadingMore = false;
+          _restartRequired = false;
         });
       }
     }
@@ -346,6 +426,7 @@ class _EventAttendeesScreenState extends State<EventAttendeesScreen> {
         !_changing &&
         !_review &&
         !_selfRemoved &&
+        (self || !_restartRequired) &&
         (self
             ? _canStepDown(event)
             : (_page?.items.contains(row) == true &&
@@ -406,6 +487,7 @@ class _EventAttendeesScreenState extends State<EventAttendeesScreen> {
       _event = null;
       _error = null;
       _pageError = null;
+      _restartRequired = false;
       _origins.clear();
       _seenCursors.clear();
       _loadingMore = false;
@@ -499,6 +581,22 @@ class _EventAttendeesScreenState extends State<EventAttendeesScreen> {
   }
 
   Widget _continuation(L10n l10n) {
+    if (_restartRequired && !_loadingMore) {
+      return Padding(
+        padding: const EdgeInsets.all(Space.x16),
+        child: Column(
+          children: [
+            Text(describeError(_pageError!), textAlign: TextAlign.center),
+            TextButton.icon(
+              key: const Key('event-roster-reload'),
+              onPressed: _restartPage,
+              icon: const Icon(Icons.refresh),
+              label: Text(l10n.communityOwnPendingRefresh),
+            ),
+          ],
+        ),
+      );
+    }
     if (_loadingMore || _pageError != null) {
       return PaginationFooter(
         isLoading: _loadingMore,
@@ -575,7 +673,8 @@ class _EventAttendeesScreenState extends State<EventAttendeesScreen> {
       body = const LoadingState();
     } else if (_error != null) {
       body = ErrorStateView(error: _error!, onRetry: _load);
-    } else if (page == null || (page.isEmpty && !page.hasMore)) {
+    } else if (page == null ||
+        (page.isEmpty && !page.hasMore && !_restartRequired)) {
       body = EmptyStateView(
         title: l10n.eventAttendeesEmptyTitle,
         message: l10n.eventAttendeesEmptyBody,
@@ -593,7 +692,8 @@ class _EventAttendeesScreenState extends State<EventAttendeesScreen> {
           },
           child: ListView.separated(
             physics: const AlwaysScrollableScrollPhysics(),
-            itemCount: page.items.length + (page.hasMore ? 1 : 0),
+            itemCount:
+                page.items.length + (page.hasMore || _restartRequired ? 1 : 0),
             separatorBuilder: (_, _) =>
                 Divider(height: 1, color: colors.border),
             itemBuilder: (context, index) {
@@ -631,6 +731,7 @@ class _EventAttendeesScreenState extends State<EventAttendeesScreen> {
                 ),
                 trailing:
                     event != null &&
+                        !_restartRequired &&
                         (_canAdd(event, attendee) ||
                             _canRemove(event, attendee))
                     ? PopupMenuButton<bool>(
