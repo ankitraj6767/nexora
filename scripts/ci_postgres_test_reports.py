@@ -30,6 +30,7 @@ REQUIRED = {
     "com.nexora.comments.domain.CommentGifDbTest": 4,
     "com.nexora.comments.domain.CommentReplyCounterDbTest": 4,
     "com.nexora.comments.domain.CommentReceiptTimestampDbTest": 4,
+    "com.nexora.comments.domain.CommentControlsSparseDbTest": 6,
     "com.nexora.comments.domain.HiddenCommentReceiptDbTest": 1,
     "com.nexora.communities.domain.CommunityAdmissionAuthorityDbTest": 8,
     "com.nexora.communities.domain.CommunityAnnouncementWriteDbTest": 5,

@@ -872,8 +872,11 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
     @Transactional
     public CommentControlEntity updateControls(NexoraPrincipal actor, PrivacyLevel whoCanComment,
                                                PrivacyLevel holdFrom, String[] keywords) {
-        CommentControlEntity control = controls.findById(actor.userId())
-                .orElseGet(() -> new CommentControlEntity(actor.userId()));
+        // First writes contend on the unique owner row; sparse updates wait for the committed current
+        // preference snapshot rather than replacing fields another device just changed.
+        controls.ensureRow(actor.userId());
+        CommentControlEntity control = controls.findForUpdate(actor.userId())
+                .orElseThrow(() -> new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE));
         control.update(whoCanComment, holdFrom, keywords);
         controls.save(control);
         log.info("Comment controls updated for {}", actor.userId());
