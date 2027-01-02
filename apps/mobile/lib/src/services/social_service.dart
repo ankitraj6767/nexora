@@ -262,40 +262,124 @@ class SocialService {
         '/api/v1/graph/follow-requests?limit=$limit',
         onHeaders: (headers) => whole = _wholeFollowRequestJson(headers),
       );
-      if (!whole || body is! List || body.length > limit) return null;
-      final requestIds = <String>{};
-      final users = <String>{};
-      final rows = <FollowRequest>[];
-      DateTime? previous;
-      for (final row in body) {
-        if (row is! Map<String, dynamic>) return null;
-        final id = row['followId'];
-        final user = row['userId'];
-        final requested = _ownListTimestamp(row['requestedAt']);
-        if (id is! String ||
-            !_ownListId.hasMatch(id) ||
-            !requestIds.add(id) ||
-            user is! String ||
-            !_ownListId.hasMatch(user) ||
-            user == actor ||
-            !users.add(user) ||
-            requested == null ||
-            (previous != null && requested.isAfter(previous))) {
-          return null;
-        }
-        // Native rows do not carry any display identity. Never accept an
-        // inline alias or apply a positional match to later summary reads.
-        rows.add(
-          FollowRequest(followId: id, userId: user, createdAt: requested),
-        );
-        previous = requested;
-      }
-      return List.unmodifiable(rows);
+      if (!whole) return null;
+      return _parseOwnFollowRequests(body, actor, limit: limit);
     } on ApiException {
       return null;
     } on FormatException {
       return null;
     }
+  }
+
+  Future<CursorPage<FollowRequest>> readOwnPendingFollowRequestPage(
+    String actor, {
+    String? cursor,
+    bool Function()? scopeCurrent,
+  }) async {
+    const limit = 30;
+    final epoch = _api.credentialEpoch, session = _api.sessionGeneration;
+    void requireCurrent() {
+      if (actor.isEmpty ||
+          !_api.hasSession ||
+          epoch != _api.credentialEpoch ||
+          session != _api.sessionGeneration ||
+          scopeCurrent?.call() == false) {
+        throw const FormatException('Follow request scope retired');
+      }
+    }
+
+    requireCurrent();
+    if (cursor != null && cursor.trim().isEmpty) {
+      throw const FormatException('Invalid follow request continuation');
+    }
+    final query = Uri(
+      queryParameters: {'limit': '$limit', 'cursor': ?cursor},
+    ).query;
+    var whole = false;
+    final payload = await _api.readExactSession(
+      '/api/v1/graph/follow-requests/page?$query',
+      fresh: true,
+      onHeaders: (headers) => whole = _wholeFollowRequestJson(headers),
+    );
+    requireCurrent();
+    if (!whole ||
+        payload is! Map<String, dynamic> ||
+        !payload.containsKey('nextCursor') ||
+        !payload.containsKey('totalCount') ||
+        payload['totalCount'] != null) {
+      throw const FormatException('Unconfirmed follow request page');
+    }
+    final rows = _parseOwnFollowRequests(
+      payload['items'],
+      actor,
+      limit: limit,
+      signed: true,
+    );
+    final next = payload['nextCursor'];
+    if (rows == null ||
+        payload['empty'] is! bool ||
+        payload['empty'] != rows.isEmpty ||
+        (next != null &&
+            (next is! String || next.trim().isEmpty || next == cursor))) {
+      throw const FormatException('Invalid follow request page');
+    }
+    return CursorPage(items: rows, nextCursor: next as String?);
+  }
+
+  static bool signedFollowRequestOlder(
+    FollowRequest previous,
+    FollowRequest row,
+  ) {
+    final before = previous.createdAt, after = row.createdAt;
+    return before != null &&
+        after != null &&
+        (after.isBefore(before) ||
+            (after == before && row.followId.compareTo(previous.followId) < 0));
+  }
+
+  static List<FollowRequest>? _parseOwnFollowRequests(
+    Object? body,
+    String actor, {
+    required int limit,
+    bool signed = false,
+  }) {
+    if (body is! List || body.length > limit) return null;
+    final requestIds = <String>{};
+    final users = <String>{};
+    final rows = <FollowRequest>[];
+    DateTime? previous;
+    for (final row in body) {
+      if (row is! Map<String, dynamic>) return null;
+      final id = row['followId'];
+      final user = row['userId'];
+      final requested = _ownListTimestamp(row['requestedAt']);
+      if (id is! String ||
+          !_ownListId.hasMatch(id) ||
+          !requestIds.add(id) ||
+          user is! String ||
+          !_ownListId.hasMatch(user) ||
+          user == actor ||
+          !users.add(user) ||
+          requested == null ||
+          (previous != null && requested.isAfter(previous))) {
+        return null;
+      }
+      // Native rows do not carry any display identity. Never accept an
+      // inline alias or apply a positional match to later summary reads.
+      final request = FollowRequest(
+        followId: id,
+        userId: user,
+        createdAt: requested,
+      );
+      if (signed &&
+          rows.isNotEmpty &&
+          !signedFollowRequestOlder(rows.last, request)) {
+        return null;
+      }
+      rows.add(request);
+      previous = requested;
+    }
+    return List.unmodifiable(rows);
   }
 
   static bool _wholeFollowRequestJson(Map<String, String> headers) {

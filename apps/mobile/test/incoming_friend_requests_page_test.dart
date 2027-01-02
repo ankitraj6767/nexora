@@ -14,7 +14,7 @@ const base = '/api/v1/graph/friend-requests';
 const incoming = '$base/incoming/page';
 const legacy = '$base/incoming';
 const outgoing = '$base/outgoing/page';
-const follows = '/api/v1/graph/follow-requests';
+const follows = '/api/v1/graph/follow-requests/page';
 const summaries = '/api/v1/users/summaries';
 const token = 'opaque+/=%?Ω';
 const next = 'next+opaque/signed=';
@@ -57,7 +57,7 @@ class Fixture {
       ..on('GET', incoming, (_) => page([]))
       ..on('GET', legacy, (_) => <Object>[])
       ..on('GET', outgoing, (_) => page([]))
-      ..on('GET', follows, (_) => <Object>[])
+      ..on('GET', follows, (_) => page([]))
       ..on(
         'GET',
         summaries,
@@ -116,7 +116,7 @@ void main() {
           return page([row(2)]);
         })
         ..on('GET', outgoing, (_) => page([row(4)]))
-        ..on('GET', follows, (_) => [follow(5)]);
+        ..on('GET', follows, (_) => page([follow(5)]));
       await f.open(t);
       final l = await english();
       expect(f.cursors, [null]);
@@ -246,7 +246,7 @@ void main() {
       var reads = 0, attempts = 0;
       f.h.backend
         ..on('GET', outgoing, (_) => page([row(4)]))
-        ..on('GET', follows, (_) => [follow(5)])
+        ..on('GET', follows, (_) => page([follow(5)]))
         ..on('GET', incoming, (r) {
           final c = r.url.queryParameters['cursor'];
           if (c == null) {
@@ -325,7 +325,7 @@ void main() {
       f.h.backend
         ..on('GET', incoming, (_) => held.future)
         ..on('GET', outgoing, (_) => page([row(4)]))
-        ..on('GET', follows, (_) => [follow(5)]);
+        ..on('GET', follows, (_) => page([follow(5)]));
       await f.open(t, settle: false);
       for (var i = 0; i < 8; i++) {
         await t.pump(const Duration(milliseconds: 50));
@@ -352,7 +352,7 @@ void main() {
       var reads = 0;
       f.h.backend
         ..on('GET', outgoing, (_) => page([row(4)]))
-        ..on('GET', follows, (_) => [follow(5)])
+        ..on('GET', follows, (_) => page([follow(5)]))
         ..on('GET', incoming, (r) {
           if (r.url.queryParameters['cursor'] != null) {
             return error(403, 'FORBIDDEN');
@@ -385,7 +385,7 @@ void main() {
             {...row(4), 'userId': user(3)},
           ]),
         )
-        ..on('GET', follows, (_) => [follow(5)]);
+        ..on('GET', follows, (_) => page([follow(5)]));
       await f.open(t);
       final l = await english();
       expect(find.text(name(3)), findsNothing);

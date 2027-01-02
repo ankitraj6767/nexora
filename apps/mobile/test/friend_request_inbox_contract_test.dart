@@ -10,7 +10,7 @@ import 'support/harness.dart';
 
 const incoming = '/api/v1/graph/friend-requests/incoming/page';
 const outgoing = '/api/v1/graph/friend-requests/outgoing/page';
-const follows = '/api/v1/graph/follow-requests';
+const follows = '/api/v1/graph/follow-requests/page';
 const summaries = '/api/v1/users/summaries';
 const request = '00000000-0000-4000-8000-000000001001';
 const user = '00000000-0000-4000-8000-000000001002';
@@ -42,7 +42,7 @@ TestHarness fixture() {
   h.backend
     ..on('GET', incoming, (_) => incomingPage([]))
     ..on('GET', outgoing, (_) => incomingPage([]))
-    ..on('GET', follows, (_) => <Object>[]);
+    ..on('GET', follows, (_) => incomingPage([]));
   return h;
 }
 
@@ -152,13 +152,13 @@ void main() {
         ..on(
           'GET',
           follows,
-          (_) => [
+          (_) => incomingPage([
             {
               'followId': follow,
               'userId': follower,
               'requestedAt': '2026-12-01T00:00:00Z',
             },
-          ],
+          ]),
         )
         ..on(
           'GET',

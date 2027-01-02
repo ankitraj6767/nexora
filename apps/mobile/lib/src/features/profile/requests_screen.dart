@@ -49,7 +49,7 @@ class _RequestsScreenState extends State<RequestsScreen> {
   _InboxScope? _observedScope;
   bool _incomingLoading = false, _incomingLoadingMore = false;
   bool _outgoingLoading = false, _outgoingLoadingMore = false;
-  bool _followLoading = false;
+  bool _followLoading = false, _followLoadingMore = false;
   bool _followSummariesVerified = false;
   int _incomingRead = 0, _outgoingRead = 0, _followRead = 0;
   String? _incomingCursor;
@@ -60,6 +60,10 @@ class _RequestsScreenState extends State<RequestsScreen> {
   Object? _outgoingError;
   bool _outgoingRestartRequired = false;
   final _outgoingSeenCursors = <String>{};
+  String? _followCursor;
+  Object? _followError;
+  bool _followRestartRequired = false;
+  final _followSeenCursors = <String>{};
   final _busy = <String>{};
   late final Services _services;
   StreamSubscription<void>? _credentials;
@@ -119,6 +123,17 @@ class _RequestsScreenState extends State<RequestsScreen> {
     _outgoingError = null;
   }
 
+  void _clearFollowProjection() {
+    _verifiedFollowScope = null;
+    _follows = const [];
+    _followPeople = const {};
+    _followSummariesVerified = false;
+    _followCursor = null;
+    _followSeenCursors.clear();
+    _followRestartRequired = false;
+    _followError = null;
+  }
+
   void _retireScope() {
     if (!mounted || _observedScope == _currentInboxScope()) return;
     _observedScope = _currentInboxScope();
@@ -128,7 +143,7 @@ class _RequestsScreenState extends State<RequestsScreen> {
     setState(() {
       _clearIncomingProjection();
       _clearOutgoingProjection();
-      _verifiedFollowScope = null;
+      _clearFollowProjection();
       _loadingIncomingScope = null;
       _loadingOutgoingScope = null;
       _loadingFollowScope = null;
@@ -137,9 +152,7 @@ class _RequestsScreenState extends State<RequestsScreen> {
       _outgoingLoading = false;
       _outgoingLoadingMore = false;
       _followLoading = false;
-      _followSummariesVerified = false;
-      _follows = const [];
-      _followPeople = const {};
+      _followLoadingMore = false;
       _busy.clear();
     });
   }
@@ -149,7 +162,7 @@ class _RequestsScreenState extends State<RequestsScreen> {
     await Future.wait([
       _loadIncoming(forceFresh: afterDecision),
       _loadOutgoing(forceFresh: afterDecision),
-      _loadFollows(),
+      _loadFollows(forceFresh: afterDecision),
     ]);
   }
 
@@ -447,38 +460,143 @@ class _RequestsScreenState extends State<RequestsScreen> {
     }
   }
 
-  Future<void> _loadFollows() async {
+  Future<Map<String, UserSummary>> _hydrateFollows(
+    _InboxScope scope,
+    List<FollowRequest> rows,
+    bool Function() current,
+  ) async {
+    if (rows.isEmpty) return const {};
+    if (!current()) throw const FormatException('Follow request scope retired');
+    final people = await scope.services.profiles.followInboxSummaries({
+      for (final row in rows) row.userId,
+    });
+    if (!current() || people == null) {
+      throw const FormatException('Unconfirmed follow request identities');
+    }
+    return people;
+  }
+
+  Future<void> _loadFollows({bool forceFresh = false}) async {
     final scope = _currentInboxScope();
+    final preserve =
+        !forceFresh &&
+        scope != null &&
+        scope == _verifiedFollowScope &&
+        _followRestartRequired;
+    if (preserve && _followLoadingMore) return;
     final read = ++_followRead;
     setState(() {
-      _followLoading = scope != null;
+      if (!preserve) _clearFollowProjection();
+      _followLoading = scope != null && !preserve;
+      _followLoadingMore = preserve;
       _loadingFollowScope = scope;
-      _verifiedFollowScope = null;
-      _follows = const [];
-      _followPeople = const {};
-      _followSummariesVerified = false;
     });
     if (scope == null) return;
-    final rows = await scope.services.social.readOwnFollowRequests(scope.actor);
-    if (!mounted || read != _followRead || scope != _currentInboxScope()) {
+    bool current() =>
+        mounted && read == _followRead && scope == _currentInboxScope();
+    try {
+      final page = await scope.services.social.readOwnPendingFollowRequestPage(
+        scope.actor,
+        scopeCurrent: current,
+      );
+      if (!current()) return;
+      final people = await _hydrateFollows(scope, page.items, current);
+      if (!current()) return;
+      setState(() {
+        _verifiedFollowScope = scope;
+        _followSummariesVerified = true;
+        _follows = page.items;
+        _followPeople = people;
+        _followCursor = page.nextCursor;
+        _followSeenCursors.clear();
+        if (_followCursor != null) _followSeenCursors.add(_followCursor!);
+        _followError = null;
+        _followRestartRequired = false;
+        _followLoading = false;
+        _followLoadingMore = false;
+      });
+    } catch (error) {
+      if (!current()) return;
+      setState(() {
+        if (!preserve || _definitiveUnavailable(error)) {
+          _clearFollowProjection();
+        }
+        _followError = error;
+        _followLoading = false;
+        _followLoadingMore = false;
+      });
+    }
+  }
+
+  Future<void> _loadFollowsMore() async {
+    final scope = _currentInboxScope(), cursor = _followCursor;
+    final read = _followRead;
+    if (scope == null ||
+        scope != _verifiedFollowScope ||
+        cursor == null ||
+        _followLoading ||
+        _followLoadingMore ||
+        _followRestartRequired) {
       return;
     }
-    final people = rows != null && rows.isNotEmpty
-        ? await scope.services.profiles.followInboxSummaries({
-            for (final row in rows) row.userId,
-          })
-        : const <String, UserSummary>{};
-    if (!mounted || read != _followRead || scope != _currentInboxScope()) {
-      return;
-    }
+    bool current() =>
+        mounted &&
+        read == _followRead &&
+        scope == _currentInboxScope() &&
+        scope == _verifiedFollowScope &&
+        cursor == _followCursor;
     setState(() {
-      _followLoading = false;
-      if (rows == null) return;
-      _verifiedFollowScope = scope;
-      _follows = rows;
-      _followPeople = people ?? const {};
-      _followSummariesVerified = people != null;
+      _followLoadingMore = true;
+      _followError = null;
     });
+    try {
+      final page = await scope.services.social.readOwnPendingFollowRequestPage(
+        scope.actor,
+        cursor: cursor,
+        scopeCurrent: current,
+      );
+      if (!current()) return;
+      if ((page.nextCursor != null &&
+              _followSeenCursors.contains(page.nextCursor)) ||
+          page.items.any(
+            (row) => _follows.any(
+              (old) => old.followId == row.followId || old.userId == row.userId,
+            ),
+          ) ||
+          (_follows.isNotEmpty &&
+              page.items.isNotEmpty &&
+              !SocialService.signedFollowRequestOlder(
+                _follows.last,
+                page.items.first,
+              ))) {
+        throw const FormatException(
+          'Inconsistent pending follow request continuation',
+        );
+      }
+      final people = await _hydrateFollows(scope, page.items, current);
+      if (!current()) return;
+      setState(() {
+        _follows = [..._follows, ...page.items];
+        _followPeople = {..._followPeople, ...people};
+        _followCursor = page.nextCursor;
+        if (_followCursor != null) _followSeenCursors.add(_followCursor!);
+        _followLoadingMore = false;
+      });
+    } catch (error) {
+      if (!current()) return;
+      setState(() {
+        _followLoadingMore = false;
+        if (_definitiveUnavailable(error)) {
+          _clearFollowProjection();
+        } else if (error is ApiException &&
+            error.status == 400 &&
+            error.code == 'INVALID_CURSOR') {
+          _followCursor = null;
+          _followRestartRequired = true;
+        }
+        _followError = error;
+      });
+    }
   }
 
   Future<void> _actFollow(
@@ -550,6 +668,7 @@ class _RequestsScreenState extends State<RequestsScreen> {
         _incomingCursor != null || _incomingRestartRequired;
     final outgoingContinuation =
         _outgoingCursor != null || _outgoingRestartRequired;
+    final followContinuation = _followCursor != null || _followRestartRequired;
     final isEmpty =
         verifiedIncoming &&
         verifiedOutgoing &&
@@ -558,7 +677,8 @@ class _RequestsScreenState extends State<RequestsScreen> {
         !incomingContinuation &&
         _outgoing.isEmpty &&
         !outgoingContinuation &&
-        _follows.isEmpty;
+        _follows.isEmpty &&
+        !followContinuation;
 
     return Scaffold(
       appBar: AppBar(title: Text(l10n.requestsTitle)),
@@ -624,7 +744,9 @@ class _RequestsScreenState extends State<RequestsScreen> {
                         ),
                       ),
                   ],
-                  if (!verifiedFollows || _follows.isNotEmpty)
+                  if (!verifiedFollows ||
+                      _follows.isNotEmpty ||
+                      followContinuation)
                     _SectionHeader(label: l10n.requestsFollows),
                   if (_followLoading && scope == _loadingFollowScope)
                     const Center(child: CircularProgressIndicator())
@@ -635,9 +757,44 @@ class _RequestsScreenState extends State<RequestsScreen> {
                       l10n,
                     )
                   else ...[
-                    if (_follows.length == 30) _recentOnly(l10n),
                     for (final request in _follows)
                       _followRow(request, scope, l10n),
+                    if (_followLoadingMore)
+                      const PaginationFooter(isLoading: true)
+                    else if (_followRestartRequired)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: Space.x16,
+                        ),
+                        child: Column(
+                          children: [
+                            Text(
+                              describeError(_followError!),
+                              textAlign: TextAlign.center,
+                            ),
+                            TextButton.icon(
+                              key: const Key('follow-reload'),
+                              onPressed: _loadFollows,
+                              icon: const Icon(Icons.refresh),
+                              label: Text(l10n.communityOwnPendingRefresh),
+                            ),
+                          ],
+                        ),
+                      )
+                    else if (_followError != null)
+                      PaginationFooter(
+                        isLoading: false,
+                        error: _followError,
+                        onRetry: _loadFollowsMore,
+                      )
+                    else if (_followCursor != null)
+                      Center(
+                        child: TextButton(
+                          key: const Key('follow-load-more'),
+                          onPressed: _loadFollowsMore,
+                          child: Text(l10n.ownListLoadMore),
+                        ),
+                      ),
                   ],
                   if (!verifiedOutgoing ||
                       _outgoing.isNotEmpty ||
@@ -713,11 +870,6 @@ class _RequestsScreenState extends State<RequestsScreen> {
     ],
   );
 
-  Widget _recentOnly(L10n l10n) => Padding(
-    padding: const EdgeInsets.symmetric(horizontal: Space.x16),
-    child: Text(l10n.requestsRecentOnly),
-  );
-
   Widget _friendRow(
     FriendRequest row,
     _InboxScope scope,
@@ -763,6 +915,7 @@ class _RequestsScreenState extends State<RequestsScreen> {
   Widget _followRow(FollowRequest row, _InboxScope scope, L10n l10n) {
     final identity = _followPeople[row.userId];
     return _RequestRow(
+      key: ValueKey('follow-${row.followId}'),
       title: identity?.title ?? l10n.ownListUnavailable,
       seed: row.userId,
       handle: identity?.handle,

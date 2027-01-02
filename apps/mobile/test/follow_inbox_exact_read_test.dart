@@ -11,7 +11,7 @@ import 'package:nexora_mobile/src/widgets/avatar.dart';
 
 import 'support/harness.dart';
 
-const _follow = '/api/v1/graph/follow-requests';
+const _follow = '/api/v1/graph/follow-requests/page';
 const _friends = '/api/v1/graph/friend-requests/incoming/page';
 const _sent = '/api/v1/graph/friend-requests/outgoing/page';
 const _summaries = '/api/v1/users/summaries';
@@ -67,16 +67,16 @@ void main() {
     ('wrong body', <String, Object>{'items': []}),
     (
       'later row invalid',
-      [
+      _incomingPage([
         _row(1),
         {..._row(2), 'requestedAt': 'unreadable'},
-      ],
+      ]),
     ),
-    ('duplicate pending edge', [_row(1), _row(1)]),
+    ('duplicate pending edge', _incomingPage([_row(1), _row(1)])),
     (
       'partially ranged JSON',
       http.Response(
-        '[]',
+        '{"items":[],"nextCursor":null,"totalCount":null,"empty":true}',
         200,
         headers: {
           'content-type': 'application/json',
@@ -95,7 +95,11 @@ void main() {
       final h = TestHarness();
       var reads = 0;
       h.backend.on('GET', _friends, (_) => _incomingPage([]));
-      h.backend.on('GET', _follow, (_) => reads++ == 0 ? bad : <Object>[]);
+      h.backend.on(
+        'GET',
+        _follow,
+        (_) => reads++ == 0 ? bad : _incomingPage([]),
+      );
       await _open(tester, h, ordinaryRoute: label == 'wrong body');
       final words = await english();
       expect(find.text(words.requestsNone), findsNothing);
@@ -139,10 +143,10 @@ void main() {
       h.backend.on(
         'GET',
         _follow,
-        (_) => [
-          {..._row(1), 'handle': 'forged_inline'},
+        (_) => _incomingPage([
           _row(2),
-        ],
+          {..._row(1), 'handle': 'forged_inline'},
+        ]),
       );
       h.backend.on(
         'GET',
@@ -203,7 +207,7 @@ void main() {
     (tester) async {
       final h = TestHarness();
       h.backend.on('GET', _friends, (_) => _incomingPage([]));
-      h.backend.on('GET', _follow, (_) => [_row(1)]);
+      h.backend.on('GET', _follow, (_) => _incomingPage([_row(1)]));
       h.backend.on(
         'GET',
         _summaries,
@@ -233,7 +237,7 @@ void main() {
         final h = TestHarness();
         final summary = Completer<Object?>();
         h.backend.on('GET', _friends, (_) => _incomingPage([]));
-        h.backend.on('GET', _follow, (_) => [_row(1)]);
+        h.backend.on('GET', _follow, (_) => _incomingPage([_row(1)]));
         h.backend.on('GET', _summaries, (_) => summary.future);
         await _open(tester, h, settle: false);
         for (var n = 0; n < 4; n++) {

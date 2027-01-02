@@ -72,7 +72,16 @@ void main() {
               'empty': true,
             },
           )
-          ..on('GET', '/api/v1/graph/follow-requests', (_) => <Object>[]);
+          ..on(
+            'GET',
+            '/api/v1/graph/follow-requests/page',
+            (_) => {
+              'items': <Object>[],
+              'nextCursor': null,
+              'totalCount': null,
+              'empty': true,
+            },
+          );
         await bootApp(tester, h);
         final words = await english();
         GoRouter.of(tester.element(find.byType(HomeShell))).push('/activity');
@@ -89,7 +98,7 @@ void main() {
           hasLength(1),
         );
         expect(
-          h.backend.calls('GET', '/api/v1/graph/follow-requests'),
+          h.backend.calls('GET', '/api/v1/graph/follow-requests/page'),
           hasLength(1),
         );
       },
