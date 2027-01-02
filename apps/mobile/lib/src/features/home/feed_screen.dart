@@ -22,7 +22,7 @@ import 'post_card.dart';
 /// The home surface: four feeds behind a tab bar.
 ///
 /// They are genuinely different answers and the UI says so. Home is **ranked**; Following, Friends and
-/// Communities (`GET /feed/communities` — posts from communities the viewer belongs to) are **strictly
+/// Communities (`GET /feed/communities/page` — posts from communities the viewer belongs to) are **strictly
 /// chronological and never reordered**. Presenting all three as one "feed" would
 /// hide the only control a user has over what they see.
 class FeedScreen extends StatefulWidget {
@@ -465,6 +465,7 @@ class _FeedListState extends State<_FeedList>
   ChronologicalFeedKind? get _chronologicalKind => switch (widget.kind) {
     _FeedKind.following => ChronologicalFeedKind.following,
     _FeedKind.friends => ChronologicalFeedKind.friends,
+    _FeedKind.communities => ChronologicalFeedKind.communities,
     _ => null,
   };
 
@@ -511,11 +512,8 @@ class _FeedListState extends State<_FeedList>
         chronological?.page ??
         switch (widget.kind) {
           _FeedKind.home => throw StateError('Home page unavailable'),
-          _FeedKind.following || _FeedKind.friends =>
+          _FeedKind.following || _FeedKind.friends || _FeedKind.communities =>
             throw const FormatException('Chronological feed page unavailable'),
-          _FeedKind.communities => await _services.feed.communities(
-            before: before,
-          ),
           _FeedKind.discover => await _services.feed.discover(before: before),
         };
     if (!_current(owner, epoch, session, generation) || read != _read) {

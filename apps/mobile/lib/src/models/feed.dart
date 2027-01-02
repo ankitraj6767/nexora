@@ -141,10 +141,10 @@ class HomeFeedWindow {
   }
 }
 
-// The additive chronological relationship feeds use a separate signed,
+// The additive chronological relationship and community feeds use a separate signed,
 // opaque continuation. A token carries its exact tab kind and never
 // participates in a legacy timestamp or ranked Home chain.
-enum ChronologicalFeedKind { following, friends }
+enum ChronologicalFeedKind { following, friends, communities }
 
 final class ChronologicalFeedCursor {
   const ChronologicalFeedCursor(this.kind, this.token);
@@ -178,6 +178,8 @@ class ChronologicalFeedWindow {
     );
     if (!page.metadataConfirmed ||
         page.rankingVersion != 0 ||
+        (kind == ChronologicalFeedKind.communities &&
+            page.followedSharePercent != 0) ||
         page.items.length > limit ||
         ids.length != page.items.length ||
         ids.any((id) => !uuid.hasMatch(id))) {

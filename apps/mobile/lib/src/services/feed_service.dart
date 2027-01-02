@@ -68,7 +68,7 @@ class FeedService {
     return result;
   }
 
-  /// Backend-first additive Following/Friends pagination. A new native
+  /// Backend-first additive Following/Friends/Communities pagination. A new native
   /// client never treats an unavailable signed route as permission to
   /// switch to the old timestamp path; old clients keep the legacy methods.
   Future<ChronologicalFeedWindow> chronologicalWindow(

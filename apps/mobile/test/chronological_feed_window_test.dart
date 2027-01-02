@@ -22,6 +22,7 @@ const friends = '/api/v1/feed/friends';
 const followingPage = '$following/page';
 const friendsPage = '$friends/page';
 const communities = '/api/v1/feed/communities';
+const communitiesPage = '$communities/page';
 const discover = '/api/v1/feed/discover';
 const tokenA = 'opaque+/%?=old.synthetic';
 const tokenB = 'second_token.Ω+raw';
@@ -33,12 +34,12 @@ Map<String, Object?> page({
   List<Object?> rows = const [],
   String? cursor,
   int version = 0,
-  int followed = 100,
+  int? followed,
 }) => {
   'kind': kind,
   'items': rows,
   'nextCursor': cursor,
-  'followedSharePercent': followed,
+  'followedSharePercent': followed ?? (kind == 'COMMUNITIES' ? 0 : 100),
   'rankingVersion': version,
 };
 
@@ -53,7 +54,7 @@ Future<TestHarness> fixture() async {
     )
     ..on('GET', followingPage, (_) => page(kind: 'FOLLOWING'))
     ..on('GET', friendsPage, (_) => page(kind: 'FRIENDS'))
-    ..on('GET', communities, (_) => page(kind: 'COMMUNITIES'))
+    ..on('GET', communitiesPage, (_) => page(kind: 'COMMUNITIES'))
     ..on('GET', discover, (_) => page(kind: 'DISCOVER'));
   await h.boot();
   return h;
@@ -230,7 +231,7 @@ void main() {
   );
 
   testWidgets(
-    'registered feed tabs separate exact following/friends raw cursors and legacy others',
+    'registered feed tabs use separate following/friends/communities raw cursors and legacy Discover',
     (t) async {
       final h = await fixture();
       h.backend
@@ -247,6 +248,16 @@ void main() {
           }
           expect(r.url.queryParameters, {'limit': '20', 'cursor': tokenB});
           return page(kind: 'FRIENDS', rows: [post(three, 'Friends result')]);
+        })
+        ..on('GET', communitiesPage, (r) {
+          if (r.url.queryParameters['cursor'] == null) {
+            return page(kind: 'COMMUNITIES', cursor: tokenC);
+          }
+          expect(r.url.queryParameters, {'limit': '20', 'cursor': tokenC});
+          return page(
+            kind: 'COMMUNITIES',
+            rows: [post(two, 'Community result')],
+          );
         });
       await open(t, h, registered: true);
       final l = await english();
@@ -262,7 +273,11 @@ void main() {
       expect(find.text('Friends result'), findsOneWidget);
       expect(find.text('Following result'), findsNothing);
       await tab(t, l.feedCommunities);
-      expect(h.backend.calls('GET', communities), isNotEmpty);
+      expect(find.text(l.emptyFeedTitle), findsNothing);
+      await more(t, l.ownListLoadMore);
+      expect(find.text('Community result'), findsOneWidget);
+      expect(find.text('Friends result'), findsNothing);
+      expect(h.backend.calls('GET', communities), isEmpty);
       await tab(t, l.feedDiscoverTab);
       expect(h.backend.calls('GET', discover), isNotEmpty);
       expect(h.backend.calls('GET', following), isEmpty);
@@ -488,39 +503,41 @@ void main() {
   );
 
   testWidgets(
-    'Communities and Discover continue on their existing timestamp before wire',
+    'Discover remains on timestamp before; legacy Communities method remains compatible',
     (t) async {
       final h = await fixture();
       const before = '2026-12-12T09:07:06.123456Z';
-      for (final (path, kind) in [
-        (communities, 'COMMUNITIES'),
-        (discover, 'DISCOVER'),
-      ]) {
-        h.backend.on('GET', path, (r) {
-          final q = r.url.queryParameters;
-          expect(q.containsKey('cursor'), isFalse);
-          if (q['before'] == null) return page(kind: kind, cursor: before);
-          expect(q['before'], before);
-          return page(kind: kind, rows: [post(two, '$kind legacy result')]);
-        });
-      }
+      h.backend.on('GET', discover, (r) {
+        final q = r.url.queryParameters;
+        expect(q.containsKey('cursor'), isFalse);
+        if (q['before'] == null) return page(kind: 'DISCOVER', cursor: before);
+        expect(q['before'], before);
+        return page(
+          kind: 'DISCOVER',
+          rows: [post(two, 'DISCOVER legacy result')],
+        );
+      });
       await open(t, h);
       final l = await english();
-      await tab(t, l.feedCommunities);
-      await more(t, l.ownListLoadMore);
-      expect(find.text('COMMUNITIES legacy result'), findsOneWidget);
       await tab(t, l.feedDiscoverTab);
       await more(t, l.ownListLoadMore);
       expect(find.text('DISCOVER legacy result'), findsOneWidget);
-      for (final path in [communities, discover]) {
-        expect(
-          h.backend
-              .calls('GET', path)
-              .map((r) => r.url.queryParameters['before'])
-              .toList(),
-          [null, before],
-        );
-      }
+      expect(
+        h.backend
+            .calls('GET', discover)
+            .map((r) => r.url.queryParameters['before']),
+        [null, before],
+      );
+      expect(h.backend.calls('GET', communities), isEmpty);
+      h.backend.on('GET', communities, (r) {
+        expect(r.url.queryParameters, {'limit': '20', 'before': before});
+        return page(kind: 'COMMUNITIES');
+      });
+      final old = await h.services.feed.communities(
+        before: DateTime.parse(before),
+      );
+      expect(old.kind, 'COMMUNITIES');
+      expect(old.nextCursor, isNull);
     },
   );
 
@@ -551,4 +568,160 @@ void main() {
     );
     expect(t.takeException(), isNull);
   });
+
+  test(
+    'Community page requires exact zero share and rank, with no legacy fallback',
+    () async {
+      final h = await fixture();
+      for (final invalid in [
+        page(kind: 'COMMUNITIES', followed: 1),
+        page(kind: 'COMMUNITIES', version: 1),
+        page(kind: 'FRIENDS'),
+        page(kind: 'COMMUNITIES')..remove('nextCursor'),
+        page(kind: 'COMMUNITIES', cursor: ' '),
+      ]) {
+        h.backend.on('GET', communitiesPage, (_) => invalid);
+        await expectLater(
+          h.services.feed.chronologicalWindow(
+            ChronologicalFeedKind.communities,
+          ),
+          throwsFormatException,
+        );
+      }
+      expect(h.backend.calls('GET', communities), isEmpty);
+      h.backend.on('GET', communitiesPage, (_) => page(kind: 'COMMUNITIES'));
+      final result = await h.services.feed.chronologicalWindow(
+        ChronologicalFeedKind.communities,
+      );
+      expect(result.page.metadataConfirmed, isTrue);
+      expect(result.page.followedSharePercent, 0);
+      expect(result.page.rankingVersion, 0);
+      expect(result.cursor, isNull);
+    },
+  );
+
+  testWidgets(
+    'Community transient failures retry same exact token; stale cursor explicitly restarts only this tab',
+    (t) async {
+      final h = await fixture();
+      var attempts = 0;
+      h.backend.on('GET', communitiesPage, (r) {
+        if (r.url.queryParameters['cursor'] == null) {
+          return attempts < 3
+              ? page(
+                  kind: 'COMMUNITIES',
+                  rows: [post(one, 'Original community')],
+                  cursor: tokenA,
+                )
+              : page(kind: 'COMMUNITIES', rows: [post(two, 'Fresh community')]);
+        }
+        expect(r.url.queryParameters, {'limit': '20', 'cursor': tokenA});
+        return switch (++attempts) {
+          1 => error(503, 'DEPENDENCY_UNAVAILABLE'),
+          2 => error(429, 'RATE_LIMITED'),
+          _ => error(400, 'INVALID_CURSOR'),
+        };
+      });
+      await open(t, h, registered: true);
+      final l = await english();
+      await tab(t, l.feedCommunities);
+      await more(t, l.ownListLoadMore);
+      expect(find.text('Original community'), findsOneWidget);
+      await more(t, l.stateLoadMoreFailed);
+      await more(t, l.stateLoadMoreFailed);
+      expect(find.text(l.feedHomeReloadWindow), findsOneWidget);
+      expect(find.text(l.feedCaughtUp), findsNothing);
+      await more(t, l.feedHomeReloadWindow);
+      expect(find.text('Fresh community'), findsOneWidget);
+      expect(find.text('Original community'), findsNothing);
+      expect(
+        h.backend
+            .calls('GET', communitiesPage)
+            .map((r) => r.url.queryParameters['cursor']),
+        [null, tokenA, tokenA, tokenA, null],
+      );
+      expect(h.backend.calls('GET', communities), isEmpty);
+    },
+  );
+
+  testWidgets(
+    'Community missing additive route is unavailable, not a legacy fallback',
+    (t) async {
+      final h = await fixture();
+      h.backend.on('GET', communitiesPage, (_) => error(404, 'NOT_FOUND'));
+      await open(t, h, registered: true);
+      final l = await english();
+      await tab(t, l.feedCommunities);
+      expect(find.text(l.stateErrorTitle), findsOneWidget);
+      expect(find.text(l.emptyFeedTitle), findsNothing);
+      h.backend.on('GET', communitiesPage, (r) {
+        expect(r.url.queryParameters, {'limit': '20'});
+        return page(
+          kind: 'COMMUNITIES',
+          rows: [post(two, 'Restored community')],
+        );
+      });
+      await t.tap(find.text(l.actionRetry));
+      await t.pumpAndSettle();
+      expect(find.text('Restored community'), findsOneWidget);
+      expect(h.backend.calls('GET', communitiesPage), hasLength(2));
+      expect(h.backend.calls('GET', communities), isEmpty);
+    },
+  );
+
+  testWidgets(
+    'Community owner replacement while signed continuation is held retires old rows and token',
+    (t) async {
+      final h = await fixture();
+      final held = Completer<Object?>();
+      var replacement = false;
+      h.backend.on('GET', communitiesPage, (r) {
+        if (r.url.queryParameters['cursor'] != null) return held.future;
+        return replacement
+            ? page(
+                kind: 'COMMUNITIES',
+                rows: [post(two, 'Current owner community')],
+              )
+            : page(
+                kind: 'COMMUNITIES',
+                rows: [post(one, 'Old owner community')],
+                cursor: tokenA,
+              );
+      });
+      await open(t, h);
+      final l = await english();
+      await tab(t, l.feedCommunities);
+      final button = find.text(l.ownListLoadMore);
+      await t.ensureVisible(button);
+      await t.tap(button);
+      await t.pump();
+      expect(h.backend.calls('GET', communitiesPage), hasLength(2));
+      replacement = true;
+      h.backend.on(
+        'GET',
+        '/api/v1/users/me',
+        (_) => {...viewerProfile, 'userId': 'replacement-owner'},
+      );
+      await h.services.session.adoptSession(
+        const TokenPair(
+          accessToken: 'replacement-access',
+          refreshToken: 'replacement-refresh',
+        ),
+      );
+      held.complete(
+        page(kind: 'COMMUNITIES', rows: [post(three, 'Late old community')]),
+      );
+      await t.pumpAndSettle();
+      expect(find.text('Old owner community'), findsNothing);
+      expect(find.text('Late old community'), findsNothing);
+      expect(find.text('Current owner community'), findsOneWidget);
+      expect(
+        h.backend
+            .calls('GET', communitiesPage)
+            .map((r) => r.url.queryParameters['cursor']),
+        [null, tokenA, null],
+      );
+      expect(h.backend.calls('GET', communities), isEmpty);
+    },
+  );
 }
