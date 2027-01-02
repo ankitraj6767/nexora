@@ -2577,5 +2577,12 @@
   "postMessageShareSent": "تم إرسال رابط المنشور.",
   "peopleFollowOptions": "خيارات المتابعة",
   "peopleFollowNotFollowing": "لا تتابعه",
-  "peopleFollowUnconfirmed": "لم تتأكد حالة المتابعة. حدّث الحالة قبل اتخاذ إجراء آخر."
+  "peopleFollowUnconfirmed": "لم تتأكد حالة المتابعة. حدّث الحالة قبل اتخاذ إجراء آخر.",
+  "pageListCategoryFilter": "التصفية حسب الفئة",
+  "pageListCategoryPrompt": "أدخل الفئة كما تظهر تمامًا على الصفحة. يؤدي تطبيق الفئة إلى استبدال البحث النصي.",
+  "pageListCategoryClear": "مسح تصفية الفئة",
+  "pageListCategoryTooLong": "الفئة طويلة جدًا.",
+  "pageListCategoryApply": "تطبيق الفئة",
+  "pageListCategoryEmptyTitle": "لم تُعرض صفحات لهذه الفئة",
+  "pageListCategoryEmptyBody": "جرّب فئة مطابقة أخرى أو امسح التصفية."
 }

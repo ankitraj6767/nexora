@@ -4681,5 +4681,12 @@
   "postMessageShareSent": "Post link sent.",
   "peopleFollowOptions": "Follow options",
   "peopleFollowNotFollowing": "Not following",
-  "peopleFollowUnconfirmed": "Follow status unconfirmed. Refresh before taking another action."
+  "peopleFollowUnconfirmed": "Follow status unconfirmed. Refresh before taking another action.",
+  "pageListCategoryFilter": "Filter by category",
+  "pageListCategoryPrompt": "Enter the category exactly as shown on a page. Applying a category replaces text search.",
+  "pageListCategoryClear": "Clear category filter",
+  "pageListCategoryTooLong": "Category is too long.",
+  "pageListCategoryApply": "Apply category",
+  "pageListCategoryEmptyTitle": "No pages returned for this category",
+  "pageListCategoryEmptyBody": "Try another exact category or clear the filter."
 }

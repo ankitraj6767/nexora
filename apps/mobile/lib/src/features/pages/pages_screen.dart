@@ -6,6 +6,7 @@ import 'package:go_router/go_router.dart';
 import '../../core/api_exception.dart';
 import '../../models/cursor_page.dart';
 import '../../services/session_controller.dart';
+import '../../services/page_service.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/page_profile.dart';
 import '../../services/services.dart';
@@ -27,8 +28,9 @@ class _PagesScreenState extends State<PagesScreen> {
   final _search = TextEditingController();
   Timer? _debounce;
   String _query = '';
-  bool _pending = false;
-  int _generation = 0;
+  String? _category;
+  bool _pending = false, _categoryPickerOpen = false;
+  int _generation = 0, _discoverRevision = 0;
   late final Services _services;
   _PageListScope? _scope;
   StreamSubscription<void>? _changes;
@@ -80,25 +82,71 @@ class _PagesScreenState extends State<PagesScreen> {
       _generation++;
       _search.clear();
       _query = '';
+      _category = null;
+      _discoverRevision++;
       _pending = false;
     });
   }
 
   void _searchChanged(String value) {
     final scope = _scope, generation = _generation;
-    if (scope == null || !_current(scope, generation)) return;
+    if (scope == null || !_current(scope, generation) || _category != null) {
+      return;
+    }
     final next = value.trim();
     if (next == _query) return;
     _debounce?.cancel();
     setState(() {
       _query = next;
+      _discoverRevision++;
       _pending = next.length >= 2;
     });
     if (next.length < 2) return;
+    final revision = _discoverRevision;
     _debounce = Timer(const Duration(milliseconds: 350), () {
-      if (_current(scope, generation) && _query == next) {
+      if (_current(scope, generation) &&
+          _query == next &&
+          _discoverRevision == revision) {
         setState(() => _pending = false);
       }
+    });
+  }
+
+  Future<void> _pickCategory(_PageListScope scope, int generation) async {
+    if (!_current(scope, generation) || _categoryPickerOpen) return;
+    final revision = _discoverRevision;
+    bool current() =>
+        _current(scope, generation) && _discoverRevision == revision;
+    _categoryPickerOpen = true;
+    String? result;
+    try {
+      result = await showDialog<String>(
+        context: context,
+        builder: (context) => _PageCategoryDialog(
+          initial: _category,
+          services: _services,
+          current: current,
+        ),
+      );
+    } finally {
+      _categoryPickerOpen = false;
+    }
+    if (!current() || result == null || result == _category) return;
+    _debounce?.cancel();
+    setState(() {
+      _search.clear();
+      _query = '';
+      _pending = false;
+      _category = result;
+      _discoverRevision++;
+    });
+  }
+
+  void _clearCategory(_PageListScope scope, int generation) {
+    if (!_current(scope, generation) || _category == null) return;
+    setState(() {
+      _category = null;
+      _discoverRevision++;
     });
   }
 
@@ -107,7 +155,9 @@ class _PagesScreenState extends State<PagesScreen> {
     final l = L10n.of(context),
         scope = _scope,
         generation = _generation,
-        query = _query;
+        revision = _discoverRevision,
+        query = _query,
+        category = _category;
     final current = scope != null && _current(scope, generation);
     void create() {
       if (current && _current(scope, generation)) context.push('/pages/new');
@@ -143,62 +193,113 @@ class _PagesScreenState extends State<PagesScreen> {
                 children: [
                   Column(
                     children: [
-                      Padding(
-                        padding: const EdgeInsets.all(Space.x12),
-                        child: TextField(
-                          key: const Key('page-browse-search'),
-                          controller: _search,
-                          maxLength: 200,
-                          onChanged: (value) {
-                            if (_current(scope, generation)) {
-                              _searchChanged(value);
-                            }
-                          },
-                          decoration: InputDecoration(
-                            hintText: l.pageListSearchHint,
-                            prefixIcon: const Icon(Icons.search),
-                            isDense: true,
-                            counterText: '',
-                            suffixIcon: query.isEmpty
-                                ? null
-                                : IconButton(
-                                    onPressed: () {
-                                      if (!_current(scope, generation)) return;
-                                      _search.clear();
-                                      _searchChanged('');
-                                    },
-                                    icon: const Icon(Icons.close),
-                                    tooltip: l.messagesSearchClear,
-                                  ),
+                      if (category == null)
+                        Padding(
+                          padding: const EdgeInsets.all(Space.x12),
+                          child: TextField(
+                            key: const Key('page-browse-search'),
+                            controller: _search,
+                            maxLength: 200,
+                            onChanged: (value) {
+                              if (_current(scope, generation)) {
+                                _searchChanged(value);
+                              }
+                            },
+                            decoration: InputDecoration(
+                              hintText: l.pageListSearchHint,
+                              prefixIcon: const Icon(Icons.search),
+                              isDense: true,
+                              counterText: '',
+                              suffixIcon: query.isEmpty
+                                  ? null
+                                  : IconButton(
+                                      onPressed: () {
+                                        if (!_current(scope, generation)) {
+                                          return;
+                                        }
+                                        _search.clear();
+                                        _searchChanged('');
+                                      },
+                                      icon: const Icon(Icons.close),
+                                      tooltip: l.messagesSearchClear,
+                                    ),
+                            ),
                           ),
+                        ),
+                      Padding(
+                        padding: const EdgeInsetsDirectional.fromSTEB(
+                          Space.x12,
+                          0,
+                          Space.x12,
+                          Space.x4,
+                        ),
+                        child: Wrap(
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: Space.x8,
+                          children: [
+                            TextButton.icon(
+                              key: const Key('page-category-picker'),
+                              onPressed: () => _pickCategory(scope, generation),
+                              icon: const Icon(Icons.filter_alt_outlined),
+                              label: Text(l.pageListCategoryFilter),
+                            ),
+                            if (category != null)
+                              InputChip(
+                                key: const Key('page-category-applied'),
+                                label: Text(
+                                  category,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                deleteButtonTooltipMessage:
+                                    l.pageListCategoryClear,
+                                onDeleted: () =>
+                                    _clearCategory(scope, generation),
+                              ),
+                          ],
                         ),
                       ),
                       Expanded(
                         child: _pending
-                            ? const LoadingState()
+                            ? _pageStatusScroll(const LoadingState())
                             : query.length == 1
-                            ? EmptyStateView(
-                                title: l.communityListSearchMoreTitle,
-                                message: l.pageListSearchHint,
-                                icon: Icons.search,
+                            ? _pageStatusScroll(
+                                EmptyStateView(
+                                  title: l.communityListSearchMoreTitle,
+                                  message: l.pageListSearchHint,
+                                  icon: Icons.search,
+                                ),
                               )
                             : _PageBrowsePane(
-                                key: ValueKey('discover-$generation-$query'),
+                                key: ValueKey((
+                                  generation,
+                                  revision,
+                                  query,
+                                  category,
+                                )),
                                 owner: scope.owner,
                                 scopeCurrent: () =>
                                     _current(scope, generation) &&
-                                    _query == query,
+                                    _query == query &&
+                                    _category == category &&
+                                    _discoverRevision == revision,
                                 loader: (cursor) => _services.pages.browseExact(
                                   scope.owner,
                                   kind: query.isEmpty ? 'discover' : 'search',
                                   query: query.isEmpty ? null : query,
+                                  category: category,
                                   cursor: cursor,
                                 ),
                                 bounded: query.isNotEmpty,
-                                emptyTitle: query.isEmpty
+                                scrollStates: true,
+                                emptyTitle: category != null
+                                    ? l.pageListCategoryEmptyTitle
+                                    : query.isEmpty
                                     ? l.pageListEmptyTitle
                                     : l.pageListNoMatchesTitle,
-                                emptyMessage: query.isEmpty
+                                emptyMessage: category != null
+                                    ? l.pageListCategoryEmptyBody
+                                    : query.isEmpty
                                     ? l.pageListEmptyBody
                                     : l.pageListNoMatchesBody,
                               ),
@@ -242,6 +343,116 @@ class _PagesScreenState extends State<PagesScreen> {
   }
 }
 
+/// Local explicit picker; no catalogue or category request before Apply.
+class _PageCategoryDialog extends StatefulWidget {
+  const _PageCategoryDialog({
+    required this.initial,
+    required this.services,
+    required this.current,
+  });
+  final String? initial;
+  final Services services;
+  final bool Function() current;
+
+  @override
+  State<_PageCategoryDialog> createState() => _PageCategoryDialogState();
+}
+
+class _PageCategoryDialogState extends State<_PageCategoryDialog> {
+  late final TextEditingController _input = TextEditingController(
+    text: widget.initial ?? '',
+  );
+  StreamSubscription<void>? _changes;
+  bool _retired = false;
+  bool get _current => mounted && !_retired && widget.current();
+
+  @override
+  void initState() {
+    super.initState();
+    widget.services.session.addListener(_scopeChanged);
+    _changes = widget.services.api.credentialEpochChanges.listen(
+      (_) => _scopeChanged(),
+    );
+  }
+
+  void _scopeChanged() {
+    if (!mounted || _current || _retired) return;
+    _retired = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) setState(() {});
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  @override
+  void dispose() {
+    widget.services.session.removeListener(_scopeChanged);
+    _changes?.cancel();
+    _input.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = L10n.of(context);
+    final category = canonicalPageCategory(_input.text);
+    final tooLong =
+        category != null && category.length > pageCategoryMaxCodeUnits;
+    return AlertDialog(
+      title: Text(l.pageListCategoryFilter),
+      content: !_current
+          ? Text(l.deleteAccountScreenSessionChanged)
+          : SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(l.pageListCategoryPrompt),
+                  const SizedBox(height: Space.x12),
+                  TextField(
+                    key: const Key('page-category-input'),
+                    controller: _input,
+                    onChanged: (_) => setState(() {}),
+                    decoration: InputDecoration(
+                      labelText: l.pageCreateCategoryLabel,
+                      errorText: tooLong ? l.pageListCategoryTooLong : null,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text(l.actionCancel),
+        ),
+        if (_current)
+          FilledButton(
+            key: const Key('page-category-apply'),
+            onPressed: category == null || tooLong
+                ? null
+                : () {
+                    if (_current) Navigator.of(context).pop(category);
+                  },
+            child: Text(l.pageListCategoryApply),
+          ),
+      ],
+    );
+  }
+}
+
+/// The additional Discover control consumes vertical space on small screens.
+/// Keep its state copy centred when it fits; otherwise the state itself
+/// scrolls. Other shared state customers retain their original layout.
+Widget _pageStatusScroll(Widget child) => LayoutBuilder(
+  builder: (context, constraints) => SingleChildScrollView(
+    child: ConstrainedBox(
+      constraints: BoxConstraints(minHeight: constraints.maxHeight),
+      child: child,
+    ),
+  ),
+);
+
 class _PageBrowsePane extends StatefulWidget {
   const _PageBrowsePane({
     super.key,
@@ -252,11 +463,12 @@ class _PageBrowsePane extends StatefulWidget {
     required this.emptyTitle,
     required this.emptyMessage,
     this.emptyAction,
+    this.scrollStates = false,
   });
   final String owner, emptyTitle, emptyMessage;
   final bool Function() scopeCurrent;
   final Future<CursorPage<PageProfile>> Function(String?) loader;
-  final bool bounded;
+  final bool bounded, scrollStates;
   final Widget? emptyAction;
   @override
   State<_PageBrowsePane> createState() => _PageBrowsePaneState();
@@ -362,16 +574,22 @@ class _PageBrowsePaneState extends State<_PageBrowsePane> {
   @override
   Widget build(BuildContext context) {
     final l = L10n.of(context), generation = _generation;
-    if (_loading) return const LoadingState();
-    if (_error != null) return ErrorStateView(error: _error!, onRetry: _load);
+    Widget status(Widget child) =>
+        widget.scrollStates ? _pageStatusScroll(child) : child;
+    if (_loading) return status(const LoadingState());
+    if (_error != null) {
+      return status(ErrorStateView(error: _error!, onRetry: _load));
+    }
     if (_rows.isEmpty && _next == null && !_restartRequired) {
-      return EmptyStateView(
-        title: widget.emptyTitle,
-        message: widget.emptyMessage,
-        icon: Icons.flag_outlined,
-        action:
-            widget.emptyAction ??
-            OutlinedButton(onPressed: _load, child: Text(l.actionRetry)),
+      return status(
+        EmptyStateView(
+          title: widget.emptyTitle,
+          message: widget.emptyMessage,
+          icon: Icons.flag_outlined,
+          action:
+              widget.emptyAction ??
+              OutlinedButton(onPressed: _load, child: Text(l.actionRetry)),
+        ),
       );
     }
     return RefreshIndicator(

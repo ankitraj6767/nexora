@@ -2,6 +2,21 @@ import '../core/api_client.dart';
 import '../models/cursor_page.dart';
 import '../models/page_profile.dart';
 
+/// Match the server's Java String.trim() exactly. The category is a
+/// stored case-sensitive value, not a translated display label or taxonomy.
+const int pageCategoryMaxCodeUnits = 48;
+String? canonicalPageCategory(String? raw) {
+  if (raw == null) return null;
+  var start = 0, end = raw.length;
+  while (start < end && raw.codeUnitAt(start) <= 0x20) {
+    start++;
+  }
+  while (end > start && raw.codeUnitAt(end - 1) <= 0x20) {
+    end--;
+  }
+  return start == end ? null : raw.substring(start, end);
+}
+
 /// Pages: businesses, creators, public figures, organisations and brands.
 class PageService {
   PageService(this._api);
@@ -57,27 +72,35 @@ class PageService {
     String owner, {
     required String kind,
     String? query,
+    String? category,
     String? cursor,
     int limit = 30,
   }) async {
     final search = kind == 'search', q = query?.trim();
+    final canonical = canonicalPageCategory(category);
     if (owner.isEmpty ||
         !const {'discover', 'search', 'mine', 'following'}.contains(kind) ||
         limit < 1 ||
         limit > 50 ||
         (cursor != null && cursor.trim().isEmpty) ||
         (search && (q == null || q.length < 2 || cursor != null)) ||
-        (!search && query != null)) {
+        (!search && query != null) ||
+        (category != null &&
+            (kind != 'discover' ||
+                canonical == null ||
+                canonical.length > pageCategoryMaxCodeUnits))) {
       throw const FormatException('Invalid page browse window');
     }
     var complete = false;
     final path = '/api/v1/pages${kind == 'discover' ? '' : '/$kind'}';
+    final queryString = [
+      'limit=$limit',
+      if (search) 'q=${Uri.encodeQueryComponent(q!)}',
+      if (canonical != null) 'category=${Uri.encodeQueryComponent(canonical)}',
+      if (cursor != null) 'cursor=${Uri.encodeQueryComponent(cursor)}',
+    ].join('&');
     final raw = await _api.readExactSession(
-      '$path?limit=$limit${search
-          ? '&q=${Uri.encodeQueryComponent(q!)}'
-          : cursor == null
-          ? ''
-          : '&cursor=${Uri.encodeQueryComponent(cursor)}'}',
+      '$path?$queryString',
       fresh: true,
       onHeaders: (h) => complete = _wholePageJson(h),
     );
@@ -121,7 +144,8 @@ class PageService {
       if (((kind == 'discover' || search) && !page.isPublished) ||
           (kind == 'mine' && page.viewerRole == null) ||
           (kind == 'following' && !page.viewerFollows) ||
-          (page.ownerUserId == owner && page.viewerRole != 'ADMIN')) {
+          (page.ownerUserId == owner && page.viewerRole != 'ADMIN') ||
+          (canonical != null && page.category != canonical)) {
         throw const FormatException('Unconfirmed page list authority');
       }
       items.add(page);
