@@ -1,58 +1,75 @@
 # Local Setup
 
-Target: from a clean clone to a running stack in under ten minutes.
+Use this guide to bring up a local development stack from a clean clone. Initial dependency downloads
+and builds may take longer on an uncached machine.
 
 ## Prerequisites
 
-| Tool    | Version                   | Check                                                                                 |
-| ------- | ------------------------- | ------------------------------------------------------------------------------------- |
-| Java    | 21+ (Temurin recommended) | `java -version`                                                                       |
-| Maven   | 3.9+ (or use `./mvnw`)    | `mvn -v`                                                                              |
-| Node    | 22+                       | `node -v`                                                                             |
-| pnpm    | 9+                        | `pnpm -v` — install with `corepack enable && corepack prepare pnpm@9.15.4 --activate` |
-| Flutter | 3.44+                     | `flutter --version` (mobile only)                                                     |
-| Docker  | 24+ with Compose v2       | `docker compose version`                                                              |
+| Tool    | Version                  | Check                                                                                 |
+| ------- | ------------------------ | ------------------------------------------------------------------------------------- |
+| Java    | 21 (Temurin recommended) | `java -version`                                                                       |
+| Maven   | 3.9+                     | `mvn -v`                                                                              |
+| Node    | 22                       | `node -v`                                                                             |
+| pnpm    | 9.15.4                   | `pnpm -v` — install with `corepack enable && corepack prepare pnpm@9.15.4 --activate` |
+| Flutter | 3.44.2 (Dart 3.12.2)     | `flutter --version` (mobile only)                                                     |
+| Docker  | 24+ with Compose v2      | `docker compose version`                                                              |
 
-ffmpeg is only needed to run the media worker outside Docker: `brew install ffmpeg` /
-`apt install ffmpeg`.
+FFmpeg and FFprobe are needed for local video transcoding and voice-note duration probing outside
+Docker (for example, `brew install ffmpeg` or `apt install ffmpeg`). The required transcoder mode
+fails startup if the encoder is unavailable; the default auto mode reports the capability honestly.
 
 ## Steps
 
-The backend is runnable now. The web, admin and mobile apps are not yet implemented — steps 6 to 8
-are the intended shape, not something that works today. See `TODO.md` for what exists.
+All four client applications exist. These steps start a local development stack; feature coverage,
+test results and release readiness are tracked separately in [TODO.md](TODO.md) and the
+[testing strategy](docs/testing/TEST_STRATEGY.md).
+
+From a clean clone, run these commands at the repository root:
 
 ```bash
-# 1. Configuration. Every value in .env.example is a local-only placeholder.
 cp .env.example .env
+corepack enable
+corepack prepare pnpm@9.15.4 --activate
+pnpm install --frozen-lockfile
+pnpm infra:up                       # PostgreSQL, Redis, MinIO and other local dependencies
+pnpm build:packages                 # design tokens and generated API types
+bash scripts/run-api.sh 2>&1 | tee /tmp/nexora-api.log
+```
 
-# 2. Start PostgreSQL, Redis and MinIO, and export the connection settings.
-#    Read the port note below before substituting `docker compose up` for this.
-eval "$(scripts/dev-up.sh)"
+The API wrapper installs the shared platform and sets the dedicated development ports. Flyway
+migrates at API startup. Leave this terminal running; in a second terminal at the repository root,
+wait for `http://localhost:8080/actuator/health` to respond successfully before continuing.
 
-# 3. Backend. Flyway applies every migration at startup; there is no separate
-#    migrate step and no second migration path.
-cd backend/api && mvn spring-boot:run     # http://localhost:8080
+```bash
+# Optional, for a disposable development database only:
+pnpm seed http://localhost:8080 /tmp/nexora-api.log
+# Optional local end-to-end verification (creates synthetic fixture data):
+scripts/verify-all.sh http://localhost:8080 /tmp/nexora-api.log
+```
 
-# 4. Verify it came up correctly (new terminal)
-#    Pipe the API through `tee` when you start it, because the suites read
-#    verification codes out of the log:
-#      ... spring-boot:run 2>&1 | tee /tmp/nexora-api.log
-scripts/verify-all.sh http://localhost:8080 /tmp/nexora-api.log   # 16 suites, 1093 assertions
+Run each client in its own terminal from the repository root:
 
-# 5. Seed a small, coherent world (see "Seeded accounts" below). Safe to re-run.
-pnpm seed
-
-# 6. Clients
-pnpm install && pnpm build:packages     # design tokens + generated API types
+```bash
 pnpm dev:web                            # http://localhost:3000
 pnpm dev:admin                          # http://localhost:3200
-
-# 7. The realtime gateway, if you need /ws
-bash scripts/run-realtime.sh            # ws://localhost:8081/ws
-
-# --- does not exist yet -------------------------------------------------
-# cd apps/mobile && flutter run          # apps/mobile is empty
+pnpm --filter @nexora/creator-studio dev # http://localhost:3300
+bash scripts/run-realtime.sh            # ws://localhost:8081/ws — messaging/presence
 ```
+
+For mobile, install the pinned Flutter toolchain and the Android or iOS SDK as appropriate.
+From the repository root:
+
+```bash
+cd apps/mobile
+flutter pub get
+flutter gen-l10n
+flutter run --dart-define=NEXORA_API_URL=http://10.0.2.2:8080  # Android emulator
+```
+
+On an iOS simulator use `http://localhost:8080` instead; physical devices need the host's LAN address
+and a reachable API. See [apps/mobile/README.md](apps/mobile/README.md) for platform prerequisites
+and verification commands. These are development instructions, not a signed device or release
+qualification.
 
 ## A port collision will silently give you the wrong database
 
@@ -128,11 +145,12 @@ you are running, `curl -s localhost:8080/actuator/prometheus | grep nexora_db_ap
 | Realtime       | 8081      | `/ws`, `/actuator/health`. Serves nothing else — asserted by `scripts/smoke-realtime.sh`                 |
 | Web            | 3000      | `apps/web` — `pnpm dev:web`                                                                              |
 | Admin          | 3200      | `apps/admin`, the staff console — `pnpm dev:admin`                                                       |
+| Creator Studio | 3300      | `apps/creator-studio` — `pnpm --filter @nexora/creator-studio dev`                                       |
 | PostgreSQL     | **55432** | `nexora` / `nexora` / `nexora_local_only`. 5432 in the compose default; `dev-up.sh` moves it — see above |
 | Redis          | **56379** | no password locally. 6379 in the compose default; `dev-up.sh` moves it                                   |
 | MinIO API      | 9000      | `nexora_minio` / `nexora_minio_local_only`                                                               |
 | MinIO console  | 9001      |                                                                                                          |
-| Mailpit        | 8025      | **All local email lands here.** `NEXORA_MAIL_PROVIDER=log` also prints to the console                    |
+| Mailpit        | 8025      | Mailpit UI for an explicitly configured local SMTP provider; default log mail prints to the API console  |
 | OTel collector | 4317/4318 |                                                                                                          |
 | Prometheus     | 9090      |                                                                                                          |
 | Grafana        | 3001      | `admin` / `admin`                                                                                        |
@@ -140,7 +158,7 @@ you are running, `curl -s localhost:8080/actuator/prometheus | grep nexora_db_ap
 ## Seeded accounts
 
 ```bash
-pnpm seed                       # or: bash scripts/seed-dev.sh [BASE_URL] [APP_LOG_PATH]
+pnpm seed http://localhost:8080 /tmp/nexora-api.log  # explicit API log path
 ```
 
 Needs the API already running, because it drives the HTTP API rather than the database. Safe to re-run:
@@ -201,16 +219,16 @@ application refuses to start if it is `true` in staging or production.
 
 Local development uses no external provider. Every integration has a `log` or `noop` implementation:
 
-| Concern          | Local                                | Effect                                                                           |
-| ---------------- | ------------------------------------ | -------------------------------------------------------------------------------- |
-| Email            | `NEXORA_MAIL_PROVIDER=log` + Mailpit | Verification links printed and captured at :8025                                 |
-| SMS / OTP        | `NEXORA_SMS_PROVIDER=log`            | The code is printed to the API console                                           |
-| Push             | `NEXORA_PUSH_PROVIDER=noop`          | In-app notifications work; push is a no-op and the UI does not pretend otherwise |
-| Malware scanning | `NEXORA_MALWARE_SCANNER=noop`        | Uploads skip scanning locally. In production it **fails closed**                 |
-| Object storage   | MinIO                                | Same S3 API path as production                                                   |
-| Search           | `NEXORA_SEARCH_ENGINE=postgres`      | PostgreSQL FTS                                                                   |
-| Events           | `NEXORA_EVENTS_TRANSPORT=inprocess`  | Outbox drain publishes in-process                                                |
-| OAuth            | unconfigured                         | Provider buttons are **hidden**; the endpoint returns `501 NOT_IMPLEMENTED`      |
+| Concern          | Local                               | Effect                                                                                                 |
+| ---------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Email            | `NEXORA_MAIL_PROVIDER=log`          | Default verification messages printed to the API console; Mailpit is available for explicit local SMTP |
+| SMS / OTP        | `NEXORA_SMS_PROVIDER=log`           | The code is printed to the API console                                                                 |
+| Push             | `NEXORA_PUSH_PROVIDER=noop`         | In-app notifications work; push is a no-op and the UI does not pretend otherwise                       |
+| Malware scanning | `NEXORA_MALWARE_SCANNER=noop`       | Uploads skip scanning locally. In production it **fails closed**                                       |
+| Object storage   | MinIO                               | Same S3 API path as production                                                                         |
+| Search           | `NEXORA_SEARCH_ENGINE=postgres`     | PostgreSQL FTS                                                                                         |
+| Events           | `NEXORA_EVENTS_TRANSPORT=inprocess` | Outbox drain publishes in-process                                                                      |
+| OAuth            | unconfigured                        | Provider buttons are **hidden**; the endpoint returns `501 NOT_IMPLEMENTED`                            |
 
 You never need production credentials to build, test or debug a feature. If you think you do, the
 abstraction is missing and that is the bug to fix.
@@ -222,7 +240,8 @@ abstraction is missing and that is the bug to fix.
 # Rebuild and install the shared kernel plus the API
 scripts/mvnq.sh -pl api -am install -DskipTests
 
-# Start a clean database. Flyway re-applies every migration on the next boot.
+# Start a clean database ONLY if you intend to discard the disposable local database.
+# Flyway re-applies migrations on the next boot.
 docker compose -f infrastructure/docker/docker-compose.yml rm -sf postgres
 docker volume rm nexora_postgres-data
 eval "$(scripts/dev-up.sh)"
@@ -235,20 +254,20 @@ scripts/verify-schema.sh          # schema invariants only, no API needed
 # the API. Flyway applies it at boot. Editing an applied migration changes its
 # checksum and Flyway will refuse to start - drop the volume and rebuild instead.
 
-# JUnit — needs no services, so this is the fastest useful signal
-pnpm backend:test                 # 317 tests across platform and api
+# JUnit — the default suite runs without service configuration; real-PG tests are opt-in
+pnpm backend:test
 
 # Regenerate the API types from the running API
 pnpm --filter @nexora/contracts sync && pnpm --filter @nexora/contracts build
 pnpm --filter @nexora/contracts check   # fails if the committed copy has drifted
 
-# Browser suites. Both need the API running and NEXORA_API_LOG pointing at its log.
+# Browser suites. Require the local API and its log; follow TESTING.md for fixture prerequisites.
 NEXORA_API_LOG=/tmp/nexora-api.log pnpm --filter @nexora/web test:e2e
 NEXORA_API_LOG=/tmp/nexora-api.log pnpm --filter @nexora/admin test:e2e
+NEXORA_API_LOG=/tmp/nexora-api.log pnpm --filter @nexora/creator-studio test:e2e
 
-# --- does not exist yet ------------------------------------------------
-# cd backend && mvn verify        # no Testcontainers integration layer
-# cd apps/mobile && flutter test  # apps/mobile is empty
+# Mobile (from repository root)
+(cd apps/mobile && flutter pub get && flutter gen-l10n && flutter analyze --fatal-infos && flutter test --concurrency=2)
 ```
 
 ## Troubleshooting
@@ -261,12 +280,12 @@ NEXORA_API_LOG=/tmp/nexora-api.log pnpm --filter @nexora/admin test:e2e
 | Flyway checksum mismatch                                           | An applied migration was edited                                                                                                    | Migrations are immutable once applied. `pnpm infra:reset`, or write a new migration                |
 | `INVALID_CURSOR` while clicking around                             | A cursor from another account or endpoint, or older than 1 hour                                                                    | Expected — cursors are bound to `{principal, endpoint}` (`adr/0006`)                               |
 | `404` on a post you can see in the database                        | The privacy gate denied it                                                                                                         | Expected. Check audience, block state and the viewer's relationship                                |
-| `429` on login after a few attempts                                | Rate limiter working                                                                                                               | Wait, or `docker compose exec redis redis-cli FLUSHDB` locally                                     |
+| `429` on login after a few attempts                                | Rate limiter working                                                                                                               | Wait for the local limit window to expire; never clear a shared cache                              |
 | Login fails while Redis is down                                    | Security-critical limiters **fail closed** by design (`adr/0003`)                                                                  | Start Redis. This is not a bug                                                                     |
 | Media stuck in `PROCESSING`                                        | Worker not running, or ffmpeg missing                                                                                              | Start `nexora-workers`; check `NEXORA_FFMPEG_PATH`                                                 |
 | MinIO `NoSuchBucket`                                               | The bucket step in `dev-up.sh` did not run or did not finish                                                                       | `pnpm infra:up` again; check `pnpm infra:logs` for the `mc mb` step                                |
 | Staff account gets `MFA_REQUIRED` on every route, even `/users/me` | Working as designed. A staff principal with no second factor in its session is refused everywhere except the routes that enrol one | Enrol TOTP for that account. Do not grant a staff role to an account you also use as a normal user |
-| Verification email never arrives                                   | It is in Mailpit, not your inbox                                                                                                   | http://localhost:8025                                                                              |
+| Verification email never arrives                                   | Default log provider writes it to the API log                                                                                      | Check `/tmp/nexora-api.log`; Mailpit UI is at http://localhost:8025 for local SMTP                 |
 | Testcontainers cannot start                                        | Docker not running, or no socket permission                                                                                        | Start Docker; on Colima set `DOCKER_HOST`                                                          |
 | Web shows a stale API type                                         | The committed OpenAPI document has drifted from the running API                                                                    | `pnpm --filter @nexora/contracts sync && pnpm --filter @nexora/contracts build`                    |
 | A suite fails with `HANDLE_TAKEN`                                  | Two `verify-all.sh` runs overlapped; fixture handles come from `date +%s`                                                          | Wait for the first to finish and re-run. Do not run two at once                                    |
@@ -276,7 +295,8 @@ NEXORA_API_LOG=/tmp/nexora-api.log pnpm --filter @nexora/admin test:e2e
 Most backend work needs only `api`:
 
 ```bash
-pnpm infra:up && pnpm backend:run
+pnpm infra:up
+bash scripts/run-api.sh 2>&1 | tee /tmp/nexora-api.log
 ```
 
 Add `nexora-workers` when touching media, feeds, notifications or retention; add `nexora-realtime`

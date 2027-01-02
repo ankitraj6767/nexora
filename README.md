@@ -24,13 +24,13 @@ measurements justify it — not before. Android, iOS, web, an admin/moderation c
 surface, on one backend.
 
 ```
-apps/mobile          Flutter 3.44 · Android + iOS
-apps/web             Next.js 15 · React 19 · Tailwind 4
+apps/mobile          Flutter 3.44.2 · Android + iOS
+apps/web             Next.js 15 · React 19 · Tailwind 3
 apps/admin           Next.js 15 · staff + moderation console
 apps/creator-studio  Next.js · creator and business console
 
 backend/platform     Shared kernel: ids, errors, security, cursors, rate limits, outbox, storage
-backend/api          Spring Boot 3.4 · Java 21 · /api/v1
+backend/api          Spring Boot 4.0.10 · Java 21 · /api/v1
 backend/realtime     WebSocket gateway
 backend/workers      Media pipeline, feed fan-out, notifications, outbox drain, retention
 
@@ -59,24 +59,35 @@ Things we **do not** claim, and will not until they are true:
 
 ## Quick start
 
-Requires Java 21, Node 22, pnpm 9, Flutter 3.44, Docker.
+Use Java 21, Maven 3.9+, Node 22, pnpm 9.15.4 and Docker Compose v2. Flutter 3.44.2 is needed
+only for the Android/iOS client.
+
+From the repository root:
 
 ```bash
-git clone <repo> nexora && cd nexora
-cp .env.example .env          # local-only placeholder values
-pnpm install
-pnpm infra:up                 # postgres, redis, minio, mailpit, otel, prometheus, grafana
-pnpm build:packages           # design tokens and the generated API types
-bash scripts/run-api.sh       # http://localhost:8080 — Flyway migrates at boot
-pnpm seed                     # development seed data; safe to re-run
-pnpm dev:web                  # http://localhost:3000
-pnpm dev:admin                # http://localhost:3100
-bash scripts/run-realtime.sh  # ws://localhost:8081/ws — optional
+cp .env.example .env          # local-only placeholder values, for the compose stack
+corepack enable
+corepack prepare pnpm@9.15.4 --activate
+pnpm install --frozen-lockfile
+pnpm infra:up                 # local dependencies
+pnpm build:packages           # design tokens and generated API types
+bash scripts/run-api.sh 2>&1 | tee /tmp/nexora-api.log
 ```
 
-There is no `pnpm bootstrap` step: Flyway applies migrations at boot, `pnpm seed` drives the HTTP API
-rather than the database, and the MinIO buckets are created by `pnpm infra:up`. See the [Flutter setup
-and verification notes](apps/mobile/README.md) for the Android and iOS client.
+Leave the API running in that terminal. After it is healthy, run these from the repository root
+in separate terminals (one per long-running app):
+
+```bash
+pnpm seed http://localhost:8080 /tmp/nexora-api.log  # optional local development data
+pnpm dev:web                                        # http://localhost:3000
+pnpm dev:admin                                      # http://localhost:3200
+pnpm --filter @nexora/creator-studio dev             # http://localhost:3300
+bash scripts/run-realtime.sh                         # ws://localhost:8081/ws — messaging/presence
+```
+
+There is no `pnpm bootstrap` step: Flyway applies migrations at boot, the seed command drives the HTTP API
+rather than the database for most seed operations, and the MinIO buckets are created by `pnpm infra:up`.
+For Android or iOS, follow the [Flutter setup and verification notes](apps/mobile/README.md).
 
 Full walkthrough, ports, seeded accounts and troubleshooting: [`LOCAL_SETUP.md`](LOCAL_SETUP.md).
 
@@ -104,8 +115,8 @@ Full set with the costs each one imposes: [`docs/product/PRD.md`](docs/product/P
 One Spring Boot codebase, [19 of 27 modules built](docs/IMPLEMENTATION_AUDIT.md) with
 [boundaries](docs/architecture/MODULE_BOUNDARIES.md) that say a module may import only another module's
 `api` package and that no foreign key or JPA relationship crosses a module. The foreign-key half is
-enforced — `scripts/verify-schema.sh` fails on any FK crossing a module prefix. The import half is a
-convention today: the ArchUnit suite that would check it is listed in `TESTING.md` and is not written.
+enforced — `scripts/verify-schema.sh` fails on any FK crossing a module prefix. The import boundaries also have an
+ArchUnit test suite (`ModuleBoundaryArchTest`).
 Deployed as three processes that
 share the code — `api`, `realtime`, `workers` — split by [workload
 shape](docs/architecture/adr/0009-three-deployables.md), not by domain. PostgreSQL 16 is the single
@@ -134,21 +145,38 @@ endpoint missing its declaration **fails application startup**.
 
 ## Commands
 
-```bash
-pnpm infra:up | infra:down | infra:reset | infra:logs   # local dependencies
-pnpm seed                                               # development seed data; safe to re-run
-pnpm verify                                             # every end-to-end suite, one summary
-pnpm verify:schema | verify:routes | routes
+Run the commands relevant to your task from the repository root:
 
-pnpm backend:run | backend:test | backend:build         # backend:test is 317 JUnit tests
-pnpm dev:web | dev:admin                                # :3000 and :3200
-pnpm build | build:packages | typecheck | lint | format | format:check
-pnpm test:e2e                                           # the apps/web browser suite
+```bash
+pnpm infra:up
+pnpm infra:logs
+pnpm infra:down
+bash scripts/run-api.sh 2>&1 | tee /tmp/nexora-api.log
+pnpm seed http://localhost:8080 /tmp/nexora-api.log
+pnpm verify http://localhost:8080 /tmp/nexora-api.log
+pnpm verify:schema
+pnpm verify:routes
+pnpm routes
+pnpm backend:test
+pnpm backend:build
+pnpm dev:web
+pnpm dev:admin
+pnpm --filter @nexora/creator-studio dev
+pnpm build
+pnpm --filter @nexora/creator-studio build
+pnpm typecheck
+pnpm lint
+pnpm format:check
+pnpm test:e2e
 ```
 
-Every command above exists and runs. There is no `pnpm bootstrap`, no `pnpm mobile:*` and no root
-`pnpm test`: Flyway migrates at boot, `apps/mobile` is empty, and the backend suite is
-`pnpm backend:test`. The full list is in [`TESTING.md`](TESTING.md).
+These are separate commands, not a single script. The seed and end-to-end suites are for local
+disposable development data only. Use `pnpm infra:reset` only when deliberately discarding the local
+dependency volumes. For host-run backend work, prefer `scripts/run-api.sh` over the bare
+`pnpm backend:run` Maven shortcut; the wrapper installs the shared kernel and uses the dedicated
+local database/cache ports. There is no root `pnpm mobile:*` or root `pnpm test`; the mobile app has its
+own [Flutter commands](apps/mobile/README.md). See [TESTING.md](TESTING.md) for scope and further
+verification instructions.
 
 ## Contributing
 
