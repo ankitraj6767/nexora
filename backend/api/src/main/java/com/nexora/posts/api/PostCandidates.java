@@ -27,6 +27,9 @@ public interface PostCandidates {
      */
     List<Candidate> communityPosts(Collection<UUID> communityIds, Instant before, int limit);
 
+    /** Same current communities and published candidates, after an exact timestamp+UUID tuple. */
+    List<Candidate> communityPostsKeyset(Collection<UUID> communityIds, Instant before, UUID beforeId, int limit);
+
     /**
      * Recent {@code PUBLIC} posts outside communities and pages, newest first, created in {@code [since, before)}.
      * Reposts are excluded.

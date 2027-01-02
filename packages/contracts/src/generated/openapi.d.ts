@@ -3364,6 +3364,22 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/api/v1/feed/communities/page": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["communityFeedPage"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/api/v1/feed/discover": {
         readonly parameters: {
             readonly query?: never;
@@ -7414,6 +7430,16 @@ export interface components {
             /** Format: uuid */
             readonly postId?: string;
         };
+        readonly CommunityFeedPage: {
+            /** Format: int32 */
+            readonly followedSharePercent?: number;
+            readonly items?: readonly components["schemas"]["PostView"][];
+            /** @enum {string} */
+            readonly kind?: "COMMUNITIES";
+            readonly nextCursor: string | null;
+            /** Format: int32 */
+            readonly rankingVersion?: number;
+        };
         readonly CommunityInviteView: {
             /** Format: uuid */
             readonly communityId?: string;
@@ -10855,6 +10881,7 @@ export type SchemaCollectionView = components['schemas']['CollectionView'];
 export type SchemaCommentControlsResponse = components['schemas']['CommentControlsResponse'];
 export type SchemaCommentView = components['schemas']['CommentView'];
 export type SchemaCommunityAnnouncementView = components['schemas']['CommunityAnnouncementView'];
+export type SchemaCommunityFeedPage = components['schemas']['CommunityFeedPage'];
 export type SchemaCommunityInviteView = components['schemas']['CommunityInviteView'];
 export type SchemaCommunityMemberView = components['schemas']['CommunityMemberView'];
 export type SchemaCommunityRemoval = components['schemas']['CommunityRemoval'];
@@ -16974,6 +17001,29 @@ export interface operations {
                 };
                 content: {
                     readonly "*/*": components["schemas"]["FeedResponse"];
+                };
+            };
+        };
+    };
+    readonly communityFeedPage: {
+        readonly parameters: {
+            readonly query?: {
+                readonly limit?: number;
+                readonly cursor?: string;
+            };
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["CommunityFeedPage"];
                 };
             };
         };

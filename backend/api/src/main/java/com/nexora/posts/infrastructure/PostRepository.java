@@ -665,6 +665,18 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
                                            @Param("before") Instant before,
                                            Limit limit);
 
+    /** Exact native chronological tuple for the additive Communities feed. */
+    @Query(value = """
+            SELECT * FROM posts_post
+             WHERE community_id IN (:communityIds)
+               AND deleted_at IS NULL AND state = 'PUBLISHED' AND archived_at IS NULL
+               AND (created_at, id) < (:before, :beforeId)
+             ORDER BY created_at DESC, id DESC
+             LIMIT :size
+            """, nativeQuery = true)
+    List<PostEntity> findCommunitiesKeysetBefore(@Param("communityIds") Collection<UUID> communityIds,
+            @Param("before") Instant before, @Param("beforeId") UUID beforeId, @Param("size") int size);
+
     /**
      * Recent public posts outside communities and pages, inside a window — candidates for discover.
      *

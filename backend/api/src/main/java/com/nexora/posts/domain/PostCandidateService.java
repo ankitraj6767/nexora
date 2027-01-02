@@ -98,6 +98,20 @@ public class PostCandidateService implements PostCandidates {
 
     @Override
     @Transactional(readOnly = true)
+    public List<Candidate> communityPostsKeyset(Collection<UUID> communityIds, Instant before, UUID beforeId,
+                                                int limit) {
+        if (communityIds == null || communityIds.isEmpty()) {
+            return List.of();
+        }
+        if (before == null || beforeId == null) {
+            throw new IllegalArgumentException("A community continuation requires the complete tuple.");
+        }
+        return posts.findCommunitiesKeysetBefore(communityIds, before, beforeId, bounded(limit))
+                .stream().map(PostCandidateService::candidateOf).toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public List<Candidate> discoverPosts(Instant before, Instant since, int limit) {
         if (before == null || since == null || !before.isAfter(since)) {
             return List.of();

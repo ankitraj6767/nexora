@@ -1614,6 +1614,40 @@
         },
         "type": "object"
       },
+      "CommunityFeedPage": {
+        "properties": {
+          "followedSharePercent": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PostView"
+            },
+            "type": "array"
+          },
+          "kind": {
+            "enum": [
+              "COMMUNITIES"
+            ],
+            "type": "string"
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rankingVersion": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "nextCursor"
+        ],
+        "type": "object"
+      },
       "CommunityInviteView": {
         "properties": {
           "communityId": {
@@ -20199,6 +20233,46 @@
         },
         "tags": [
           "feed-controller"
+        ]
+      }
+    },
+    "/api/v1/feed/communities/page": {
+      "get": {
+        "operationId": "communityFeedPage",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommunityFeedPage"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "community-feed-page-controller"
         ]
       }
     },

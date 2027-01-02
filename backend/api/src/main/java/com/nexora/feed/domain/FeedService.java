@@ -356,6 +356,73 @@ public class FeedService {
         return new Page(FeedKind.COMMUNITIES, hydrated, next, 0, 0);
     }
 
+    /** Additive chronological Communities continuation over the same current membership and candidate port. */
+    @Transactional(readOnly = true)
+    public ChronologicalSlice readCommunityPage(NexoraPrincipal viewer, ChronologicalBoundary after, int limit) {
+        UUID viewerId = viewer.userId();
+        int size = Math.min(Math.max(limit, 1), limits.pageSizeMax());
+        rateLimiter.consumeOrThrow(RateLimitPolicy.READ_BUDGET_POST_LISTS, RateLimiter.userKey(viewerId));
+        List<UUID> memberships = communities.membershipsOf(viewerId, MEMBERSHIP_LIMIT);
+        if (memberships.isEmpty()) {
+            return new ChronologicalSlice(List.of(), null, 0);
+        }
+        Set<UUID> hiddenPosts = new HashSet<>(negativeSignals.hiddenPostIds(viewerId));
+        Set<UUID> hiddenAuthors = new HashSet<>(negativeSignals.hiddenAuthorIds(viewerId));
+        List<PostView> visible = new ArrayList<>(size + 1);
+        Map<UUID, com.nexora.posts.api.PostCandidates.Candidate> visibleCandidates = new LinkedHashMap<>();
+        ChronologicalBoundary scan = after;
+        int scanned = 0;
+        while (scanned < CHRONOLOGICAL_SCAN_MAX) {
+            int take = Math.min(CHRONOLOGICAL_SCAN_BATCH, CHRONOLOGICAL_SCAN_MAX - scanned);
+            List<com.nexora.posts.api.PostCandidates.Candidate> fetched = scan == null
+                    ? postCandidates.communityPosts(memberships, null, take + 1)
+                    : postCandidates.communityPostsKeyset(memberships, scan.createdAt(), scan.postId(), take + 1);
+            boolean more = fetched.size() > take;
+            var window = more ? fetched.subList(0, take) : fetched;
+            var ordered = new LinkedHashMap<UUID, com.nexora.posts.api.PostCandidates.Candidate>();
+            for (var candidate : window) {
+                if (!hiddenPosts.contains(candidate.postId()) && !hiddenAuthors.contains(candidate.authorId())) {
+                    ordered.putIfAbsent(candidate.postId(), candidate);
+                }
+            }
+            // Communities has never applied the keyword mute filter on this surface. Preserve that policy
+            // and the existing full hydration gate; do not introduce a new exclusion or ranking.
+            Map<UUID, PostView> projected = new HashMap<>();
+            hydration.hydrate(viewer, List.copyOf(ordered.keySet()))
+                    .forEach(item -> projected.putIfAbsent(item.id(), item));
+            for (UUID id : ordered.keySet()) {
+                PostView item = projected.get(id);
+                if (item != null) {
+                    visible.add(item);
+                    visibleCandidates.put(id, ordered.get(id));
+                }
+            }
+            if (visible.size() > size) {
+                return communitySlice(visible.subList(0, size), visibleCandidates, true);
+            }
+            if (!more) {
+                return communitySlice(visible, visibleCandidates, false);
+            }
+            var last = window.getLast();
+            scan = new ChronologicalBoundary(last.createdAt(), last.postId());
+            scanned += window.size();
+        }
+        if (visible.isEmpty()) {
+            throw new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+        }
+        return communitySlice(visible, visibleCandidates, true);
+    }
+
+    private static ChronologicalSlice communitySlice(List<PostView> items,
+            Map<UUID, com.nexora.posts.api.PostCandidates.Candidate> candidates, boolean more) {
+        ChronologicalBoundary next = null;
+        if (more) {
+            var last = candidates.get(items.getLast().id());
+            next = new ChronologicalBoundary(last.createdAt(), last.postId());
+        }
+        return new ChronologicalSlice(List.copyOf(items), next, 0);
+    }
+
     // ------------------------------------------------------------------ DISCOVER
 
     /**

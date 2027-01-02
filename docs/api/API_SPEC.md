@@ -393,6 +393,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/admin/feed/experiments`                                        | `flags:read`                                                         |
 | GET    | `/api/v1/feed`                                                          | `feed:read:own`                                                      |
 | GET    | `/api/v1/feed/communities`                                              | `feed:read:own`                                                      |
+| GET    | `/api/v1/feed/communities/page`                                         | `feed:read:own`                                                      |
 | GET    | `/api/v1/feed/discover`                                                 | `feed:read:own`                                                      |
 | GET    | `/api/v1/feed/following`                                                | `feed:read:own`                                                      |
 | GET    | `/api/v1/feed/following/page`                                           | `feed:read:own`                                                      |
@@ -736,7 +737,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/users/me/preferences`                                          | `users:account:read:own`                                             |
 | PATCH  | `/api/v1/users/me/preferences`                                          | `users:profile:write:own`                                            |
 
-**509 routes.** Regenerate with `scripts/list-routes.sh`.
+**510 routes.** Regenerate with `scripts/list-routes.sh`.
 
 <!-- END GENERATED ROUTES -->
 
@@ -1284,6 +1285,26 @@ The bounded scan may return fewer items with a continuation. If the scan reaches
 no visible result and cannot establish exhaustion, it returns `503 DEPENDENCY_UNAVAILABLE`
 rather than a false empty terminal page. A null cursor denotes exhausted current timeline
 results, not a claim about every older post or an immutable snapshot. Do not infer exhaustion
+from item count, substitute a timestamp or silently mix legacy and signed positions.
+
+#### Signed community-feed continuation — `GET /feed/communities/page`
+
+This additive authenticated own-feed route provides strictly chronological continuation over the
+current bounded Communities timeline. The legacy `/feed/communities` timestamp request and
+response contract remains unchanged. First-page requests take `limit` (default 20 within the
+configured bound) and no cursor. The receipt is `CommunityFeedPage` with `kind: COMMUNITIES`,
+`items: PostView[]`, required `nextCursor: string|null`, `followedSharePercent: 0`, and
+`rankingVersion: 0` (unranked).
+
+The opaque signed cursor is bound to the current viewer and community-feed endpoint, using the
+full timestamp and post ID of the last returned post. Continue with the exact cursor and current
+route; malformed, expired or incompatible cursors receive `400 INVALID_CURSOR` and require a
+deliberate restart. Each read resolves current memberships using the same existing 500-membership
+bound and rechecks visibility through the existing feed gate, including existing negative signals.
+The bounded candidate scan may return fewer items with a continuation. If it reaches its bound
+with no visible result and cannot establish exhaustion, it returns `503 DEPENDENCY_UNAVAILABLE`
+rather than a false terminal page. A null cursor denotes exhausted current bounded timeline
+results, not all possible communities or an immutable historical snapshot. Do not infer exhaustion
 from item count, substitute a timestamp or silently mix legacy and signed positions.
 
 #### Recommended posts — `GET /feed/discover` and `GET /recommendations/posts?before=&limit=`
