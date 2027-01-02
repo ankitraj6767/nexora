@@ -3,11 +3,10 @@ package com.nexora.users.web;
 import com.nexora.identity.api.AccountDirectory;
 import com.nexora.identity.api.ContentLanguagePreferences;
 import com.nexora.identity.api.ContentLanguages;
-import com.nexora.platform.error.ErrorCode;
-import com.nexora.platform.error.NexoraException;
 import com.nexora.platform.security.CurrentPrincipal;
 import com.nexora.platform.security.Permission;
 import com.nexora.platform.security.RequiresPermission;
+import com.nexora.users.domain.AccountPreferencesService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Size;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -43,21 +42,18 @@ import java.util.UUID;
 @RequestMapping("/api/v1/users/me/preferences")
 public class AccountPreferencesController {
 
-    private final AccountDirectory accounts;
-    private final ContentLanguagePreferences reading;
+    private final AccountPreferencesService preferences;
 
-    public AccountPreferencesController(AccountDirectory accounts, ContentLanguagePreferences reading) {
-        this.accounts = accounts;
-        this.reading = reading;
+    public AccountPreferencesController(AccountPreferencesService preferences) {
+        this.preferences = preferences;
     }
 
     @GetMapping
     @RequiresPermission(Permission.USERS_ACCOUNT_READ_OWN)
     public PreferencesView read() {
         UUID userId = CurrentPrincipal.require().userId();
-        AccountDirectory.Account account = accounts.findById(userId)
-                .orElseThrow(() -> NexoraException.notFound(ErrorCode.USER_NOT_FOUND));
-        return PreferencesView.of(account, reading.of(userId));
+        var snapshot = preferences.read(userId);
+        return PreferencesView.of(snapshot.account(), snapshot.content());
     }
 
     /** Partial: an absent field is left alone. */
@@ -65,19 +61,9 @@ public class AccountPreferencesController {
     @RequiresPermission(Permission.USERS_PROFILE_WRITE_OWN)
     public PreferencesView update(@Valid @RequestBody UpdateRequest request) {
         UUID userId = CurrentPrincipal.require().userId();
-        // The language list is checked before anything is written, so a refused list never leaves a half-applied
-        // PATCH behind with the locale changed and the languages not.
-        List<String> languages = request.contentLanguages() == null
-                ? null
-                : ContentLanguages.normalise(request.contentLanguages());
-
-        AccountDirectory.Account account = request.locale() == null && request.timezone() == null
-                ? accounts.findById(userId).orElseThrow(() -> NexoraException.notFound(ErrorCode.USER_NOT_FOUND))
-                : accounts.updateLocalePreferences(userId, request.locale(), request.timezone());
-        ContentLanguagePreferences.Preferences content = languages == null && request.translateAutomatically() == null
-                ? reading.of(userId)
-                : reading.update(userId, languages, request.translateAutomatically());
-        return PreferencesView.of(account, content);
+        var snapshot = preferences.update(userId, request.locale(), request.timezone(),
+                request.contentLanguages(), request.translateAutomatically());
+        return PreferencesView.of(snapshot.account(), snapshot.content());
     }
 
     /**

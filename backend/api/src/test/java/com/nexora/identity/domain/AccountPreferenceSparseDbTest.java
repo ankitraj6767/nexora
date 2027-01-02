@@ -13,6 +13,7 @@ import com.nexora.platform.security.PrincipalLoader;
 import com.nexora.testing.PropertiesFixture;
 import com.nexora.testing.ThrowawayPostgres;
 import com.nexora.users.web.AccountPreferencesController;
+import com.nexora.users.domain.AccountPreferencesService;
 import org.hibernate.cfg.Configuration;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -191,7 +192,7 @@ class AccountPreferenceSparseDbTest {
         AccountPreferencesController.PreferencesView read(){
             return tx.execute(s->{
                 CurrentPrincipal.set(viewer);
-                try{return new AccountPreferencesController(directory,reading).read();}
+                try{return new AccountPreferencesController(new AccountPreferencesService(directory,reading)).read();}
                 finally{CurrentPrincipal.clear();}
             });
         }
