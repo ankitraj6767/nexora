@@ -162,9 +162,17 @@ export default async function ContentPage({
         </p>
       )}
 
-      <h2 className="mb-12 text-sm font-semibold uppercase tracking-wide text-text-muted">
-        Your posts
-      </h2>
+      <div className="mb-12 flex flex-wrap items-center justify-between gap-8">
+        <h2 className="text-sm font-semibold uppercase tracking-wide text-text-muted">
+          Your recent posts
+        </h2>
+        <Link href="/content/published" prefetch={false} className="nx-btn-secondary">
+          Browse published history
+        </Link>
+      </div>
+      <p className="mb-12 text-xs text-text-subtle">
+        Up to 30 recent published posts in this preview.
+      </p>
 
       {posts === null ? (
         publishedRead.status === 'denied' ? (

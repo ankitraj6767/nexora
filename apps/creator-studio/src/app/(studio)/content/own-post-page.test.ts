@@ -149,6 +149,8 @@ async function render(
 it('valid own native empty list renders genuine No posts yet; composer and archive preserved', async () => {
   const result = await render({ status: 'ready', rows: [] }, { status: 'ready', rows: [] });
   expect(result.html).toContain('No posts yet');
+  expect(result.html).toContain('href="/content/published"');
+  expect(result.html).toContain('Up to 30 recent published posts in this preview.');
   expect(result.html).toContain('Composer 300, schedule true');
   expect(result.html).toContain('Archived posts');
   expect(result.readOwnContent).toHaveBeenNthCalledWith(1, owner, false);
