@@ -85,6 +85,7 @@ const post = {
   shareCount: 1,
   privacyLabel: 'Native privacy label',
   mediaLabel: 'Media returned: 1 · Ready: 1',
+  canChangeAudience: false,
 };
 it('actual SSR exact sparse cursor continuation, UTC and explicit existing Insights/Page links only', async () => {
   const view = await render(
@@ -165,4 +166,13 @@ it('withheld publishing page remains unavailable; actual read-only poll has no v
   expect(view.html).toContain('Option vote counts are withheld');
   expect(view.html).not.toContain('<button');
   expect(view.links).not.toContainEqual({ href: '/pages/' + pageId, prefetch: false });
+});
+it('native explicit eligible own post offers dedicated non-prefetched audience editor', async () => {
+  const view = await render({
+    status: 'ready',
+    owner,
+    timeline: { nextCursor: null, items: [{ ...post, canChangeAudience: true }] },
+  });
+  expect(view.links).toContainEqual({ href: '/content/' + id + '/audience', prefetch: false });
+  expect(view.html).toContain('Change audience');
 });

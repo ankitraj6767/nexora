@@ -52,7 +52,7 @@ export default async function PublishedPostsPage({
           <p className="mb-16 text-sm text-text-muted">
             Up to {PUBLISHED_LIMIT} published posts visible to your current account, newest first.
             This includes eligible Page posts; scheduled, held and archived posts are not in this
-            list. Read-only history, dates in UTC.
+            list. Dates in UTC.
           </p>
           {result.timeline.items.length === 0 ? (
             <p className="nx-card p-16 text-sm text-text-muted">
@@ -104,6 +104,15 @@ export default async function PublishedPostsPage({
                   >
                     Post insights
                   </Link>
+                  {post.canChangeAudience ? (
+                    <Link
+                      href={`/content/${post.id}/audience`}
+                      prefetch={false}
+                      className="nx-focusable text-sm font-medium underline"
+                    >
+                      Change audience
+                    </Link>
+                  ) : null}
                 </article>
               ))}
             </div>

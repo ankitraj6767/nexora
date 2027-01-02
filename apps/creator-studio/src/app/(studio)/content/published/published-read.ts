@@ -6,6 +6,7 @@ import { readPollSummary, type PollRead } from '../poll-read';
 import { readPostPrivacyLabel } from '../post-privacy-read';
 import { readPlaceLabel } from '../place-read';
 import type { Audience } from '@/lib/types';
+import { checkedAudiencePost } from '../[postId]/audience/receipt';
 
 export const PUBLISHED_LIMIT = 20;
 const CURSOR = /^[A-Za-z0-9_-]{1,2048}$/;
@@ -54,6 +55,7 @@ export interface PublishedRow {
   reactionCount: number;
   commentCount: number;
   shareCount: number;
+  canChangeAudience: boolean;
 }
 export interface PublishedPage {
   items: PublishedRow[];
@@ -142,6 +144,7 @@ export function checkedPublishedPage(
       reactionCount: p.reactionCount,
       commentCount: p.commentCount,
       shareCount: p.shareCount,
+      canChangeAudience: checkedAudiencePost(p, p.id, owner) !== null,
     });
   }
   return { items, nextCursor: page.nextCursor };

@@ -196,3 +196,24 @@ it('exact INVALID_CURSOR vs transient and native denied, no legacy fallback or a
     );
   }
 });
+
+it('only explicit native true and exact personal current row offers audience change', () => {
+  expect(
+    checkedPublishedPage(
+      { ...envelope, items: [{ ...post, viewerCanChangeStandaloneAudience: true }] },
+      owner,
+    )?.items[0]?.canChangeAudience,
+  ).toBe(true);
+  for (const row of [
+    post,
+    { ...post, viewerCanChangeStandaloneAudience: false },
+    { ...post, viewerCanChangeStandaloneAudience: 'true' },
+    { ...post, viewerCanChangeStandaloneAudience: true, audience: 'CUSTOM' },
+    { ...pagePost, viewerCanChangeStandaloneAudience: true },
+    { ...post, viewerCanChangeStandaloneAudience: true, communityId: other },
+  ]) {
+    expect(
+      checkedPublishedPage({ ...envelope, items: [row] }, owner)?.items[0]?.canChangeAudience,
+    ).toBe(false);
+  }
+});
