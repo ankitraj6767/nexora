@@ -6,10 +6,12 @@ export const PAGE_FIELDS = [
   'description',
   'contactEmail',
   'contactPhone',
+  'contactAddress',
   'websiteUrl',
   'ctaType',
   'ctaUrl',
 ] as const;
+export const PAGE_ADDRESS_MAX = 300;
 export const CTA_TYPES = [
   'LEARN_MORE',
   'SHOP_NOW',
@@ -106,10 +108,18 @@ export function createdPage(raw: unknown, ownerId: string, input: CreateInput): 
 export function samePage(a: ManagedPage, b: ManagedPage): boolean {
   return a.id === b.id && a.ownerId === b.ownerId && a.slug === b.slug && a.role === b.role;
 }
+// Match Java String.trim() for free-text address, preserving non-ASCII spacing.
+function trimAddress(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value.charCodeAt(start) <= 32) start++;
+  while (end > start && value.charCodeAt(end - 1) <= 32) end--;
+  return value.slice(start, end);
+}
 export function pageChanges(base: ManagedPage, draft: PageFields): Partial<PageFields> {
   const changes: Partial<PageFields> = {};
   for (const field of PAGE_FIELDS) {
-    const value = draft[field].trim();
+    const value = field === 'contactAddress' ? trimAddress(draft[field]) : draft[field].trim();
     if (value !== base.values[field]) changes[field] = value;
   }
   // The native sparse PATCH applies a CTA only when ctaType is supplied. Send the pair

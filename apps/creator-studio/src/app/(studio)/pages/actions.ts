@@ -14,6 +14,7 @@ import {
   validCta,
   verificationReceipt,
   PAGE_FIELDS,
+  PAGE_ADDRESS_MAX,
   type CreateInput,
   type ManagedPage,
   type PageFields,
@@ -116,6 +117,11 @@ export async function updatePage(base: ManagedPage, draft: PageFields): Promise<
   if (!draft.name.trim() || !draft.category.trim())
     return { error: 'Name and category cannot be empty.' };
   const changes = pageChanges(base, draft);
+  if (changes.contactAddress !== undefined && changes.contactAddress.length > PAGE_ADDRESS_MAX)
+    return {
+      error: 'The contact address is too long. No edit was attempted.',
+      fieldErrors: { contactAddress: `Use at most ${PAGE_ADDRESS_MAX} characters.` },
+    };
   const ctaAffected =
     changes.ctaType !== undefined ||
     changes.ctaUrl !== undefined ||

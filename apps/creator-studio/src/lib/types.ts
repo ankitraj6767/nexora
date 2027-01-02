@@ -264,6 +264,7 @@ export interface PageView {
   coverMediaId?: string;
   contactEmail?: string;
   contactPhone?: string;
+  contactAddress?: string;
   websiteUrl?: string;
   ctaType?: string;
   ctaUrl?: string;

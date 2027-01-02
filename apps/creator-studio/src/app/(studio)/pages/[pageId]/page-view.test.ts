@@ -96,6 +96,7 @@ const page = {
       description: '',
       contactEmail: '',
       contactPhone: '',
+      contactAddress: '',
       websiteUrl: '',
       ctaType: '',
       ctaUrl: '',

@@ -220,3 +220,31 @@ it('selects a native action, retains its link for review, and clears link for co
     contactPhone: '+1234567890',
   });
 });
+
+it('business contact address is editable, preserves typed draft across uncertain save and uses explicit blank to clear', async () => {
+  const page = { ...base, values: { ...base.values, contactAddress: 'Old address' } };
+  const view = fixture('./[pageId]/EditPageForm.tsx', 'EditPageForm', { page });
+  expect(view.render().value('contactAddress')).toBe('Old address');
+  view.render().set('contactAddress', 'New address\nSecond line');
+  edit.mockResolvedValue({ check: true, error: 'Unknown' });
+  view.render().submit();
+  await settle();
+  expect(edit).toHaveBeenCalledExactlyOnceWith(page, {
+    ...page.values,
+    contactAddress: 'New address\nSecond line',
+  });
+  read.mockResolvedValue({
+    saved: { ...page, values: { ...page.values, contactAddress: 'Concurrent address' } },
+  });
+  view.render().click('Check page details');
+  await settle();
+  expect(view.render().value('contactAddress')).toBe('New address\nSecond line');
+  expect(view.render().error).toContain('retained');
+  view.render().set('contactAddress', '');
+  const current = { ...page, values: { ...page.values, contactAddress: 'Concurrent address' } };
+  edit.mockResolvedValue({ saved: { ...page, values: { ...page.values, contactAddress: '' } } });
+  view.render().submit();
+  await settle();
+  expect(edit).toHaveBeenLastCalledWith(current, { ...current.values, contactAddress: '' });
+  expect(view.render().status).toBe('Page details saved.');
+});

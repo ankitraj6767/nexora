@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { updatePage, readManagedPage, type PageFormState } from '../actions';
 import {
   pageChanges,
+  PAGE_ADDRESS_MAX,
   CTA_TYPES,
   needsCtaUrl,
   matchesPageEdit,
@@ -18,6 +19,7 @@ const FIELDS: { name: PageField; label: string; type?: string; multiline?: boole
   { name: 'description', label: 'Description', multiline: true },
   { name: 'contactEmail', label: 'Contact email', type: 'email' },
   { name: 'contactPhone', label: 'Contact phone', type: 'tel' },
+  { name: 'contactAddress', label: 'Business contact address', multiline: true },
   { name: 'websiteUrl', label: 'Website', type: 'url' },
 ];
 export function EditPageForm({ page }: { page: ManagedPage }) {
@@ -125,6 +127,12 @@ export function EditPageForm({ page }: { page: ManagedPage }) {
             ) : (
               <input type={field.type ?? 'text'} {...input} />
             )}
+            {field.name === 'contactAddress' ? (
+              <p className="text-xs text-text-muted">
+                Optional. This contact address may be visible on your published page. Use at most{' '}
+                {PAGE_ADDRESS_MAX} characters; leave blank to remove it.
+              </p>
+            ) : null}
             {state.fieldErrors?.[field.name] && (
               <p className="text-xs text-danger">{state.fieldErrors[field.name]}</p>
             )}

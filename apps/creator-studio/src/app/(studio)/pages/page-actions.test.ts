@@ -239,3 +239,81 @@ it('does not confirm activation if native receipt reports a different contact, o
   );
   expect(api).toHaveBeenCalledTimes(4);
 });
+
+it('saves only the exact native contact address, retaining multiline and non-ASCII spacing; clear sends empty', async () => {
+  const existing = { ...raw, contactAddress: 'Original address' };
+  const page = managedPage(existing)!;
+  const contactAddress = '\u00a0Unit 2\nSynthetic plaza\u00a0';
+  const revised = { ...existing, contactAddress };
+  vi.mocked(api).mockResolvedValueOnce(existing).mockResolvedValueOnce(revised);
+  expect(
+    (await updatePage(page, { ...page.values, contactAddress: '  ' + contactAddress + '  ' })).saved
+      ?.values.contactAddress,
+  ).toBe(contactAddress);
+  expect(api).toHaveBeenNthCalledWith(2, `/api/v1/pages/${id}`, {
+    method: 'PATCH',
+    body: { contactAddress },
+    expectedStatus: 200,
+  });
+  vi.mocked(api)
+    .mockResolvedValueOnce(revised)
+    .mockResolvedValueOnce({ ...existing, contactAddress: null });
+  const current = managedPage(revised)!;
+  expect(
+    (await updatePage(current, { ...current.values, contactAddress: ' \t\n ' })).saved?.values
+      .contactAddress,
+  ).toBe('');
+  expect(api).toHaveBeenNthCalledWith(4, `/api/v1/pages/${id}`, {
+    method: 'PATCH',
+    body: { contactAddress: '' },
+    expectedStatus: 200,
+  });
+});
+it('validates changed address at native 300 UTF-16 boundary without truncating or reading on overflow', async () => {
+  const max = '😀'.repeat(150);
+  expect(
+    (await updatePage(base, { ...base.values, contactAddress: max + 'x' })).fieldErrors
+      ?.contactAddress,
+  ).toContain('300');
+  expect(api).not.toHaveBeenCalled();
+  vi.mocked(api)
+    .mockResolvedValueOnce(raw)
+    .mockResolvedValueOnce({ ...raw, contactAddress: max });
+  expect(
+    (await updatePage(base, { ...base.values, contactAddress: max })).saved?.values.contactAddress,
+  ).toBe(max);
+  expect(api).toHaveBeenNthCalledWith(2, `/api/v1/pages/${id}`, {
+    method: 'PATCH',
+    body: { contactAddress: max },
+    expectedStatus: 200,
+  });
+});
+it('stale changed address blocks write; unrelated name edit preserves fresh address and legacy absence', async () => {
+  expect(base.values.contactAddress).toBe('');
+  expect(managedPage({ ...raw, contactAddress: 42 })).toBeNull();
+  const fresh = { ...raw, contactAddress: 'Concurrent address' };
+  vi.mocked(api).mockResolvedValueOnce(fresh);
+  expect((await updatePage(base, { ...base.values, contactAddress: 'New location' })).check).toBe(
+    true,
+  );
+  expect(api).toHaveBeenCalledOnce();
+  vi.mocked(api)
+    .mockResolvedValueOnce(fresh)
+    .mockResolvedValueOnce({ ...fresh, name: 'Revised' });
+  const saved = (await updatePage(base, { ...base.values, name: 'Revised' })).saved;
+  expect(saved?.values.contactAddress).toBe(fresh.contactAddress);
+  expect(api).toHaveBeenNthCalledWith(3, `/api/v1/pages/${id}`, {
+    method: 'PATCH',
+    body: { name: 'Revised' },
+    expectedStatus: 200,
+  });
+});
+it('wrong persisted address receipt is unconfirmed, not successful and no retry', async () => {
+  vi.mocked(api)
+    .mockResolvedValueOnce(raw)
+    .mockResolvedValueOnce({ ...raw, contactAddress: 'Different' });
+  const result = await updatePage(base, { ...base.values, contactAddress: 'New location' });
+  expect(result.check).toBe(true);
+  expect(result.saved).toBeUndefined();
+  expect(api).toHaveBeenCalledTimes(2);
+});
