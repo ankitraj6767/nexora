@@ -52,7 +52,10 @@ class _NexoraAppState extends State<NexoraApp> {
     // returns to wherever the person was.
     widget.services.push.onOpen = (route) {
       // The push payload carries only the route, so the category is not known here.
-      widget.services.analytics.record('notification_opened', properties: {'channel': 'push'});
+      widget.services.analytics.record(
+        'notification_opened',
+        properties: {'channel': 'push'},
+      );
       if (mounted) _router.push(route);
     };
 
@@ -93,10 +96,13 @@ class _NexoraAppState extends State<NexoraApp> {
     // Before the session, like the outbox: the persisted queue and the last consent reading must be in place
     // when the session announces itself. `app_opened` is strictly necessary and needs no session.
     await widget.services.analytics.load();
-    widget.services.analytics.record('app_opened', properties: {
-      'coldStart': true,
-      'startupMs': _startup.elapsedMilliseconds,
-    });
+    widget.services.analytics.record(
+      'app_opened',
+      properties: {
+        'coldStart': true,
+        'startupMs': _startup.elapsedMilliseconds,
+      },
+    );
     await widget.services.session.bootstrap();
     // Configuration is fetched after the session because most of it describes limits for a signed-in
     // actor, and it must never block reaching the sign-in screen.
@@ -115,8 +121,16 @@ class _NexoraAppState extends State<NexoraApp> {
           return MaterialApp.router(
             title: Brand.name,
             debugShowCheckedModeBanner: false,
-            theme: nexoraLightTheme,
-            darkTheme: nexoraDarkTheme,
+            theme: settings.increasedContrast
+                ? nexoraHighContrastLightTheme
+                : nexoraLightTheme,
+            darkTheme: settings.increasedContrast
+                ? nexoraHighContrastDarkTheme
+                : nexoraDarkTheme,
+            // The platform can always request the increased-contrast
+            // variant, even when the device-local app toggle is unset.
+            highContrastTheme: nexoraHighContrastLightTheme,
+            highContrastDarkTheme: nexoraHighContrastDarkTheme,
             themeMode: settings.themeMode,
             locale: settings.locale,
             localizationsDelegates: const [
@@ -144,7 +158,9 @@ class _NexoraAppState extends State<NexoraApp> {
                 ),
                 // Above the navigator, so every route — the shell's tabs and everything pushed over them —
                 // gets the one connection notice, exactly once.
-                child: ConnectionBannerHost(child: child ?? const SizedBox.shrink()),
+                child: ConnectionBannerHost(
+                  child: child ?? const SizedBox.shrink(),
+                ),
               );
             },
           );

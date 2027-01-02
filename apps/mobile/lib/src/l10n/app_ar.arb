@@ -2595,5 +2595,10 @@
   "messageRequestsBulkConfirmTitle": "هل تريد رفض الطلبات المحددة؟",
   "messageRequestsBulkConfirmBody": "الطلبات المحددة: {count}. لن ترى الطلبات المرفوضة مجددًا ولن يُبلّغ مرسلوها. لا يمكن التراجع عن ذلك. تُرفض الطلبات واحدًا تلو الآخر، ونتوقف إذا تعذر تأكيد نتيجة.",
   "messageRequestsBulkResult": "تم تأكيد الرفض: {confirmed}. غير مؤكد: {unknown}. لم تتم محاولة الرفض: {unsent}.",
-  "messageRequestsBulkReviewRow": "تمت محاولة الرفض. حدّث القائمة للمراجعة؛ لن يُرسل هذا الإجراء مرة أخرى هنا."
+  "messageRequestsBulkReviewRow": "تمت محاولة الرفض. حدّث القائمة للمراجعة؛ لن يُرسل هذا الإجراء مرة أخرى هنا.",
+  "settingsContrast": "التباين",
+  "settingsIncreasedContrast": "زيادة التباين",
+  "settingsIncreasedContrastBody": "اجعل النص والحدود ومؤشرات التركيز أسهل تمييزًا. نحترم دائمًا إعدادات تسهيلات الاستخدام في جهازك.",
+  "accessibilityScreenOsIncreasedContrast": "يطلب جهازك بالفعل تباينًا أعلى، لذا يظل مفعّلًا حتى عند إيقاف هذا المفتاح.",
+  "settingsIncreasedContrastSaveFailed": "تعذر حفظ تفضيل الجهاز هذا. حاول مرة أخرى."
 }

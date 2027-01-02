@@ -11,7 +11,8 @@ class NexoraTheme extends ThemeExtension<NexoraTheme> {
   final NexoraColors colors;
 
   @override
-  NexoraTheme copyWith({NexoraColors? colors}) => NexoraTheme(colors ?? this.colors);
+  NexoraTheme copyWith({NexoraColors? colors}) =>
+      NexoraTheme(colors ?? this.colors);
 
   @override
   NexoraTheme lerp(ThemeExtension<NexoraTheme>? other, double t) {
@@ -30,7 +31,11 @@ extension NexoraColorsAccess on BuildContext {
 
 /// Builds a [ThemeData] from one [NexoraColors] set. Kept small: the palette does the work, and the
 /// component themes only bind the tokens to Material's slots so a stock widget lands on-brand.
-ThemeData buildTheme(NexoraColors c, Brightness brightness) {
+ThemeData buildTheme(
+  NexoraColors c,
+  Brightness brightness, {
+  bool increasedContrast = false,
+}) {
   final base = ThemeData(brightness: brightness, useMaterial3: true);
 
   final scheme = ColorScheme(
@@ -43,6 +48,9 @@ ThemeData buildTheme(NexoraColors c, Brightness brightness) {
     onError: c.textOnAccent,
     surface: c.surface,
     onSurface: c.text,
+    onSurfaceVariant: increasedContrast ? c.text : null,
+    outline: increasedContrast ? c.border : null,
+    outlineVariant: increasedContrast ? c.borderStrong : null,
   );
 
   return base.copyWith(
@@ -83,7 +91,10 @@ ThemeData buildTheme(NexoraColors c, Brightness brightness) {
       filled: true,
       fillColor: c.surface,
       hintStyle: TextStyle(color: c.textSubtle),
-      contentPadding: const EdgeInsets.symmetric(horizontal: Space.x12, vertical: Space.x12),
+      contentPadding: const EdgeInsets.symmetric(
+        horizontal: Space.x12,
+        vertical: Space.x12,
+      ),
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(Radii.md),
         borderSide: BorderSide(color: c.border),
@@ -94,7 +105,9 @@ ThemeData buildTheme(NexoraColors c, Brightness brightness) {
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(Radii.md),
-        borderSide: BorderSide(color: c.borderStrong, width: 1.5),
+        borderSide: increasedContrast
+            ? BorderSide(color: c.focusRing, width: 3)
+            : BorderSide(color: c.borderStrong, width: 1.5),
       ),
       errorBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(Radii.md),
@@ -106,7 +119,9 @@ ThemeData buildTheme(NexoraColors c, Brightness brightness) {
         backgroundColor: c.accent,
         foregroundColor: c.textOnAccent,
         minimumSize: const Size.fromHeight(kTapTarget),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(Radii.md)),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(Radii.md),
+        ),
         textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
       ),
     ),
@@ -115,7 +130,9 @@ ThemeData buildTheme(NexoraColors c, Brightness brightness) {
         foregroundColor: c.text,
         side: BorderSide(color: c.border),
         minimumSize: const Size.fromHeight(kTapTarget),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(Radii.md)),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(Radii.md),
+        ),
         textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
       ),
     ),
@@ -132,5 +149,17 @@ ThemeData buildTheme(NexoraColors c, Brightness brightness) {
   );
 }
 
-ThemeData get nexoraLightTheme => buildTheme(NexoraColors.light, Brightness.light);
+ThemeData get nexoraLightTheme =>
+    buildTheme(NexoraColors.light, Brightness.light);
 ThemeData get nexoraDarkTheme => buildTheme(NexoraColors.dark, Brightness.dark);
+
+ThemeData get nexoraHighContrastLightTheme => buildTheme(
+  NexoraColors.light.withIncreasedContrast(),
+  Brightness.light,
+  increasedContrast: true,
+);
+ThemeData get nexoraHighContrastDarkTheme => buildTheme(
+  NexoraColors.dark.withIncreasedContrast(),
+  Brightness.dark,
+  increasedContrast: true,
+);

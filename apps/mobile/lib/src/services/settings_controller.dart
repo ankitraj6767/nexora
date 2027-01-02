@@ -9,10 +9,10 @@ import '../core/local_store.dart';
 ///  - [always]: on every connection, for a capped wifi plan or a phone on somebody else's hotspot.
 enum DataSaverMode { off, cellular, always }
 
-/// Device-local presentation preferences: appearance, language, motion, text size and data saver.
+/// Device-local presentation preferences: appearance, language, motion, contrast, text size and data saver.
 ///
 /// Deliberately **not** server state. Brief §26 puts privacy settings on the server because they are
-/// enforcement decisions and a client cannot be trusted with them; these four are the opposite — they
+/// enforcement decisions and a client cannot be trusted with them; these preferences are the opposite — they
 /// describe this screen and this person's eyesight, they have no security meaning, and round-tripping
 /// them through the API would make the app's own theme depend on connectivity. So they live in
 /// [LocalStore] and survive sign-out.
@@ -28,6 +28,9 @@ class SettingsController extends ChangeNotifier {
   ThemeMode _themeMode = ThemeMode.system;
   Locale? _locale;
   bool _reduceMotion = false;
+  bool _increasedContrast = false;
+  bool _savingContrast = false;
+  bool _disposed = false;
   double _textScale = 1.0;
   DataSaverMode _dataSaver = DataSaverMode.cellular;
   bool _loaded = false;
@@ -41,6 +44,11 @@ class SettingsController extends ChangeNotifier {
   /// accessibility flag rather than instead of it — a user who set it at the OS level should not have
   /// to set it again here, so [prefersReducedMotion] takes the union of the two.
   bool get reduceMotion => _reduceMotion;
+
+  /// True opts in to greater contrast even when the platform has not.
+  /// False still respects the platform through MaterialApp's high-contrast themes.
+  bool get increasedContrast => _increasedContrast;
+  bool get savingContrast => _savingContrast;
 
   /// A multiplier applied on top of the platform text scale, clamped to a range that keeps layouts
   /// intact. Not a replacement for the system setting: it composes with it.
@@ -62,6 +70,7 @@ class SettingsController extends ChangeNotifier {
     final mode = await _store.readThemeMode();
     final tag = await _store.readLocale();
     final motion = await _store.readReduceMotion();
+    final contrast = await _store.readIncreasedContrast();
     final scale = await _store.readTextScale();
     final saver = await _store.readDataSaver();
 
@@ -72,6 +81,7 @@ class SettingsController extends ChangeNotifier {
     };
     _locale = tag == null || tag.isEmpty ? null : _parseTag(tag);
     _reduceMotion = motion ?? false;
+    _increasedContrast = contrast ?? false;
     _textScale = _clampScale(scale ?? 1.0);
     _dataSaver = DataSaverMode.values.firstWhere(
       (mode) => mode.name == saver,
@@ -105,6 +115,31 @@ class SettingsController extends ChangeNotifier {
     _reduceMotion = value;
     notifyListeners();
     await _store.writeReduceMotion(value);
+  }
+
+  /// Apply the preference only after its local write succeeds. While a
+  /// write is pending, disable further toggles instead of racing writes.
+  Future<bool> setIncreasedContrast(bool value) async {
+    if (_disposed || _savingContrast) return false;
+    if (_increasedContrast == value) return true;
+    _savingContrast = true;
+    notifyListeners();
+    try {
+      await _store.writeIncreasedContrast(value);
+      _increasedContrast = value;
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      _savingContrast = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
   }
 
   Future<void> setTextScale(double value) async {

@@ -198,6 +198,51 @@ class AccessibilityScreenBody extends StatelessWidget {
                 ),
             ],
           ),
+          SettingsSection(
+            title: l10n.settingsContrast,
+            children: [
+              Material(
+                type: MaterialType.transparency,
+                child: SwitchListTile(
+                  key: const Key('accessibility-increased-contrast'),
+                  value: settings.increasedContrast,
+                  onChanged: settings.savingContrast
+                      ? null
+                      : (value) async {
+                          final saved = await settings.setIncreasedContrast(
+                            value,
+                          );
+                          if (!saved && context.mounted) {
+                            showMessage(
+                              context,
+                              l10n.settingsIncreasedContrastSaveFailed,
+                              isError: true,
+                            );
+                          }
+                        },
+                  title: Text(l10n.settingsIncreasedContrast),
+                  subtitle: Text(l10n.settingsIncreasedContrastBody),
+                ),
+              ),
+              if (MediaQuery.maybeOf(context)?.highContrast == true)
+                Padding(
+                  padding: const EdgeInsetsDirectional.fromSTEB(
+                    Space.x16,
+                    0,
+                    Space.x16,
+                    Space.x12,
+                  ),
+                  child: Text(
+                    l10n.accessibilityScreenOsIncreasedContrast,
+                    style: TextStyle(
+                      color: context.colors.textSubtle,
+                      fontSize: 12,
+                      height: 1.4,
+                    ),
+                  ),
+                ),
+            ],
+          ),
           const SizedBox(height: Space.x32),
         ],
       ),

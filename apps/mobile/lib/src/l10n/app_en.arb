@@ -4702,5 +4702,10 @@
   "@messageRequestsBulkConfirmBody": {"placeholders": {"count": {"type": "int"}}},
   "messageRequestsBulkResult": "Confirmed declined: {confirmed}. Unconfirmed: {unknown}. Declines not attempted: {unsent}.",
   "@messageRequestsBulkResult": {"placeholders": {"confirmed": {"type": "int"}, "unknown": {"type": "int"}, "unsent": {"type": "int"}}},
-  "messageRequestsBulkReviewRow": "Decline attempted. Refresh the list to review; this action won’t be sent again here."
+  "messageRequestsBulkReviewRow": "Decline attempted. Refresh the list to review; this action won’t be sent again here.",
+  "settingsContrast": "Contrast",
+  "settingsIncreasedContrast": "Increase contrast",
+  "settingsIncreasedContrastBody": "Make text, borders and focus indicators easier to distinguish. Your device’s accessibility setting is always respected.",
+  "accessibilityScreenOsIncreasedContrast": "Your device already requests increased contrast, so it remains on even with this switch off.",
+  "settingsIncreasedContrastSaveFailed": "Could not save this device preference. Try again."
 }

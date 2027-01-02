@@ -123,6 +123,37 @@ class NexoraColors {
     overlay: Color(0xB3000000),
   );
 
+  /// Increased contrast follows the selected light/dark palette rather
+  /// than introducing another hue system. Muted copy uses full text, and
+  /// boundary/focus colours use the existing readable muted foreground.
+  /// The normal semantic palette is unchanged.
+  NexoraColors withIncreasedContrast() => NexoraColors(
+    background: background,
+    surface: surface,
+    surfaceRaised: surfaceRaised,
+    surfaceHover: surfaceHover,
+    surfaceSunken: surfaceSunken,
+    border: textMuted,
+    borderStrong: textMuted,
+    text: text,
+    textMuted: text,
+    textSubtle: text,
+    textOnAccent: textOnAccent,
+    accent: accent,
+    accentHover: accentHover,
+    accentSubtle: accentSubtle,
+    accentText: accentText,
+    success: success,
+    successSubtle: successSubtle,
+    warning: warning,
+    warningSubtle: warningSubtle,
+    danger: danger,
+    dangerHover: dangerHover,
+    dangerSubtle: dangerSubtle,
+    focusRing: textMuted,
+    overlay: overlay,
+  );
+
   /// Reaction colours keyed by the type names the API serves from `reactions_type`. Incomplete by
   /// design — a client falls back to [accent] for an unrecognised type rather than failing to render.
   static const Map<String, Color> reaction = {

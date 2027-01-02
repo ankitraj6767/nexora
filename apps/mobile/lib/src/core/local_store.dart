@@ -33,6 +33,7 @@ class LocalStore {
   static const _themeModeKey = 'nx_theme_mode';
   static const _localeKey = 'nx_locale';
   static const _reduceMotionKey = 'nx_reduce_motion';
+  static const _increasedContrastKey = 'nx_increased_contrast';
   static const _textScaleKey = 'nx_text_scale';
   static const _feedPrefix = 'nx_cached_feed_';
   static const _queueKey = 'nx_mutation_queue';
@@ -106,6 +107,19 @@ class LocalStore {
 
   Future<void> writeReduceMotion(bool value) =>
       _storage.write(key: _reduceMotionKey, value: value ? 'true' : 'false');
+
+  /// Device-only presentation preference; false/null follows the platform.
+  Future<bool?> readIncreasedContrast() async =>
+      switch (await _read(_increasedContrastKey)) {
+        'true' => true,
+        'false' => false,
+        _ => null,
+      };
+
+  Future<void> writeIncreasedContrast(bool value) => _storage.write(
+    key: _increasedContrastKey,
+    value: value ? 'true' : 'false',
+  );
 
   Future<double?> readTextScale() async {
     final raw = await _read(_textScaleKey);
