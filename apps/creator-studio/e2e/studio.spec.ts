@@ -40,6 +40,7 @@ test.describe('sign-in', () => {
       'Library',
       'Pages',
       'Communities',
+      'Events',
       'Audience',
       'Profile',
       'Monetization',
@@ -286,6 +287,7 @@ test.describe('sections', () => {
     for (const [path, heading] of [
       ['/pages', /Pages/],
       ['/communities', /Communities/],
+      ['/events', /Hosted events/],
       ['/audience', /Audience/],
       ['/content/scheduled', /Scheduled/],
     ] as const) {

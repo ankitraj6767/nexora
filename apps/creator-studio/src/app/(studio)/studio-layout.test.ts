@@ -90,6 +90,8 @@ it('exact native200 current self includes existing navigation/child and own hand
   expect(html).toContain('Synthetic child content');
   expect(html).toContain('Sign out');
   expect(html).toContain('Monetization');
+  expect(html).toContain('href="/events"');
+  expect(html).toContain('Events');
   expect(f.redirect).not.toHaveBeenCalled();
 });
 it.each([

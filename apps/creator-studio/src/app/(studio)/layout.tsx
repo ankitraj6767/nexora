@@ -41,6 +41,7 @@ const NAVIGATION: NavItem[] = [
   { href: '/library', label: 'Library' },
   { href: '/pages', label: 'Pages' },
   { href: '/communities', label: 'Communities' },
+  { href: '/events', label: 'Events' },
   { href: '/audience', label: 'Audience' },
   { href: '/profile', label: 'Profile' },
   { href: '/monetization', label: 'Monetization' },
@@ -112,6 +113,7 @@ export default async function StudioLayout({ children }: { children: React.React
               <Link
                 key={item.href}
                 href={item.href}
+                prefetch={item.href === '/events' ? false : undefined}
                 className="nx-focusable flex min-h-tap items-center rounded-md px-12 text-sm font-medium text-text transition-colors duration-fast hover:bg-surface-hover"
               >
                 {item.label}
@@ -135,6 +137,7 @@ export default async function StudioLayout({ children }: { children: React.React
           <Link
             key={item.href}
             href={item.href}
+            prefetch={item.href === '/events' ? false : undefined}
             className="nx-focusable flex min-h-tap shrink-0 items-center rounded-md px-12 text-xs font-medium text-text-muted"
           >
             {item.label}
