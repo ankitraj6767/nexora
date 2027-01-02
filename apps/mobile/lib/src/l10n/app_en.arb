@@ -4678,5 +4678,8 @@
   "postMessageShareRecent": "Recent conversations",
   "postMessageShareEmpty": "No available conversations in these recent results.",
   "postMessageShareUnavailable": "Conversation unavailable. Reload the list before sending.",
-  "postMessageShareSent": "Post link sent."
+  "postMessageShareSent": "Post link sent.",
+  "peopleFollowOptions": "Follow options",
+  "peopleFollowNotFollowing": "Not following",
+  "peopleFollowUnconfirmed": "Follow status unconfirmed. Refresh before taking another action."
 }

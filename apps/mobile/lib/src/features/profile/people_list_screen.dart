@@ -54,7 +54,7 @@ class _PeopleListScreenState extends State<PeopleListScreen> {
   late final Services _services;
   StreamSubscription<void>? _epochChanges;
   _PeopleScope? _scope;
-  int _generation = 0, _listRead = 0;
+  int _generation = 0, _listRead = 0, _acceptedListRead = -1;
   String? _userId;
   Object? _denied;
   final _seen = <String>{};
@@ -90,6 +90,7 @@ class _PeopleListScreenState extends State<PeopleListScreen> {
   void _resetList() {
     _userId = null;
     _listRead++;
+    _acceptedListRead = -1;
     _seen.clear();
     _listKey = GlobalKey();
   }
@@ -171,7 +172,10 @@ class _PeopleListScreenState extends State<PeopleListScreen> {
         ids,
       );
       if (!current()) throw const FormatException('Graph scope retired');
-      if (cursor == null) _seen.clear();
+      if (cursor == null) {
+        _seen.clear();
+        _acceptedListRead = read;
+      }
       _seen.addAll(ids);
       final people = [
         for (final row in rows)
@@ -190,6 +194,27 @@ class _PeopleListScreenState extends State<PeopleListScreen> {
       rethrow;
     }
   }
+
+  bool _matchesLoadedFilter(UserSummary person) {
+    final query = _loadedSearch.text.trim().toLowerCase();
+    return query.isEmpty ||
+        (person.displayName?.toLowerCase().contains(query) ?? false) ||
+        (person.handle != null &&
+            '@${person.handle}'.toLowerCase().contains(query));
+  }
+
+  bool _rowCurrent(
+    _PeopleScope scope,
+    int generation,
+    int read,
+    UserSummary person,
+  ) =>
+      _current(scope, generation) &&
+      read == _listRead &&
+      read == _acceptedListRead &&
+      _matchesLoadedFilter(person) &&
+      (_listKey.currentState?.items.any((item) => identical(item, person)) ??
+          false);
 
   @override
   Widget build(BuildContext context) {
@@ -242,13 +267,7 @@ class _PeopleListScreenState extends State<PeopleListScreen> {
                   ),
                 ),
               ),
-              loadedFilter: query.isEmpty
-                  ? null
-                  : (person) =>
-                        (person.displayName?.toLowerCase().contains(query) ??
-                            false) ||
-                        (person.handle != null &&
-                            '@${person.handle}'.toLowerCase().contains(query)),
+              loadedFilter: query.isEmpty ? null : _matchesLoadedFilter,
               loadedFilterEmptyMessage: l10n.peopleListNoLoadedMatches,
               emptyTitle: l10n.peopleListEmptyTitle,
               emptyMessage: switch (scope.kind) {
@@ -259,12 +278,251 @@ class _PeopleListScreenState extends State<PeopleListScreen> {
               emptyIcon: Icons.people_outline,
               emptyContinuationLabel: l10n.ownListLoadMore,
               endLabel: l10n.peopleListCurrentEnd,
-              itemBuilder: (context, person, index) => PersonTile(
-                person: person,
-                scopeCurrent: () => _current(scope, generation),
-                preferUserId: true,
-              ),
+              itemBuilder: (context, person, index) {
+                final read = _acceptedListRead;
+                bool current() => _rowCurrent(scope, generation, read, person);
+                if (person.userId == scope.owner ||
+                    !_uuid.hasMatch(person.userId)) {
+                  return PersonTile(
+                    person: person,
+                    scopeCurrent: () => _current(scope, generation),
+                    preferUserId: true,
+                  );
+                }
+                return _PeopleFollowRow(
+                  key: ValueKey((scope, generation, read, person.userId)),
+                  person: person,
+                  services: _services,
+                  current: current,
+                  navigateCurrent: () => _current(scope, generation),
+                  onUnfollowed: () {
+                    if (current() &&
+                        scope.kind == PeopleListKind.following &&
+                        _userId == scope.owner) {
+                      // The receipt removes the current viewer's active edge
+                      // only; never change another account's graph list.
+                      _listKey.currentState?.removeWhere(
+                        (item) => identical(item, person),
+                      );
+                    }
+                  },
+                );
+              },
             ),
+    );
+  }
+}
+
+/// Explicit per-row follow controls. No relationship reads occur while
+/// drawing or paging the list; the graph's direction is not the viewer's
+/// outgoing follow status.
+class _PeopleFollowRow extends StatefulWidget {
+  const _PeopleFollowRow({
+    super.key,
+    required this.person,
+    required this.services,
+    required this.current,
+    required this.navigateCurrent,
+    required this.onUnfollowed,
+  });
+
+  final UserSummary person;
+  final Services services;
+  final bool Function() current, navigateCurrent;
+  final VoidCallback onUnfollowed;
+
+  @override
+  State<_PeopleFollowRow> createState() => _PeopleFollowRowState();
+}
+
+class _PeopleFollowRowState extends State<_PeopleFollowRow> {
+  bool _expanded = false, _busy = false, _known = false;
+  bool _unconfirmed = false, _routeVisible = true;
+  int _revision = 0;
+  FollowOutcome? _standing;
+
+  bool get _current =>
+      mounted &&
+      _routeVisible &&
+      (ModalRoute.of(context)?.isCurrent ?? true) &&
+      widget.current();
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final visible = ModalRoute.of(context)?.isCurrent ?? true;
+    if (!visible && _routeVisible) _clear();
+    _routeVisible = visible;
+  }
+
+  void _clear() {
+    _revision++;
+    _expanded = false;
+    _known = false;
+    _busy = false;
+    _unconfirmed = false;
+    _standing = null;
+  }
+
+  void _retire() {
+    if (!mounted) return;
+    setState(_clear);
+  }
+
+  Future<void> _read() async {
+    if (!_current || _busy) return;
+    final revision = _revision;
+    bool current() => _current && revision == _revision;
+    setState(() {
+      _expanded = true;
+      _busy = true;
+      _known = false;
+      _unconfirmed = false;
+    });
+    try {
+      final result = await widget.services.social.ownFollowStandingExact(
+        widget.person.userId,
+      );
+      if (!current()) return;
+      setState(() {
+        _standing = result;
+        _known = true;
+      });
+    } catch (_) {
+      if (current()) setState(() => _unconfirmed = true);
+    } finally {
+      if (current()) {
+        setState(() => _busy = false);
+      } else if (revision == _revision) {
+        _retire();
+      }
+    }
+  }
+
+  Future<void> _change() async {
+    if (!_current || _busy || !_known || !_expanded) return;
+    final selected = _standing;
+    final target = widget.person.userId;
+    final revision = _revision;
+    bool current() => _current && revision == _revision;
+    setState(() {
+      _busy = true;
+      _unconfirmed = false;
+    });
+    try {
+      // Re-read the current standing at the explicit action. If it changed,
+      // show the newly confirmed state instead of executing a different action.
+      final latest = await widget.services.social.ownFollowStandingExact(
+        target,
+      );
+      if (!current()) return;
+      if (latest != selected) {
+        setState(() => _standing = latest);
+        return;
+      }
+      FollowOutcome? result;
+      if (selected == null) {
+        result = await widget.services.social.follow(target);
+      } else {
+        await widget.services.social.unfollow(target);
+      }
+      if (!current()) return;
+      setState(() {
+        _standing = result;
+        _known = true;
+      });
+      if (selected == FollowOutcome.following && result == null) {
+        widget.onUnfollowed();
+      }
+    } catch (_) {
+      if (current()) {
+        setState(() {
+          _known = false;
+          _unconfirmed = true;
+        });
+      }
+    } finally {
+      if (current()) {
+        setState(() => _busy = false);
+      } else if (revision == _revision) {
+        _retire();
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    final current = _current;
+    final action = switch (_standing) {
+      FollowOutcome.following => l10n.actionUnfollow,
+      FollowOutcome.pending => l10n.profileCancelFollowRequest,
+      null => l10n.actionFollow,
+    };
+    final standing = switch (_standing) {
+      FollowOutcome.following => l10n.actionFollowing,
+      FollowOutcome.pending => l10n.actionRequested,
+      null => l10n.peopleFollowNotFollowing,
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        PersonTile(
+          person: widget.person,
+          scopeCurrent: widget.navigateCurrent,
+          preferUserId: true,
+          trailing: current
+              ? IconButton(
+                  key: Key('people-follow-options-${widget.person.userId}'),
+                  tooltip: l10n.peopleFollowOptions,
+                  onPressed: _busy
+                      ? null
+                      : _expanded
+                      ? _retire
+                      : _read,
+                  icon: Icon(
+                    _expanded ? Icons.expand_less : Icons.person_add_outlined,
+                  ),
+                )
+              : null,
+        ),
+        if (current && _expanded)
+          Padding(
+            padding: const EdgeInsetsDirectional.fromSTEB(
+              Space.x16,
+              0,
+              Space.x16,
+              Space.x12,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (_busy)
+                  const LinearProgressIndicator()
+                else if (_known) ...[
+                  Text(
+                    standing,
+                    key: Key('people-follow-standing-${widget.person.userId}'),
+                  ),
+                  if (_standing == FollowOutcome.pending)
+                    Text(l10n.profileCancelFollowRequestBody),
+                  OutlinedButton(
+                    key: Key('people-follow-action-${widget.person.userId}'),
+                    onPressed: _change,
+                    child: Text(action),
+                  ),
+                ] else if (_unconfirmed) ...[
+                  Text(l10n.peopleFollowUnconfirmed),
+                  TextButton(
+                    key: Key('people-follow-refresh-${widget.person.userId}'),
+                    onPressed: _read,
+                    child: Text(l10n.actionRetry),
+                  ),
+                ],
+              ],
+            ),
+          ),
+      ],
     );
   }
 }

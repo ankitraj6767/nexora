@@ -2574,5 +2574,8 @@
   "postMessageShareRecent": "المحادثات الأخيرة",
   "postMessageShareEmpty": "لا توجد محادثات متاحة في هذه النتائج الأخيرة.",
   "postMessageShareUnavailable": "المحادثة غير متاحة. أعد تحميل القائمة قبل الإرسال.",
-  "postMessageShareSent": "تم إرسال رابط المنشور."
+  "postMessageShareSent": "تم إرسال رابط المنشور.",
+  "peopleFollowOptions": "خيارات المتابعة",
+  "peopleFollowNotFollowing": "لا تتابعه",
+  "peopleFollowUnconfirmed": "لم تتأكد حالة المتابعة. حدّث الحالة قبل اتخاذ إجراء آخر."
 }
