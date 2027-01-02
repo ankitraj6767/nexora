@@ -76,6 +76,8 @@ public class HashtagFollowService implements HashtagFollows {
     public FollowState follow(NexoraPrincipal actor, String rawTag) {
         String tag = requireTag(rawTag);
         rateLimiter.consumeOrThrow(RateLimitPolicy.HASHTAG_FOLLOW, RateLimiter.userKey(actor.userId()));
+        // The unique edge covers equal tags, not the account-wide number of distinct follows.
+        store.lockFollowOwner(actor.userId());
         if (store.isBlocked(tag)) {
             throw NexoraException.notFound(ErrorCode.NOT_FOUND);
         }

@@ -74,6 +74,14 @@ public class HashtagStore {
 
     // ------------------------------------------------------------------ follows
 
+    /** Serialize ordinary same-owner follow additions before their shared cardinality check. */
+    public void lockFollowOwner(UUID userId) {
+        jdbc.queryForObject("""
+                SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(
+                    concat('nexora:posts:hashtag-follow:v1:', CAST(? AS text)), 0))
+                """, Integer.class, userId);
+    }
+
     /**
      * Follows a tag. Idempotent.
      *
