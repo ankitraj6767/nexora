@@ -30,7 +30,7 @@ export async function generateMetadata(): Promise<Metadata> {
  * allows a private-profile requester who chose to seek this relationship.
  *
  * <h2>The outgoing list can never show a decline</h2>
- * `/outgoing` returns only `PENDING` rows, so a request that was declined simply leaves the list rather
+ * `/outgoing/page` returns only `PENDING` rows, so a request that was declined simply leaves the list rather
  * than changing state. That is deliberate on the server's part — watching a request turn into `DECLINED`
  * would make declining observable — and it means this page must not imply that a vanished row was
  * refused. It says nothing about why.
@@ -48,16 +48,22 @@ async function requestList<T>(result: Promise<T[]>): Promise<T[] | null> {
   }
 }
 
-type IncomingPage =
+type FriendPage =
   | { kind: 'ready'; items: FriendRequestView[]; nextCursor: string | null }
   | { kind: 'invalid' | 'unavailable' };
 const requestUuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const opaque = (value: unknown): value is string =>
   typeof value === 'string' && value.trim() !== '';
-function incomingHref(cursor?: string) {
-  return cursor === undefined
-    ? '/requests'
-    : `/requests?incomingCursor=${encodeURIComponent(cursor)}`;
+// Preserve the independent browser position, including an invalid selection awaiting its own review.
+function requestsHref(incoming?: string | string[], outgoing?: string | string[]) {
+  const pairs = (key: string, raw?: string | string[]) =>
+    raw === undefined
+      ? []
+      : (Array.isArray(raw) ? raw : [raw]).map((v) => `${key}=${encodeURIComponent(v)}`);
+  const query = [...pairs('incomingCursor', incoming), ...pairs('outgoingCursor', outgoing)].join(
+    '&',
+  );
+  return query ? `/requests?${query}` : '/requests';
 }
 // Compare the native PostgreSQL microsecond tuple without rounding it to JS milliseconds.
 function instantKey(value: unknown): string | null {
@@ -71,7 +77,7 @@ function instantKey(value: unknown): string | null {
   if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 19) !== second) return null;
   return `${second}.${fraction.padEnd(6, '0').slice(0, 6)}`;
 }
-function exactIncoming(
+function exactFriendPage(
   value: unknown,
   current?: string,
   owner?: string,
@@ -121,20 +127,25 @@ function exactIncoming(
   }
   return true;
 }
-async function loadIncoming(
+async function loadFriendPage(
+  direction: 'incoming' | 'outgoing',
   raw: string | string[] | undefined,
   owner?: string,
-): Promise<IncomingPage> {
+): Promise<FriendPage> {
   if (raw !== undefined && !opaque(raw)) return { kind: 'invalid' };
   try {
     const query = new URLSearchParams({ limit: String(LIMIT) });
     if (raw !== undefined) query.set('cursor', raw);
-    const result = await api<unknown>(`/api/v1/graph/friend-requests/incoming/page?${query}`, {
+    const path =
+      direction === 'incoming'
+        ? '/api/v1/graph/friend-requests/incoming/page'
+        : '/api/v1/graph/friend-requests/outgoing/page';
+    const result = await api<unknown>(`${path}?${query}`, {
       expectedStatus: 200,
       noRetry: true,
       rejectRedirect: true,
     });
-    return exactIncoming(result, raw, owner)
+    return exactFriendPage(result, raw, owner)
       ? { kind: 'ready', items: result.items, nextCursor: result.nextCursor }
       : { kind: 'unavailable' };
   } catch (error) {
@@ -147,11 +158,12 @@ async function loadIncoming(
 export default async function RequestsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ incomingCursor?: string | string[] }>;
+  searchParams: Promise<{ incomingCursor?: string | string[]; outgoingCursor?: string | string[] }>;
 }) {
   const t = await getT();
-  const raw = (await searchParams).incomingCursor;
+  const { incomingCursor: raw, outgoingCursor: outgoingRaw } = await searchParams;
   const cursor = opaque(raw) ? raw : undefined;
+  const outgoingCursor = opaque(outgoingRaw) ? outgoingRaw : undefined;
   // Reuse the layout's request-cached exact actor; an unavailable identity is not inferred.
   const viewer = await getViewer().catch(() => null);
   const owner =
@@ -166,15 +178,34 @@ export default async function RequestsPage({
    * The follow-request list is the one most likely to be empty: it only ever has rows when the viewer
    * has follow approval switched on, which most accounts will not.
    */
-  const [incomingPage, outgoing, followRequests] = await Promise.all([
-    loadIncoming(raw, owner),
-    requestList(api<FriendRequestView[]>(`/api/v1/graph/friend-requests/outgoing?limit=${LIMIT}`)),
+  const [incomingReceipt, outgoingReceipt, followRequests] = await Promise.all([
+    loadFriendPage('incoming', raw, owner),
+    loadFriendPage('outgoing', outgoingRaw, owner),
     requestList(api<PendingFollowView[]>(`/api/v1/graph/follow-requests?limit=${LIMIT}`)),
   ]);
 
+  // A counterpart cannot be pending in both directions at once. Separate reads can cross a change;
+  // do not present contradictory action rows from the two current pages as one confirmed snapshot.
+  const conflict =
+    incomingReceipt.kind === 'ready' &&
+    outgoingReceipt.kind === 'ready' &&
+    incomingReceipt.items.some((row) =>
+      outgoingReceipt.items.some(
+        (other) => row.requestId === other.requestId || row.userId === other.userId,
+      ),
+    );
+  const incomingPage: FriendPage = conflict ? { kind: 'unavailable' } : incomingReceipt;
+  const outgoingPage: FriendPage = conflict ? { kind: 'unavailable' } : outgoingReceipt;
+
   const incoming = incomingPage.kind === 'ready' ? incomingPage.items : null;
   const next = incomingPage.kind === 'ready' ? incomingPage.nextCursor : null;
-  const retryHref = incomingHref(incomingPage.kind === 'invalid' ? undefined : cursor);
+  const outgoing = outgoingPage.kind === 'ready' ? outgoingPage.items : null;
+  const outgoingNext = outgoingPage.kind === 'ready' ? outgoingPage.nextCursor : null;
+  const retryHref = requestsHref(incomingPage.kind === 'invalid' ? undefined : cursor, outgoingRaw);
+  const outgoingRetryHref = requestsHref(
+    raw,
+    outgoingPage.kind === 'invalid' ? undefined : outgoingCursor,
+  );
 
   // One hydration call for every id on the page rather than one per list, so a viewer who has both a
   // friend request and a follow request from the same person costs one lookup instead of two.
@@ -188,7 +219,9 @@ export default async function RequestsPage({
     raw === undefined &&
     incoming?.length === 0 &&
     next === null &&
+    outgoingRaw === undefined &&
     outgoing?.length === 0 &&
+    outgoingNext === null &&
     followRequests?.length === 0;
 
   return (
@@ -255,12 +288,20 @@ export default async function RequestsPage({
                   className="flex flex-wrap justify-center gap-8"
                 >
                   {cursor ? (
-                    <Link href={incomingHref()} prefetch={false} className="nx-btn-secondary">
+                    <Link
+                      href={requestsHref(undefined, outgoingRaw)}
+                      prefetch={false}
+                      className="nx-btn-secondary"
+                    >
                       {t('requests.incomingFirstPage')}
                     </Link>
                   ) : null}
                   {next ? (
-                    <Link href={incomingHref(next)} prefetch={false} className="nx-btn-secondary">
+                    <Link
+                      href={requestsHref(next, outgoingRaw)}
+                      prefetch={false}
+                      className="nx-btn-secondary"
+                    >
                       {t('common.showOlder')}
                     </Link>
                   ) : null}
@@ -309,7 +350,10 @@ export default async function RequestsPage({
         </section>
       ) : null}
 
-      {outgoing && outgoing.length > 0 ? (
+      {outgoingPage.kind !== 'ready' ||
+      (outgoing?.length ?? 0) > 0 ||
+      outgoingRaw !== undefined ||
+      outgoingNext ? (
         <section aria-labelledby="outgoing-friends" className="space-y-8">
           <h2 id="outgoing-friends" className="text-base font-semibold">
             {t('requests.sent')}
@@ -322,36 +366,80 @@ export default async function RequestsPage({
             */}
             {t('requests.sentNote')}
           </p>
-          <ul className="nx-card divide-y divide-border">
-            {outgoing.map((request) => {
-              const summary = people.get(request.userId);
-              const action = (
-                <RequestActions
-                  kind="friend-outgoing"
-                  id={request.requestId}
-                  handle={summary?.handle}
-                />
-              );
-              return (
-                <li key={request.requestId}>
-                  <PersonRow
-                    summary={summary}
-                    since={request.createdAt}
-                    sinceLabel={t('requests.sentSince')}
-                    action={action}
-                    unavailableAction={action}
-                  />
-                </li>
-              );
-            })}
-          </ul>
+          {outgoingPage.kind === 'ready' ? (
+            <>
+              {outgoingPage.items.length > 0 ? (
+                <ul className="nx-card divide-y divide-border">
+                  {outgoingPage.items.map((request) => {
+                    const summary = people.get(request.userId);
+                    const action = (
+                      <RequestActions
+                        kind="friend-outgoing"
+                        id={request.requestId}
+                        handle={summary?.handle}
+                      />
+                    );
+                    return (
+                      <li key={request.requestId}>
+                        <PersonRow
+                          summary={summary}
+                          since={request.createdAt}
+                          sinceLabel={t('requests.sentSince')}
+                          action={action}
+                          unavailableAction={action}
+                        />
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : (
+                <p className="nx-card p-16 text-sm text-text-muted">
+                  {t('requests.outgoingPageEmpty')}
+                </p>
+              )}
+              {outgoingCursor || outgoingNext ? (
+                <nav
+                  aria-label={t('requests.sent')}
+                  className="flex flex-wrap justify-center gap-8"
+                >
+                  {outgoingCursor ? (
+                    <Link href={requestsHref(raw)} prefetch={false} className="nx-btn-secondary">
+                      {t('requests.outgoingFirstPage')}
+                    </Link>
+                  ) : null}
+                  {outgoingNext ? (
+                    <Link
+                      href={requestsHref(raw, outgoingNext)}
+                      prefetch={false}
+                      className="nx-btn-secondary"
+                    >
+                      {t('common.showOlder')}
+                    </Link>
+                  ) : null}
+                </nav>
+              ) : null}
+            </>
+          ) : (
+            <div role="alert" className="nx-card space-y-8 p-16 text-sm text-danger">
+              <p>
+                {t(
+                  outgoingPage.kind === 'invalid'
+                    ? 'requests.outgoingCursorInvalid'
+                    : 'requests.partial',
+                )}
+              </p>
+              <a href={outgoingRetryHref} className="nx-btn-secondary">
+                {t(outgoingPage.kind === 'invalid' ? 'requests.outgoingFirstPage' : 'common.retry')}
+              </a>
+            </div>
+          )}
         </section>
       ) : null}
 
-      {outgoing === null || followRequests === null ? (
+      {followRequests === null ? (
         <p role="alert" className="nx-card p-16 text-sm text-danger">
           {t('requests.partial')}{' '}
-          <a href={retryHref} className="underline">
+          <a href={requestsHref(raw, outgoingRaw)} className="underline">
             {t('common.retry')}
           </a>
           .

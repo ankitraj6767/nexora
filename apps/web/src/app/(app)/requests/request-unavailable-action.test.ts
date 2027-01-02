@@ -38,11 +38,11 @@ const envelope = (items: unknown[], nextCursor: string | null = null) => ({
   totalCount: null,
   empty: items.length === 0,
 });
-const outgoingPath = '/api/v1/graph/friend-requests/outgoing?limit=50';
+const outgoingPath = '/api/v1/graph/friend-requests/outgoing/page?limit=50';
 const followPath = '/api/v1/graph/follow-requests?limit=50';
 const read = vi.fn((path: string, _options?: unknown): Promise<unknown> => {
   if (path === incomingPath) return Promise.resolve(envelope([inbound]));
-  if (path === outgoingPath) return Promise.resolve([outbound]);
+  if (path === outgoingPath) return Promise.resolve(envelope([outbound]));
   if (path === followPath) return Promise.resolve([follow]);
   throw Error(`Unexpected request: ${path}`);
 });
@@ -105,7 +105,9 @@ const { default: RequestsPage } = compile<{ default: Page }>(
   },
 );
 
-async function page(params: { incomingCursor?: string | string[] } = {}) {
+async function page(
+  params: { incomingCursor?: string | string[]; outgoingCursor?: string | string[] } = {},
+) {
   return renderToStaticMarkup(await RequestsPage({ searchParams: Promise.resolve(params) }));
 }
 beforeEach(() => {
@@ -118,7 +120,11 @@ beforeEach(() => {
 it('preserves only record-owned request actions without leaking hidden profile data', async () => {
   hydrate.mockResolvedValueOnce(new Map());
   const html = await page();
-  expect(read.mock.calls).toEqual([[incomingPath, incomingScope], [outgoingPath], [followPath]]);
+  expect(read.mock.calls).toEqual([
+    [incomingPath, incomingScope],
+    [outgoingPath, incomingScope],
+    [followPath],
+  ]);
   expect(hydrate).toHaveBeenCalledExactlyOnceWith([inbound.userId, outbound.userId, follow.userId]);
   for (const [kind, id, userId] of [
     ['friend-incoming', inbound.requestId, inbound.userId],
@@ -161,11 +167,18 @@ it('a generic unavailable row never renders its ordinary action or an unidentifi
   expect(html).not.toContain('/u/');
 });
 
-it('only successful first incoming terminal and two empty native arrays show known-empty tray', async () => {
-  read.mockResolvedValueOnce(envelope([])).mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+it('only successful first friend pages terminal and empty native follow array show known-empty tray', async () => {
+  read
+    .mockResolvedValueOnce(envelope([]))
+    .mockResolvedValueOnce(envelope([]))
+    .mockResolvedValueOnce([]);
   hydrate.mockResolvedValueOnce(new Map());
   const html = await page();
-  expect(read.mock.calls).toEqual([[incomingPath, incomingScope], [outgoingPath], [followPath]]);
+  expect(read.mock.calls).toEqual([
+    [incomingPath, incomingScope],
+    [outgoingPath, incomingScope],
+    [followPath],
+  ]);
   expect(hydrate).toHaveBeenCalledExactlyOnceWith([]);
   expect(html).toContain(t('requests.emptyTitle'));
   expect(html).not.toContain(t('requests.partial'));
@@ -174,11 +187,15 @@ it('only successful first incoming terminal and two empty native arrays show kno
 it('unavailable lists never fabricate an empty requests tray', async () => {
   read
     .mockRejectedValueOnce(new Error('Unavailable'))
-    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce(envelope([]))
     .mockResolvedValueOnce({ items: [] });
   hydrate.mockResolvedValueOnce(new Map());
   const html = await page();
-  expect(read.mock.calls).toEqual([[incomingPath, incomingScope], [outgoingPath], [followPath]]);
+  expect(read.mock.calls).toEqual([
+    [incomingPath, incomingScope],
+    [outgoingPath, incomingScope],
+    [followPath],
+  ]);
   expect(hydrate).toHaveBeenCalledExactlyOnceWith([]);
   expect(html).toContain(t('requests.partial'));
   expect(html).toContain('href="/requests"');
@@ -188,11 +205,15 @@ it('unavailable lists never fabricate an empty requests tray', async () => {
 it('one unavailable list retains only the other successful ordinary request rows and their decisions', async () => {
   read
     .mockRejectedValueOnce(new Error('Unavailable'))
-    .mockResolvedValueOnce([outbound])
+    .mockResolvedValueOnce(envelope([outbound]))
     .mockResolvedValueOnce([follow]);
   hydrate.mockResolvedValueOnce(new Map());
   const html = await page();
-  expect(read.mock.calls).toEqual([[incomingPath, incomingScope], [outgoingPath], [followPath]]);
+  expect(read.mock.calls).toEqual([
+    [incomingPath, incomingScope],
+    [outgoingPath, incomingScope],
+    [followPath],
+  ]);
   expect(hydrate).toHaveBeenCalledExactlyOnceWith([outbound.userId, follow.userId]);
   expect(html).toContain(t('requests.partial'));
   expect(html).not.toContain(t('requests.emptyTitle'));
@@ -205,7 +226,7 @@ it('incoming current native signed receipt opens exact page and exposes its opaq
   const next = 'opaque+/?next=';
   read
     .mockResolvedValueOnce(envelope([inbound], next))
-    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce(envelope([]))
     .mockResolvedValueOnce([]);
   hydrate.mockResolvedValueOnce(new Map());
   const html = await page();
@@ -219,13 +240,13 @@ it('native incoming empty continuation is not globally empty and preserves only 
     next = 'next+/?token=';
   read
     .mockResolvedValueOnce(envelope([], next))
-    .mockResolvedValueOnce([outbound])
+    .mockResolvedValueOnce(envelope([outbound]))
     .mockResolvedValueOnce([follow]);
   hydrate.mockResolvedValueOnce(new Map());
   const html = await page({ incomingCursor: current });
   expect(read.mock.calls).toEqual([
     [incomingPath + '&cursor=' + encodeURIComponent(current), incomingScope],
-    [outgoingPath],
+    [outgoingPath, incomingScope],
     [followPath],
   ]);
   expect(hydrate).toHaveBeenCalledExactlyOnceWith([outbound.userId, follow.userId]);
@@ -238,7 +259,10 @@ it('native incoming empty continuation is not globally empty and preserves only 
   expect(html).toContain(`data-fixture-id="${follow.followId}"`);
 });
 it('older terminal empty incoming page is distinct from a fresh globally empty tray', async () => {
-  read.mockResolvedValueOnce(envelope([])).mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+  read
+    .mockResolvedValueOnce(envelope([]))
+    .mockResolvedValueOnce(envelope([]))
+    .mockResolvedValueOnce([]);
   hydrate.mockResolvedValueOnce(new Map());
   const html = await page({ incomingCursor: 'last' });
   expect(html).toContain(t('requests.incomingPageEmpty'));
@@ -247,17 +271,17 @@ it('older terminal empty incoming page is distinct from a fresh globally empty t
   expect(html).not.toContain(t('common.showOlder'));
   expect(read.mock.calls).toEqual([
     [incomingPath + '&cursor=last', incomingScope],
-    [outgoingPath],
+    [outgoingPath, incomingScope],
     [followPath],
   ]);
 });
 it.each([{ raw: '' }, { raw: ' ' }, { raw: ['one', 'two'] }])(
   'repeated or blank incoming position reads only independent outgoing and follow lists, explicit first review %j',
   async ({ raw }) => {
-    read.mockResolvedValueOnce([outbound]).mockResolvedValueOnce([follow]);
+    read.mockResolvedValueOnce(envelope([outbound])).mockResolvedValueOnce([follow]);
     hydrate.mockResolvedValueOnce(new Map());
     const html = await page({ incomingCursor: raw });
-    expect(read.mock.calls).toEqual([[outgoingPath], [followPath]]);
+    expect(read.mock.calls).toEqual([[outgoingPath, incomingScope], [followPath]]);
     expect(html).toContain(t('requests.incomingCursorInvalid'));
     expect(html).toContain('href="/requests"');
     expect(html).not.toContain(t('requests.emptyTitle'));
@@ -275,13 +299,13 @@ it('exact native invalid cursor uses explicit first incoming review and preserve
         'expired',
       ),
     )
-    .mockResolvedValueOnce([outbound])
+    .mockResolvedValueOnce(envelope([outbound]))
     .mockResolvedValueOnce([follow]);
   hydrate.mockResolvedValueOnce(new Map());
   const html = await page({ incomingCursor: 'expired+opaque' });
   expect(read.mock.calls).toEqual([
     [incomingPath + '&cursor=expired%2Bopaque', incomingScope],
-    [outgoingPath],
+    [outgoingPath, incomingScope],
     [followPath],
   ]);
   expect(html).toContain(currentT('requests.incomingCursorInvalid'));
@@ -296,13 +320,13 @@ it.each([429, 503])(
     const current = 'current+/?token';
     read
       .mockRejectedValueOnce(new ApiError(status, undefined, 'Synthetic unavailable'))
-      .mockResolvedValueOnce([outbound])
+      .mockResolvedValueOnce(envelope([outbound]))
       .mockResolvedValueOnce([follow]);
     hydrate.mockResolvedValueOnce(new Map());
     const html = await page({ incomingCursor: current });
     expect(read.mock.calls).toEqual([
       [incomingPath + '&cursor=' + encodeURIComponent(current), incomingScope],
-      [outgoingPath],
+      [outgoingPath, incomingScope],
       [followPath],
     ]);
     expect(html).toContain(t('requests.partial'));
@@ -336,13 +360,13 @@ it.each(
   async ({ receipt }) => {
     read
       .mockResolvedValueOnce(receipt)
-      .mockResolvedValueOnce([outbound])
+      .mockResolvedValueOnce(envelope([outbound]))
       .mockResolvedValueOnce([follow]);
     hydrate.mockResolvedValueOnce(new Map());
     const html = await page({ incomingCursor: 'current' });
     expect(read.mock.calls).toEqual([
       [incomingPath + '&cursor=current', incomingScope],
-      [outgoingPath],
+      [outgoingPath, incomingScope],
       [followPath],
     ]);
     expect(hydrate).toHaveBeenCalledExactlyOnceWith([outbound.userId, follow.userId]);
@@ -377,7 +401,7 @@ it('native full microsecond descending order is compared without JS millisecond 
   const older = { ...secondInbound, createdAt: '2026-12-25T00:00:00.123455Z' };
   read
     .mockResolvedValueOnce(envelope([newest, older]))
-    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce(envelope([]))
     .mockResolvedValueOnce([]);
   hydrate.mockResolvedValueOnce(new Map());
   const html = await page();
@@ -390,7 +414,7 @@ it('equal native persisted instant accepts only descending UUID tie order, inclu
   const older = { ...inbound, createdAt: '2026-12-25T00:00:00.123456Z' };
   read
     .mockResolvedValueOnce(envelope([newest, older]))
-    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce(envelope([]))
     .mockResolvedValueOnce([]);
   hydrate.mockResolvedValueOnce(new Map());
   const html = await page();
@@ -417,7 +441,7 @@ it.each([
   async ({ rows }) => {
     read
       .mockResolvedValueOnce(envelope(rows))
-      .mockResolvedValueOnce([outbound])
+      .mockResolvedValueOnce(envelope([outbound]))
       .mockResolvedValueOnce([follow]);
     hydrate.mockResolvedValueOnce(new Map());
     const html = await page();
@@ -432,7 +456,7 @@ it('unavailable cached actor never infers a self identity or changes existing au
   getViewer.mockRejectedValueOnce(new Error('Synthetic viewer unavailable'));
   read
     .mockResolvedValueOnce(envelope([inbound]))
-    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce(envelope([]))
     .mockResolvedValueOnce([]);
   hydrate.mockResolvedValueOnce(new Map());
   const html = await page();
@@ -440,3 +464,206 @@ it('unavailable cached actor never infers a self identity or changes existing au
   expect(html).toContain(`data-fixture-id="${inbound.requestId}"`);
   expect(html).not.toContain(inbound.userId);
 });
+
+it('outgoing current native signed page exposes its opaque continuation', async () => {
+  const next = 'opaque+/?outgoing=';
+  read
+    .mockResolvedValueOnce(envelope([]))
+    .mockResolvedValueOnce(envelope([outbound], next))
+    .mockResolvedValueOnce([]);
+  hydrate.mockResolvedValueOnce(new Map());
+  const html = await page();
+  expect(read.mock.calls[1]).toEqual([
+    '/api/v1/graph/friend-requests/outgoing/page?limit=50',
+    incomingScope,
+  ]);
+  expect(html).toContain('href="/requests?outgoingCursor=' + encodeURIComponent(next) + '"');
+  expect(html).toContain(`data-fixture-id="${outbound.requestId}"`);
+});
+
+it('both selected native friend queues preserve independent opaque positions and unchanged follow read', async () => {
+  const incomingCursor = 'in+/?token=',
+    outgoingCursor = 'out+/?token=';
+  read
+    .mockResolvedValueOnce(envelope([inbound], 'in-next'))
+    .mockResolvedValueOnce(envelope([outbound], 'out-next'))
+    .mockResolvedValueOnce([follow]);
+  hydrate.mockResolvedValueOnce(new Map());
+  const html = await page({ incomingCursor, outgoingCursor });
+  const i = encodeURIComponent(incomingCursor),
+    o = encodeURIComponent(outgoingCursor);
+  expect(read.mock.calls).toEqual([
+    [incomingPath + '&cursor=' + i, incomingScope],
+    [outgoingPath + '&cursor=' + o, incomingScope],
+    [followPath],
+  ]);
+  for (const href of [
+    `/requests?incomingCursor=in-next&amp;outgoingCursor=${o}`,
+    `/requests?incomingCursor=${i}&amp;outgoingCursor=out-next`,
+    `/requests?outgoingCursor=${o}`,
+    `/requests?incomingCursor=${i}`,
+  ]) {
+    expect(html).toContain(`href="${href}"`);
+  }
+  expect(hydrate).toHaveBeenCalledExactlyOnceWith([inbound.userId, outbound.userId, follow.userId]);
+  expect(html).toContain(
+    `data-fixture-kind="friend-outgoing" data-fixture-id="${outbound.requestId}"`,
+  );
+  expect(html).not.toContain(outbound.userId);
+  expect(html).not.toContain('DECLINED');
+});
+it.each([null, 'next'])(
+  'outgoing selected empty native page, next %j, does not pretend the whole tray is empty',
+  async (next) => {
+    read
+      .mockResolvedValueOnce(envelope([]))
+      .mockResolvedValueOnce(envelope([], next))
+      .mockResolvedValueOnce([]);
+    hydrate.mockResolvedValueOnce(new Map());
+    const html = await page({ outgoingCursor: 'current' });
+    expect(html).toContain(t('requests.outgoingPageEmpty'));
+    expect(html).toContain(t('requests.outgoingFirstPage'));
+    expect(html).not.toContain(t('requests.emptyTitle'));
+    if (next) expect(html).toContain('href="/requests?outgoingCursor=next"');
+    else expect(html).not.toContain(t('common.showOlder'));
+  },
+);
+it.each([{ raw: '' }, { raw: ['a', 'b'] }])(
+  'local invalid outgoing selection does not read it and retains current incoming position %j',
+  async ({ raw }) => {
+    read.mockResolvedValueOnce(envelope([inbound])).mockResolvedValueOnce([follow]);
+    hydrate.mockResolvedValueOnce(new Map());
+    const html = await page({ incomingCursor: 'current-in', outgoingCursor: raw });
+    expect(read.mock.calls).toEqual([
+      [incomingPath + '&cursor=current-in', incomingScope],
+      [followPath],
+    ]);
+    expect(html).toContain(t('requests.outgoingCursorInvalid'));
+    expect(html).toContain('href="/requests?incomingCursor=current-in"');
+    expect(html).toContain(inbound.requestId);
+    expect(html).not.toContain(outbound.requestId);
+  },
+);
+it('exact outgoing INVALID_CURSOR restarts only outgoing; Hindi exact copy and incoming retained', async () => {
+  currentT = createTranslator('hi', hi, en);
+  read
+    .mockResolvedValueOnce(envelope([inbound]))
+    .mockRejectedValueOnce(
+      new ApiError(
+        400,
+        { error: { code: 'INVALID_CURSOR', message: 'Synthetic expired' } },
+        'expired',
+      ),
+    )
+    .mockResolvedValueOnce([follow]);
+  hydrate.mockResolvedValueOnce(new Map());
+  const html = await page({ incomingCursor: 'in', outgoingCursor: 'out' });
+  expect(html).toContain(currentT('requests.outgoingCursorInvalid'));
+  expect(html).toContain(
+    `<a href="/requests?incomingCursor=in" class="nx-btn-secondary">${currentT('requests.outgoingFirstPage')}</a>`,
+  );
+  expect(html).toContain(inbound.requestId);
+  expect(read.mock.calls).toEqual([
+    [incomingPath + '&cursor=in', incomingScope],
+    [outgoingPath + '&cursor=out', incomingScope],
+    [followPath],
+  ]);
+});
+it.each([429, 503])(
+  'outgoing transient native %i retains both selected positions in explicit same-token retry',
+  async (status) => {
+    read
+      .mockResolvedValueOnce(envelope([inbound]))
+      .mockRejectedValueOnce(new ApiError(status, undefined, 'Synthetic unavailable'))
+      .mockResolvedValueOnce([follow]);
+    hydrate.mockResolvedValueOnce(new Map());
+    const html = await page({ incomingCursor: 'in', outgoingCursor: 'out+/?=' });
+    expect(html).toContain(
+      `<a href="/requests?incomingCursor=in&amp;outgoingCursor=out%2B%2F%3F%3D" class="nx-btn-secondary">${t('common.retry')}</a>`,
+    );
+    expect(html).toContain(inbound.requestId);
+    expect(html).not.toContain(t('requests.emptyTitle'));
+    expect(read.mock.calls).toEqual([
+      [incomingPath + '&cursor=in', incomingScope],
+      [outgoingPath + '&cursor=out%2B%2F%3F%3D', incomingScope],
+      [followPath],
+    ]);
+  },
+);
+it('incoming invalid restart and follow partial retry each preserve the exact other native selected position', async () => {
+  read
+    .mockRejectedValueOnce(
+      new ApiError(
+        400,
+        { error: { code: 'INVALID_CURSOR', message: 'Synthetic expired' } },
+        'expired',
+      ),
+    )
+    .mockResolvedValueOnce(envelope([outbound]))
+    .mockRejectedValueOnce(new Error('Synthetic follow outage'));
+  hydrate.mockResolvedValueOnce(new Map());
+  const html = await page({ incomingCursor: 'in', outgoingCursor: 'out' });
+  expect(html).toContain(
+    `<a href="/requests?outgoingCursor=out" class="nx-btn-secondary">${t('requests.incomingFirstPage')}</a>`,
+  );
+  expect(html).toContain(
+    '<a href="/requests?incomingCursor=in&amp;outgoingCursor=out" class="underline">',
+  );
+  expect(html).toContain(outbound.requestId);
+});
+it.each([
+  { rows: [{ ...outbound, userId: currentOwner }] },
+  { rows: [outbound, outbound] },
+  { rows: [{ ...outbound, message: 'x'.repeat(301) }] },
+  { rows: [{ ...outbound, createdAt: '2026-12-25T00:00:00.123456001Z' }] },
+  {
+    rows: [
+      { ...outbound, createdAt: '2026-12-25T00:00:00.123455Z' },
+      { ...secondInbound, createdAt: '2026-12-25T00:00:00.123456Z' },
+    ],
+  },
+])(
+  'malformed outgoing identity/note/tuple rejected before hydration without touching incoming %j',
+  async ({ rows }) => {
+    read
+      .mockResolvedValueOnce(envelope([inbound]))
+      .mockResolvedValueOnce(envelope(rows))
+      .mockResolvedValueOnce([follow]);
+    hydrate.mockResolvedValueOnce(new Map());
+    const html = await page();
+    expect(hydrate).toHaveBeenCalledExactlyOnceWith([inbound.userId, follow.userId]);
+    expect(html).toContain(t('requests.partial'));
+    expect(html).not.toContain(outbound.requestId);
+    expect(html).toContain(inbound.requestId);
+  },
+);
+
+it.each([
+  { ...outbound, requestId: inbound.requestId },
+  { ...outbound, userId: inbound.userId },
+])(
+  'contradictory current friend directions retire both action sets before hydration, follow independent %j',
+  async (contradictory) => {
+    read
+      .mockResolvedValueOnce(envelope([inbound], 'in-next'))
+      .mockResolvedValueOnce(envelope([contradictory], 'out-next'))
+      .mockResolvedValueOnce([follow]);
+    hydrate.mockResolvedValueOnce(new Map());
+    const html = await page({ incomingCursor: 'in', outgoingCursor: 'out' });
+    expect(hydrate).toHaveBeenCalledExactlyOnceWith([follow.userId]);
+    expect(html.match(/role="alert"/g)).toHaveLength(2);
+    expect(html.match(/href="\/requests\?incomingCursor=in&amp;outgoingCursor=out"/g)).toHaveLength(
+      2,
+    );
+    expect(html).not.toContain('in-next');
+    expect(html).not.toContain('out-next');
+    expect(html).not.toContain(inbound.requestId);
+    expect(html).not.toContain(outbound.requestId);
+    expect(html).toContain(`data-fixture-id="${follow.followId}"`);
+    expect(read.mock.calls).toEqual([
+      [incomingPath + '&cursor=in', incomingScope],
+      [outgoingPath + '&cursor=out', incomingScope],
+      [followPath],
+    ]);
+  },
+);
